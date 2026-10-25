@@ -48,3 +48,9 @@ Desktop.ini
 ## Signing keys
 *.p12
 *.jks
+
+## Swift / Xcode
+client/ios/**/.build/
+client/ios/**/.swiftpm/
+*.xcuserstate
+xcuserdata/
