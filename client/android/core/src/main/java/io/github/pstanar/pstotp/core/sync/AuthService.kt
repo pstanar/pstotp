@@ -14,6 +14,7 @@ import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.crypto.StepUpProof
 import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
+import io.github.pstanar.pstotp.core.model.PendingRecovery
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
@@ -544,6 +545,19 @@ class AuthService(
         val (verifierProof, _) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
 
         return recoveryApi.redeemRecoveryCode(email, recoveryCode, verifierProof)
+    }
+
+    // --- Pending recovery (survives leaving the screen during the hold period) ---
+
+    suspend fun savePendingRecovery(pending: PendingRecovery) {
+        settingsDao.set(SettingsEntity(SettingsKeys.PENDING_RECOVERY, pending.toJson()))
+    }
+
+    suspend fun loadPendingRecovery(): PendingRecovery? =
+        PendingRecovery.fromJson(settingsDao.get(SettingsKeys.PENDING_RECOVERY))
+
+    suspend fun clearPendingRecovery() {
+        settingsDao.delete(SettingsKeys.PENDING_RECOVERY)
     }
 
     /**
