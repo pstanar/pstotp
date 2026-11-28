@@ -104,10 +104,30 @@ class IconLibraryRepository(db: AppDatabase) {
      * (e.g. after reconnecting, after a manual sync). Returns true when a push
      * actually happened.
      */
-    suspend fun pushIfDirty(api: IconLibraryApi): Boolean {
+    suspend fun pushIfDirty(api: IconLibraryApi, vaultKey: ByteArray): Boolean {
         if (!hasUnpushedChanges()) return false
         val cipherB64 = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT) ?: return false
         if (cipherB64.isEmpty()) return false
+
+        // A device that has never synced the library (it was used standalone, or belonged to another account) is
+        // dirty because of its own icons. Pushing them with the server's current version would replace the
+        // account's library and delete the icons added on other devices: merge instead. If the server's copy
+        // cannot be read, this throws and the local library stays dirty (never overwrite what cannot be seen).
+        if (getServerVersion() == 0) {
+            val server = api.fetch()
+            if (server.version > 0 && server.encryptedPayload.isNotEmpty()) {
+                val serverBlob = IconLibraryCrypto.decrypt(vaultKey, Base64.getDecoder().decode(server.encryptedPayload))
+                val merged = IconDedup.merge(serverBlob.icons, loadLocal(vaultKey).icons)
+                val mergedB64 = Base64.getEncoder().encodeToString(
+                    IconLibraryCrypto.encrypt(vaultKey, IconLibraryBlob(version = 1, icons = merged)),
+                )
+                val result = api.update(mergedB64, server.version)
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, mergedB64))
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, result.version.toString()))
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
+                return true
+            }
+        }
         pushCiphertext(api, cipherB64)
         return true
     }

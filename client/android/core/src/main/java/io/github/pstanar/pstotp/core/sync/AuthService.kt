@@ -691,7 +691,12 @@ class AuthService(
 
         db.withTransaction {
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
-            for (key in listOf(SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT)) {
+            // The icon library's server version goes too: the next account (or the same one, later) has to count
+            // as "never synced", so its first sync merges instead of replacing the server's library.
+            for (key in listOf(
+                SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT,
+                SettingsKeys.ICON_LIBRARY_SERVER_VERSION,
+            )) {
                 settingsDao.delete(key)
             }
         }

@@ -222,7 +222,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             hydrated = iconLibraryHydrated,
         ) {
             val connectedApi = api!! // the pull only runs in the connected branch
-            iconLibraryRepo.pushIfDirty(connectedApi)
+            iconLibraryRepo.pushIfDirty(connectedApi, key)
             iconLibraryRepo.pullFromServer(key, connectedApi).icons
         }
         outcome.icons?.let { _libraryIcons.value = it }
@@ -243,7 +243,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val api = iconLibraryApi ?: return
         viewModelScope.launch {
             runCatching {
-                iconLibraryRepo.pushIfDirty(api)
+                iconLibraryRepo.pushIfDirty(api, key)
                 val blob = iconLibraryRepo.pullFromServer(key, api)
                 _libraryIcons.value = blob.icons
                 iconLibraryHydrated = true
