@@ -56,6 +56,9 @@ fun AddAccountScreen(
                 }
             }
 
+            // A scanned Google Authenticator migration code is reviewed here before anything is added.
+            ImportPreviewHost(viewModel, onImported = onAccountAdded)
+
             Column(
                 modifier = Modifier
                     .padding(horizontal = 16.dp, vertical = 16.dp)

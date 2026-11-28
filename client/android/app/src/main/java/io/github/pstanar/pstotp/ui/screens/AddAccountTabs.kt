@@ -40,22 +40,40 @@ import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import io.github.pstanar.pstotp.core.model.EntryValidation
+import io.github.pstanar.pstotp.core.model.OtpauthScan
 import io.github.pstanar.pstotp.core.model.OtpauthUri
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.components.IconPicker
 import io.github.pstanar.pstotp.ui.components.QrScanner
 
+/**
+ * Opens the import preview for a Google Authenticator migration code (it can hold many accounts). The link is
+ * parsed first so that a damaged code is reported on the scan screen instead of opening an empty preview.
+ */
+private fun showMigration(viewModel: VaultViewModel, link: String) {
+    require(OtpauthScan.migrationAccountCount(link) > 0) { "No accounts in this Google Authenticator code" }
+    viewModel.prepareImport(link)
+}
+
 @Composable
 internal fun QrScanTab(viewModel: VaultViewModel, onAccountAdded: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     QrScanner(
         modifier = Modifier.fillMaxWidth().height(300.dp),
-        onResult = { otpauthUri ->
+        // True once the code was accepted (the scanner then stops for good); a rejected one shows its error and
+        // the scanner keeps going.
+        onResult = { code ->
             try {
-                viewModel.addEntry(OtpauthUri.parse(otpauthUri), onComplete = onAccountAdded)
+                if (OtpauthScan.isMigration(code)) {
+                    showMigration(viewModel, code)
+                } else {
+                    viewModel.addEntry(OtpauthUri.parse(code), onComplete = onAccountAdded)
+                }
+                true
             } catch (e: Exception) {
                 error = e.message ?: "Invalid QR code"
+                false
             }
         },
     )
@@ -81,11 +99,15 @@ internal fun ImagePickTab(viewModel: VaultViewModel, onAccountAdded: () -> Unit)
             val inputImage = InputImage.fromFilePath(context, uri)
             BarcodeScanning.getClient().process(inputImage)
                 .addOnSuccessListener { barcodes ->
-                    val otpauth = barcodes.firstNotNullOfOrNull { it.rawValue }
-                        ?.takeIf { it.startsWith("otpauth://") }
+                    // The first otpauth:// code, not just the first code: a URL QR next to it must not hide it.
+                    val otpauth = OtpauthScan.firstAccountCode(barcodes.map { it.rawValue })
                     if (otpauth != null) {
                         try {
-                            viewModel.addEntry(OtpauthUri.parse(otpauth), onComplete = onAccountAdded)
+                            if (OtpauthScan.isMigration(otpauth)) {
+                                showMigration(viewModel, otpauth)
+                            } else {
+                                viewModel.addEntry(OtpauthUri.parse(otpauth), onComplete = onAccountAdded)
+                            }
                         } catch (e: Exception) {
                             error = e.message ?: "Invalid QR code"
                         }

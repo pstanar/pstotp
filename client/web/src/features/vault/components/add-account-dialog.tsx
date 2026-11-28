@@ -6,6 +6,11 @@ import { Dialog } from "@/components/ui/dialog";
 import jsQR from "jsqr";
 import { parseOtpauthUri } from "@/features/vault/utils/totp";
 import { useQrScanner } from "@/features/vault/hooks/use-qr-scanner";
+import { ImportPreview } from "@/features/vault/components/import-preview";
+import { buildCandidates } from "@/features/vault/utils/import-candidates";
+import type { ImportCandidate } from "@/features/vault/utils/import-candidates";
+import { tryParseGoogleAuthMigration } from "@/features/vault/utils/external-imports";
+import { useVaultStore } from "@/stores/useVaultStore";
 
 interface AddAccountDialogProps {
   open: boolean;
@@ -34,26 +39,43 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const entries = useVaultStore((s) => s.entries);
+  // Set when a Google Authenticator migration code was scanned: its accounts are reviewed before they are added.
+  const [candidates, setCandidates] = useState<ImportCandidate[] | null>(null);
 
   const reset = useCallback(() => {
+    setCandidates(null);
     setUri(""); setIssuer(""); setAccountName(""); setSecret("");
     setAlgorithm("SHA1"); setDigits("6"); setPeriod("30"); setShowAdvanced(false);
     setError(null); setMode("scan");
   }, []);
 
-  const handleAdd = useCallback((data: string) => {
-    onAdd(parseOtpauthUri(data));
-  }, [onAdd]);
+  /**
+   * Adds the account in an otpauth:// URI, or, for a Google Authenticator migration code (which holds many
+   * accounts), opens the import preview instead. Returns true when the dialog is done and can close.
+   * Throws when the code is not usable.
+   */
+  const handleAdd = useCallback((data: string): boolean => {
+    const code = data.trim();
+    if (code.startsWith("otpauth-migration://")) {
+      const parsed = tryParseGoogleAuthMigration(code);
+      if (!parsed || parsed.length === 0) throw new Error("No accounts found in this Google Authenticator code");
+      setCandidates(buildCandidates(parsed, entries));
+      return false;
+    }
+    onAdd(parseOtpauthUri(code));
+    return true;
+  }, [onAdd, entries]);
 
   const handleQrResult = useCallback((data: string) => {
-    try { handleAdd(data); reset(); onClose(); }
+    try { if (handleAdd(data)) { reset(); onClose(); } }
     catch { setError("QR code does not contain a valid otpauth:// URI"); }
   }, [handleAdd, reset, onClose]);
 
   const handleQrError = useCallback((msg: string) => setError(msg), []);
 
   const { videoRef, canvasRef, scanning, stop: stopCamera } = useQrScanner({
-    active: open && mode === "scan",
+    active: open && mode === "scan" && !candidates,
     onResult: handleQrResult,
     onError: handleQrError,
   });
@@ -71,7 +93,7 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
       const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const code = jsQR(imageData.data, imageData.width, imageData.height);
       if (code?.data) {
-        try { handleAdd(code.data); reset(); onClose(); }
+        try { if (handleAdd(code.data)) { reset(); onClose(); } }
         catch { setError("QR code does not contain a valid otpauth:// URI"); }
       } else {
         setError("No QR code found in image");
@@ -105,6 +127,10 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
 
   return (
     <Dialog open={open} onClose={handleClose} title="Add Account">
+      {candidates ? (
+        <ImportPreview candidates={candidates} onFinished={() => { reset(); onClose(); }} />
+      ) : (
+      <>
         <div className="mb-4 flex gap-2 flex-wrap">
           <button onClick={() => switchMode("scan")}
             className={`rounded-md px-3 py-1.5 text-sm font-medium inline-flex items-center gap-1.5 ${
@@ -177,7 +203,7 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
         {mode === "uri" && (
           <form onSubmit={(e) => {
             e.preventDefault(); setError(null);
-            try { handleAdd(uri.trim()); reset(); onClose(); }
+            try { if (handleAdd(uri)) { reset(); onClose(); } }
             catch (err) { setError(err instanceof Error ? err.message : "Invalid URI"); }
           }} className="space-y-4">
             <Input id="otpauth-uri" type="text" required label="otpauth:// URI" value={uri}
@@ -239,6 +265,8 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
             <Button type="submit" className="w-full">Add</Button>
           </form>
         )}
+      </>
+      )}
     </Dialog>
   );
 }
