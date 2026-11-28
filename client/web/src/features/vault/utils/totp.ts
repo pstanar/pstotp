@@ -17,6 +17,31 @@ export function generateTotp(
 }
 
 /**
+ * Split a decoded otpauth label into issuer and account name.
+ *
+ * - `issuer` query param present: it is the issuer, and the label is the account name — except a
+ *   redundant `<issuer>:` prefix (case-insensitive), which is stripped. A colon that belongs to the
+ *   account name itself ("bob: work") therefore survives.
+ * - no `issuer` param: the first colon separates "Issuer:Account".
+ *
+ * Kept identical to the Android (`OtpauthUri.resolveLabel`) and iOS implementations.
+ */
+export function resolveOtpauthLabel(
+  label: string,
+  queryIssuer: string | null,
+): { issuer: string; accountName: string } {
+  const colon = label.indexOf(":");
+  if (queryIssuer !== null && queryIssuer.trim() !== "") {
+    if (colon !== -1 && label.slice(0, colon).trim().toLowerCase() === queryIssuer.trim().toLowerCase()) {
+      return { issuer: queryIssuer, accountName: label.slice(colon + 1).trim() };
+    }
+    return { issuer: queryIssuer, accountName: label };
+  }
+  if (colon === -1) return { issuer: "", accountName: label };
+  return { issuer: label.slice(0, colon).trim(), accountName: label.slice(colon + 1).trim() };
+}
+
+/**
  * Parse an otpauth:// URI into its components.
  */
 export function parseOtpauthUri(uri: string): {
@@ -44,21 +69,12 @@ export function parseOtpauthUri(uri: string): {
     throw new Error("Missing required parameter: secret");
   }
 
-  let issuer = params.get("issuer") ?? "";
-  let accountName = path;
-
-  // Handle "Issuer:Account" format in path
-  const colonIndex = path.indexOf(":");
-  if (colonIndex !== -1) {
-    if (!issuer) {
-      issuer = path.slice(0, colonIndex).trim();
-    }
-    accountName = path.slice(colonIndex + 1).trim();
-  }
+  const { issuer, accountName } = resolveOtpauthLabel(path, params.get("issuer"));
 
   const algorithm = (params.get("algorithm") ?? "SHA1").toUpperCase();
-  const digits = parseInt(params.get("digits") ?? "6", 10);
-  const period = parseInt(params.get("period") ?? "30", 10);
+  // Whole numbers only: parseInt reads "30abc" as 30, and gives NaN for "abc", which slips through every range check.
+  const digits = wholeNumber(params.get("digits"), 6, "Unsupported digits");
+  const period = wholeNumber(params.get("period"), 30, "Invalid period");
 
   if (!["SHA1", "SHA256", "SHA512"].includes(algorithm)) {
     throw new Error(`Unsupported algorithm: ${algorithm}`);
@@ -74,6 +90,13 @@ export function parseOtpauthUri(uri: string): {
 }
 
 // --- Internal helpers ---
+
+/** A query parameter as a whole number: `fallback` when absent; anything present that is not all digits throws. */
+function wholeNumber(raw: string | null, fallback: number, errorPrefix: string): number {
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw.trim())) throw new Error(`${errorPrefix}: ${raw}`);
+  return parseInt(raw, 10);
+}
 
 const BASE32_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 

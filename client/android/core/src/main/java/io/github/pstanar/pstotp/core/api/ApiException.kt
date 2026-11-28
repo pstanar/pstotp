@@ -9,6 +9,15 @@ open class ApiException(
 /** 401 Unauthorized — token expired and refresh failed. */
 class SessionExpiredException : ApiException(401, "Session expired — please log in again")
 
+/**
+ * True when the server rejected the password proof of a step-up request (password change, recovery-code
+ * regeneration): a 401 that is not the client's own "session expired" signal.
+ */
+fun Throwable.isRejectedPasswordProof(): Boolean = this is ApiException && statusCode == 401 && this !is SessionExpiredException
+
+/** True when the server throttled the request (429): too many failed attempts, try again later. */
+fun Throwable.isThrottled(): Boolean = this is ApiException && statusCode == 429
+
 /** 409 Conflict — version mismatch on vault entry upsert. */
 class ConflictException(message: String = "Version conflict") : ApiException(409, message)
 

@@ -39,20 +39,13 @@ object Argon2 {
         return result.rawHashAsByteArray()
     }
 
-    // Minimum KDF parameters to prevent server-side downgrade attacks
-    private const val MIN_MEMORY_MB = 32
-    private const val MIN_ITERATIONS = 2
-    private const val MIN_PARALLELISM = 1
-
     /**
      * Hash a password with Argon2id using server-provided KDF parameters.
-     * Enforces minimum floors to prevent a compromised server or MITM
-     * from downgrading KDF cost on unauthenticated challenge endpoints.
+     * Enforces the range in [KdfBounds]: the floor against a compromised server or MITM
+     * downgrading the cost on unauthenticated challenge endpoints, the ceiling against one exhausting the device.
      */
     fun hash(password: String, salt: ByteArray, memoryMb: Int, iterations: Int, parallelism: Int): ByteArray {
-        require(memoryMb >= MIN_MEMORY_MB) { "KDF memoryMb $memoryMb below minimum $MIN_MEMORY_MB" }
-        require(iterations >= MIN_ITERATIONS) { "KDF iterations $iterations below minimum $MIN_ITERATIONS" }
-        require(parallelism >= MIN_PARALLELISM) { "KDF parallelism $parallelism below minimum $MIN_PARALLELISM" }
+        KdfBounds.violation(memoryMb, iterations, parallelism)?.let { throw IllegalArgumentException(it) }
 
         val argon2 = Argon2Kt()
         val result = argon2.hash(

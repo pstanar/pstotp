@@ -58,12 +58,25 @@ fun TotpGridDetail(
     var code by remember(entry.id) { mutableStateOf("") }
     var nextCode by remember(entry.id) { mutableStateOf("") }
     var timeLeft by remember(entry.id) { mutableIntStateOf(entry.period) }
+    // An entry stored before entries were validated can have a secret that is not Base32 or a period of 0: it
+    // says so (and stays editable and deletable) instead of crashing, like the list card.
+    var invalid by remember(entry.id) { mutableStateOf(false) }
 
-    LaunchedEffect(entry.id, entry.secret, entry.period) {
+    LaunchedEffect(entry.id, entry.secret, entry.period, entry.algorithm, entry.digits) {
         while (true) {
             val now = System.currentTimeMillis() / 1000
-            code = TotpGenerator.generate(entry.secret, entry.algorithm, entry.digits, entry.period, now)
-            nextCode = TotpGenerator.generate(entry.secret, entry.algorithm, entry.digits, entry.period, now + entry.period)
+            val current = TotpGenerator.generateOrNull(entry.secret, entry.algorithm, entry.digits, entry.period, now)
+            if (current == null) {
+                invalid = true
+                code = ""
+                nextCode = ""
+                return@LaunchedEffect
+            }
+            invalid = false
+            code = current
+            nextCode = TotpGenerator.generateOrNull(
+                entry.secret, entry.algorithm, entry.digits, entry.period, now + entry.period,
+            ) ?: ""
             timeLeft = TotpGenerator.timeRemaining(entry.period)
             delay(1000)
         }
@@ -109,6 +122,14 @@ fun TotpGridDetail(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+
+        if (invalid) {
+            Text(
+                text = "Invalid secret",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
 
         // Big code, split so the digits breathe.
         AnimatedContent(

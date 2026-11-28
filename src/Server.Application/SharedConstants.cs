@@ -15,6 +15,14 @@ public static class SharedConstants
     // Rate-limiter category keys
     public const string RateLimitLogin = "login";
     public const string RateLimitRecovery = "recovery";
+    // Failed password proofs at the public recovery-redeem endpoint, keyed by email AND client address. Kept
+    // apart from the recovery-code budget above, which only someone who has proved the password can spend:
+    // otherwise anyone who knows an email could lock its owner out of recovery with garbage proofs. Per client,
+    // so an attacker's failures do not block the owner connecting from elsewhere.
+    public const string RateLimitRecoveryProof = "recovery_proof";
+    // Failed step-up proofs (password change, recovery-code regeneration), keyed by user id. Separate from
+    // login so someone holding a stolen access token cannot lock the owner out of signing in.
+    public const string RateLimitStepUp = "step_up";
     // IP-keyed budgets — backstop for email-rotation abuse on the
     // public register / password-reset paths. The existing email-keyed
     // session limits (3 per email per 15 min) don't catch an attacker

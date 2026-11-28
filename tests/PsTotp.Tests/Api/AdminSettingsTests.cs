@@ -15,16 +15,7 @@ public class AdminSettingsTests : IntegrationTestBase
         ["Admins:0"] = "admin@example.com",
     };
 
-    private async Task<HttpClient> CreateAdminClientAsync()
-    {
-        var (result, client) = await RegisterTestUserAsync("admin@example.com");
-        client.Dispose();
-        return CreateAuthenticatedClient(
-            Guid.Parse(result.UserId),
-            "admin@example.com",
-            Guid.Parse(result.DeviceId),
-            "Admin");
-    }
+    private async Task<HttpClient> CreateAdminClientAsync() => (await RegisterAdminAsync()).adminClient;
 
     [TestMethod]
     public async Task Settings_Default_Is_Registration_Enabled()

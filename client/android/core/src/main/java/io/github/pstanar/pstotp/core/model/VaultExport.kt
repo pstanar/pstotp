@@ -90,7 +90,7 @@ object VaultExport {
                 val entries = ExternalImports.tryParseGoogleAuthMigration(trimmed)
                     ?: return ImportResult.Error("Could not decode Google Authenticator export")
                 if (entries.isEmpty()) ImportResult.Error("No TOTP accounts found in export")
-                else ImportResult.Success(entries)
+                else validatedResult(entries)
             } catch (e: Exception) {
                 ImportResult.Error("Invalid Google Authenticator export: ${e.message}")
             }
@@ -98,10 +98,14 @@ object VaultExport {
 
         // otpauth:// URI list
         if (trimmed.startsWith("otpauth://")) {
-            val entries = trimmed.lines()
-                .filter { it.trim().startsWith("otpauth://") }
-                .map { OtpauthUri.parse(it.trim()) }
-            return ImportResult.Success(entries)
+            return try {
+                val entries = trimmed.lines()
+                    .filter { it.trim().startsWith("otpauth://") }
+                    .map { OtpauthUri.parse(it.trim()) }
+                ImportResult.Success(entries)
+            } catch (e: IllegalArgumentException) {
+                ImportResult.Error("Invalid otpauth URI: ${e.message}")
+            }
         }
 
         // JSON formats — parse once, then dispatch by shape.
@@ -117,12 +121,11 @@ object VaultExport {
         }
 
         if (format == "pstotp-plain" && json.has("entries")) {
-            val entries = jsonArrayToPlaintexts(json.getJSONArray("entries"))
-            return ImportResult.Success(entries)
+            return validatedResult(jsonArrayToPlaintexts(json.getJSONArray("entries")))
         }
 
-        ExternalImports.tryParseAegis(json)?.let { return ImportResult.Success(it) }
-        ExternalImports.tryParse2Fas(json)?.let { return ImportResult.Success(it) }
+        ExternalImports.tryParseAegis(json)?.let { return validatedResult(it) }
+        ExternalImports.tryParse2Fas(json)?.let { return validatedResult(it) }
 
         return ImportResult.Error("Unrecognized file format")
     }
@@ -144,8 +147,16 @@ object VaultExport {
         val plainJson = AesGcm.decrypt(encKey, payload)
 
         val arr = JSONArray(String(plainJson, Charsets.UTF_8))
-        return jsonArrayToPlaintexts(arr)
+        return EntryValidation.validatedImport(jsonArrayToPlaintexts(arr))
     }
+
+    /** Success when every account is usable; otherwise an error naming the first bad one (nothing is imported). */
+    private fun validatedResult(entries: List<VaultEntryPlaintext>): ImportResult =
+        try {
+            ImportResult.Success(EntryValidation.validatedImport(entries))
+        } catch (e: IllegalArgumentException) {
+            ImportResult.Error("Cannot import: ${e.message}")
+        }
 
     sealed class ImportResult {
         data class Success(val entries: List<VaultEntryPlaintext>) : ImportResult()

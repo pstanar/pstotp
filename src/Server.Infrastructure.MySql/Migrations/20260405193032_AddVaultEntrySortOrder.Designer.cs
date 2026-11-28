@@ -568,7 +568,7 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                     b.HasOne("PsTotp.Server.Domain.Entities.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
 
                     b.Navigation("Device");

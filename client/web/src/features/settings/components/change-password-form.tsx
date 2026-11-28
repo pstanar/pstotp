@@ -9,19 +9,13 @@ import {
   derivePasswordAuthKey,
   derivePasswordVerifier,
   derivePasswordEnvelopeKey,
-  deriveRecoveryUnlockKey,
-  computeClientProof,
   aesGcmEncrypt,
   generateSalt,
   toBase64,
-  fromBase64,
 } from "@/lib/crypto";
-import {
-  requestLoginChallenge,
-  changePassword,
-} from "@/features/auth/api/auth-api";
-import { regenerateRecoveryCodes } from "@/features/recovery/api/recovery-api";
-import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
+import { changePassword } from "@/features/auth/api/auth-api";
+import { requestStepUpProof } from "@/features/auth/utils/step-up";
+import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelope";
 import type { KdfConfig } from "@/types/api-types";
 
 type Status = "idle" | "verifying" | "deriving-old" | "deriving-new" | "submitting" | "success";
@@ -56,18 +50,9 @@ export function ChangePasswordForm() {
     }
 
     try {
-      // Step 1: Get login challenge for step-up proof
+      // Steps 1-2: Prove the CURRENT password (fresh login challenge, answered with the old verifier)
       setStatus("verifying");
-      const { device } = await getDeviceInfoWithKeyPair();
-      const challenge = await requestLoginChallenge(email, device);
-
-      // Step 2: Derive OLD password verifier and compute proof
-      setStatus("deriving-old");
-      const oldSalt = fromBase64(challenge.challenge.kdf.salt);
-      const oldAuthKey = await derivePasswordAuthKey(currentPassword, oldSalt, challenge.challenge.kdf);
-      const oldVerifier = await derivePasswordVerifier(oldAuthKey);
-      const nonce = fromBase64(challenge.challenge.nonce);
-      const proof = await computeClientProof(oldVerifier, nonce, challenge.loginSessionId);
+      const { proof } = await requestStepUpProof(email, currentPassword, () => setStatus("deriving-old"));
 
       // Step 3: Derive NEW password verifier + envelope key
       setStatus("deriving-new");
@@ -83,35 +68,21 @@ export function ChangePasswordForm() {
       const newVerifier = await derivePasswordVerifier(newAuthKey);
       const newEnvelopeKey = await derivePasswordEnvelopeKey(newAuthKey);
 
-      // Step 4: Wrap VaultKey with new envelope key
+      // Step 4: Wrap VaultKey with the new envelope keys. The recovery envelope is derived from the
+      // password too, so it travels in the same request and changes atomically with it.
       const { ciphertext, nonce: envNonce } = await aesGcmEncrypt(newEnvelopeKey, vaultKey);
+      const newRecoveryEnvelope = await buildRecoveryEnvelope(newAuthKey, vaultKey);
 
       // Step 5: Call password change endpoint
       setStatus("submitting");
       await changePassword(
-        { loginSessionId: challenge.loginSessionId, clientProof: toBase64(proof) },
+        proof,
         { verifier: toBase64(newVerifier), kdf: newKdfConfig },
         { ciphertext: toBase64(ciphertext), nonce: toBase64(envNonce), version: 1 },
+        newRecoveryEnvelope,
       );
 
-      // Password changed — now rotate recovery envelope (best-effort).
-      // If this fails, password is still changed but recovery needs manual code regeneration.
-      let envelopeWarning = "";
-      try {
-        const newRecoveryUnlockKey = await deriveRecoveryUnlockKey(newAuthKey);
-        const newRecoveryEnvelope = await aesGcmEncrypt(newRecoveryUnlockKey, vaultKey);
-        await regenerateRecoveryCodes({
-          recoveryEnvelopeCiphertext: toBase64(newRecoveryEnvelope.ciphertext),
-          recoveryEnvelopeNonce: toBase64(newRecoveryEnvelope.nonce),
-          recoveryEnvelopeVersion: 1,
-          recoveryCodeHashes: [],
-        });
-      } catch {
-        envelopeWarning = "Password changed, but recovery envelope could not be updated. Please regenerate your recovery codes.";
-      }
-
       setStatus("success");
-      if (envelopeWarning) setError(envelopeWarning);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");

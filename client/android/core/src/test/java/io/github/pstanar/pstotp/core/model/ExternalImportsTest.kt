@@ -67,6 +67,29 @@ class ExternalImportsTest {
     }
 
     @Test
+    fun `Google Auth migration URI with a literal plus in the base64 still decodes`() {
+        // "+" is a valid base64 digit. URLDecoder would turn it into a space and the decode would fail, so a
+        // hand-edited or re-encoded URI (Google's own export percent-encodes it) used to be rejected.
+        val secret = ByteArray(10) { 0xFB.toByte() }   // base64 of 0xFB bytes is full of "+" and "/"
+        val otp = protoBuilder()
+            .bytesField(1, secret)
+            .stringField(2, "alice")
+            .stringField(3, "Example")
+            .varintField(4, 1)
+            .varintField(5, 1)
+            .varintField(6, 2)
+            .build()
+        val payload = protoBuilder().bytesField(1, otp).varintField(2, 1).build()
+        val b64 = Base64.getEncoder().encodeToString(payload)
+        assertTrue("test precondition: the payload's base64 must contain a '+'", b64.contains('+'))
+
+        val entries = ExternalImports.tryParseGoogleAuthMigration("otpauth-migration://offline?data=" + b64)
+
+        assertNotNull(entries)
+        assertEquals(Base32.encode(secret), entries!!.single().secret)
+    }
+
+    @Test
     fun `Google Auth migration splits Issuer_Account in name field`() {
         // Some exports put "Issuer:account" in name with empty issuer field.
         val secret = Base32.decode("JBSWY3DPEHPK3PXP")

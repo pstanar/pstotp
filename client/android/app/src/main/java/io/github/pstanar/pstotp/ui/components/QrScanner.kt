@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -37,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import io.github.pstanar.pstotp.core.model.ScanDebouncer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -49,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
 @androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
 @Composable
 fun QrScanner(
-    onResult: (String) -> Unit,
+    onResult: (String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -62,12 +64,11 @@ fun QrScanner(
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
-    // AtomicBoolean (not Compose state) so the analyzer thread and
-    // ML Kit's main-thread success listener observe writes through
-    // the same memory-ordered cell. compareAndSet on first match
-    // also guarantees onResult fires at most once even when frames
-    // F1 and F2 are both in flight when F1's match lands.
-    val detected = remember { AtomicBoolean(false) }
+    // The camera sees the same code on many consecutive frames, and the app may reject it (a bad secret, an HOTP
+    // code). A debouncer, not a one-shot latch: a code is handled once per window, a different code at once, and
+    // the same code again after the window, so one rejected code never leaves the scanner dead. It is
+    // synchronized because frames F1 and F2 can both be in flight when F1's match lands.
+    val debouncer = remember { ScanDebouncer() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -175,7 +176,7 @@ fun QrScanner(
 
                 imageAnalysis.setAnalyzer(executor) { imageProxy ->
                     val mediaImage = imageProxy.image
-                    if (disposed.get() || mediaImage == null || detected.get()) {
+                    if (disposed.get() || mediaImage == null) {
                         imageProxy.close()
                         return@setAnalyzer
                     }
@@ -197,12 +198,11 @@ fun QrScanner(
                                     ) {
                                         val value = barcode.rawValue ?: continue
                                         if (value.startsWith("otpauth://")) {
-                                            // First match wins — second
-                                            // racing frame sees detected
-                                            // already true and skips
-                                            // onResult.
-                                            if (detected.compareAndSet(false, true)) {
+                                            if (debouncer.shouldHandle(value, SystemClock.elapsedRealtime()) &&
                                                 onResult(value)
+                                            ) {
+                                                // Accepted: nothing is handled again, whatever the window.
+                                                debouncer.markAccepted()
                                             }
                                             return@addOnSuccessListener
                                         }
