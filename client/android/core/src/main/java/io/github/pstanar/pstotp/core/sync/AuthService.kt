@@ -8,10 +8,12 @@ import io.github.pstanar.pstotp.core.crypto.ClientProof
 import io.github.pstanar.pstotp.core.crypto.Ecdh
 import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
+import io.github.pstanar.pstotp.core.crypto.LocalKdf
 import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
 import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.crypto.StepUpProof
+import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
@@ -50,6 +52,17 @@ class AuthService(
     private val authApi: AuthApi,
 ) {
     private val settingsDao = db.settingsDao()
+
+    /**
+     * The key the local password envelope is built from. Offline unlock (and the local verifier) always derive the
+     * password key with the pinned Argon2 parameters, so when the account's own parameters differ (the server
+     * accepts others within its bounds) the server-parameter key would never match at the lock screen: "Incorrect
+     * password", with no way back in. Derive a second key with the pinned parameters for the local envelope; the
+     * server-parameter key is still the one for the login proof and the server's envelopes.
+     */
+    private fun localEnvelopeAuthKey(password: String, salt: ByteArray, kdf: KdfConfig, serverAuthKey: ByteArray): ByteArray =
+        if (LocalKdf.isPinnedDefault(kdf.memoryMb, kdf.iterations, kdf.parallelism)) serverAuthKey
+        else Argon2.hash(password, salt)
 
     /** Write multiple settings atomically inside a Room transaction. */
     private suspend fun persistSettings(vararg entries: SettingsEntity) {
@@ -111,6 +124,49 @@ class AuthService(
     }
 
     /**
+     * Makes [newVaultKey] this device's vault key. When the device already held local accounts under another key
+     * ([oldVaultKey]), everything encrypted under it (every entry, tombstones included, and the icon library) is
+     * re-encrypted first and queued for sync, in the same transaction as the new password envelope: otherwise the
+     * local entries would be left unreadable, and pushed as such to every other device.
+     *
+     * An entry that cannot be decrypted with the old key is left as it is and not queued (nothing can be done
+     * with it, and pushing it would only hand garbage to the other devices).
+     */
+    private suspend fun adoptVaultKey(
+        oldVaultKey: ByteArray?,
+        newVaultKey: ByteArray,
+        salt: ByteArray,
+        authKey: ByteArray,
+    ) {
+        db.withTransaction {
+            if (oldVaultKey != null && !oldVaultKey.contentEquals(newVaultKey)) {
+                val entryDao = db.vaultEntryDao()
+                for (entity in entryDao.getAllIncludingDeleted()) {
+                    val moved = try {
+                        VaultKeyChange.reencryptEntry(entity.id, entity.encryptedPayload, oldVaultKey, newVaultKey)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    entryDao.upsert(entity.copy(encryptedPayload = moved, pendingSync = true))
+                }
+                settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
+
+                val library = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)
+                if (!library.isNullOrEmpty()) {
+                    try {
+                        val moved = VaultKeyChange.reencryptIconLibrary(Base64.getDecoder().decode(library), oldVaultKey, newVaultKey)
+                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, Base64.getEncoder().encodeToString(moved)))
+                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
+                    } catch (_: Exception) {
+                        // Unreadable with the old key: leave it alone.
+                    }
+                }
+            }
+            persistPasswordEnvelope(salt, authKey, newVaultKey, clearBiometric = VaultKeyChange.biometricKeyIsStale(oldVaultKey, newVaultKey))
+        }
+    }
+
+    /**
      * Clear any previously enrolled biometric material. Called after the vault
      * key we store locally is replaced by a key pulled from the server, since
      * a stale Keystore-wrapped key would decrypt to the old key and silently
@@ -145,7 +201,8 @@ class AuthService(
      * @param serverUrl Base URL (e.g., "https://totp.example.com/api")
      * @param email User's email
      * @param password User's password
-     * @param localVaultKey Current local vault key (for ECDH key encryption)
+     * @param localVaultKey Current local vault key: the entries and icon library encrypted under it are moved to the
+     *   account's key when it differs
      * @return LoginResult with status and vault key from server
      */
     suspend fun login(
@@ -201,7 +258,7 @@ class AuthService(
         // unlocks unwrap to the same key that sync'd entries are encrypted
         // with. When joining an existing account from a device that had its
         // own local vault, the server returns a different key than local setup.
-        persistPasswordEnvelope(salt, authKey, serverVaultKey)
+        adoptVaultKey(localVaultKey, serverVaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
 
         // Rebuild device envelope for future passkey/device logins
         rebuildDeviceEnvelope(serverVaultKey, ecdhKeyPair)
@@ -284,6 +341,7 @@ class AuthService(
         envelopes: LoginEnvelopes,
         userId: String,
         deviceId: String,
+        localVaultKey: ByteArray? = null,
     ): PasskeyLoginResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -306,7 +364,8 @@ class AuthService(
         }
 
         persistSession(serverUrl, userId, deviceId, email)
-        persistPasswordEnvelope(salt, authKey, vaultKey)
+        // A device that already has local accounts keeps them: they move to the account's key (as in login).
+        adoptVaultKey(localVaultKey, vaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
         rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
         return PasskeyLoginResult.Approved(vaultKey)
     }
@@ -337,6 +396,7 @@ class AuthService(
         email: String,
         password: String,
         registrationSessionId: String?,
+        localVaultKey: ByteArray? = null,
     ): RegistrationResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -390,7 +450,8 @@ class AuthService(
         }
 
         persistSession(serverUrl, result.userId, result.deviceId, email)
-        persistPasswordEnvelope(salt, authKey, vaultKey)
+        // A device that already has local accounts keeps them: they move to the new account's key.
+        adoptVaultKey(localVaultKey, vaultKey, salt, authKey)
 
         // Persist ECDH key pair
         persistEcdhKeyPair(ecdhKeyPair)
@@ -563,12 +624,22 @@ class AuthService(
             email = email,
             mode = if (hasTokens) SettingsKeys.MODE_CONNECTED else SettingsKeys.MODE_STANDALONE,
         )
-        // Recovery decrypts the same vault key the user registered with (the
-        // recovery envelope just wraps it with a recovery-unlock-key). Any
-        // stale biometric on this device still wraps the SAME key and is
-        // still valid — we'd only need to clear it if the vault key itself
-        // changed, which recovery doesn't do.
-        persistPasswordEnvelope(salt, authKey, vaultKey, clearBiometric = false)
+        // Recovery gives the account's vault key, which is not necessarily the one this device already uses: a
+        // device that had set up its own local vault holds a biometric copy of that other key, and a biometric
+        // unlock would hand it back and silently break every entry. The old key is not known here (recovery runs
+        // because the password was lost), so the biometric copy is always cleared and has to be enrolled again.
+        // Local entries under the unknown old key cannot be moved either, and pushing them would hand unreadable
+        // data to the other devices: an unsent change the recovered key cannot read is dropped, one it can read
+        // (the same key as before) is kept.
+        db.withTransaction {
+            persistPasswordEnvelope(salt, localEnvelopeAuthKey(password, salt, kdf, authKey), vaultKey, clearBiometric = true)
+            val entryDao = db.vaultEntryDao()
+            for (entity in entryDao.getPendingSync()) {
+                if (!VaultKeyChange.decryptsWith(entity.id, entity.encryptedPayload, vaultKey)) {
+                    entryDao.upsert(entity.copy(pendingSync = false))
+                }
+            }
+        }
 
         return RecoveryResult(
             vaultKey = vaultKey,

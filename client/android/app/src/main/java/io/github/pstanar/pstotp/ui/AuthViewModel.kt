@@ -147,6 +147,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    /** The session a registration just opened: the screens show it as connected without waiting for a restart. */
+    fun markConnected(serverUrl: String, email: String) {
+        _connectionState.value = ConnectionState.Connected
+        _serverUrl.value = serverUrl
+        _email.value = email
+    }
+
     fun disconnect() {
         viewModelScope.launch {
             authService.logout()
@@ -214,6 +221,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
         onSuccess: () -> Unit,
         onComplete: () -> Unit = {},
+        localVaultKey: ByteArray? = null,
     ) {
         _connectionState.value = ConnectionState.Connecting
         _error.value = null
@@ -221,7 +229,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 when (val result = authService.passkeyUnlockWithPassword(
-                    serverUrl, email, password, envelopes, userId, deviceId,
+                    serverUrl, email, password, envelopes, userId, deviceId, localVaultKey,
                 )) {
                     is PasskeyLoginResult.Approved -> {
                         if (tryUnlockThenConnect(result.serverVaultKey, unlockVault, serverUrl, email)) {

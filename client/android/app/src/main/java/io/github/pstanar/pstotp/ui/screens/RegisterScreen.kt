@@ -42,6 +42,8 @@ import io.github.pstanar.pstotp.ui.AuthViewModel
 fun RegisterScreen(
     authViewModel: AuthViewModel,
     serverUrl: String,
+    /** The device's current vault key, so local accounts move to the new account's key instead of being orphaned. */
+    localVaultKey: () -> ByteArray?,
     onRegistered: (vaultKey: ByteArray) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -216,9 +218,11 @@ fun RegisterScreen(
                                         email = email.trim(),
                                         password = password,
                                         registrationSessionId = registrationSessionId,
+                                        localVaultKey = localVaultKey(),
                                     )
                                     recoveryCodes = result.recoveryCodes
                                     registeredVaultKey = result.vaultKey
+                                    authViewModel.markConnected(serverUrl.trimEnd('/'), email.trim())
                                     step = 4
                                 } catch (e: Exception) {
                                     error = e.message ?: "Registration failed"

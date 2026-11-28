@@ -124,6 +124,11 @@ fun ConnectServerScreen(
 
                 Button(
                     onClick = {
+                        val localKey = vaultViewModel.getVaultKey()
+                        if (localKey == null) {
+                            authViewModel.setError("Vault is locked. Unlock it first.")
+                            return@Button
+                        }
                         authViewModel.passkeyUnlockWithPassword(
                             serverUrl = serverUrl.trim(),
                             email = email.trim(),
@@ -131,6 +136,8 @@ fun ConnectServerScreen(
                             envelopes = needPasswordEnvelopes!!,
                             userId = needPasswordUserId!!,
                             deviceId = needPasswordDeviceId!!,
+                            // A locally set-up vault moves to the account's key, as with a password connect.
+                            localVaultKey = localKey,
                             unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
                             onSuccess = {
                                 authViewModel.syncNow()
