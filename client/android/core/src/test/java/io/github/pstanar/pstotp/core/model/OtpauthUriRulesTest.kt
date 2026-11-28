@@ -6,8 +6,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
- * The rules of [OtpauthUri.parse], tested on the JVM through [OtpauthUri.fromParts] and [OtpauthUri.splitLabel]
- * (the `android.net.Uri` calls around them are not available to unit tests).
+ * The rules of [OtpauthUri.parse], tested on the JVM through [OtpauthUri.fromParts] (the `android.net.Uri` calls
+ * around it are not available to unit tests). The label rules themselves are in [OtpauthUriLabelTest].
  */
 class OtpauthUriRulesTest {
 
@@ -15,51 +15,28 @@ class OtpauthUriRulesTest {
         scheme: String? = "otpauth",
         host: String? = "totp",
         secret: String? = "JBSWY3DPEHPK3PXP",
-        pathIssuer: String? = null,
-        accountName: String = "alice@example.com",
+        label: String = "alice@example.com",
         issuerParam: String? = null,
         algorithmParam: String? = null,
         digitsParam: String? = null,
         periodParam: String? = null,
-    ) = OtpauthUri.fromParts(scheme, host, secret, pathIssuer, accountName, issuerParam, algorithmParam, digitsParam, periodParam)
+    ) = OtpauthUri.fromParts(scheme, host, secret, label, issuerParam, algorithmParam, digitsParam, periodParam)
 
-    // --- the label ---
+    // --- the label and the issuer ---
 
     @Test
-    fun `a label without a colon has no issuer`() {
-        assertEquals(null to "alice", OtpauthUri.splitLabel("alice"))
+    fun `the issuer parameter is the issuer and the label is the account`() {
+        val e = parts(label = "alice", issuerParam = "New")
+        assertEquals("New", e.issuer)
+        assertEquals("alice", e.accountName)
     }
 
     @Test
-    fun `a label splits at the first colon only`() {
-        assertEquals("Example" to "alice@example.com", OtpauthUri.splitLabel("Example:alice@example.com"))
-        assertEquals("Bank" to "bob: work", OtpauthUri.splitLabel("Bank:bob: work"))
-    }
-
-    @Test
-    fun `an empty issuer or account is kept as empty`() {
-        assertEquals("" to "alice", OtpauthUri.splitLabel(":alice"))
-        assertEquals("Example" to "", OtpauthUri.splitLabel("Example:"))
-        assertEquals(null to "", OtpauthUri.splitLabel(""))
-    }
-
-    // --- the issuer ---
-
-    @Test
-    fun `the issuer parameter beats the one in the label`() {
-        assertEquals("New", parts(pathIssuer = "Old", issuerParam = "New").issuer)
-    }
-
-    @Test
-    fun `the label issuer is used when there is no parameter, and the issuer may be absent`() {
-        assertEquals("Old", parts(pathIssuer = "Old").issuer)
-        assertEquals("", parts().issuer)
-    }
-
-    @Test
-    fun `an empty issuer parameter still wins over the label`() {
-        // Today's behaviour: only a missing parameter falls back to the label.
-        assertEquals("", parts(pathIssuer = "Old", issuerParam = "").issuer)
+    fun `without an issuer parameter the label's prefix is the issuer`() {
+        val e = parts(label = "Old:alice")
+        assertEquals("Old", e.issuer)
+        assertEquals("alice", e.accountName)
+        assertEquals("", parts(label = "alice").issuer)
     }
 
     // --- what is accepted at all ---

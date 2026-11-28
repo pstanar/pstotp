@@ -14,13 +14,12 @@ object OtpauthUri {
      */
     fun parse(uriString: String): VaultEntryPlaintext {
         val uri = Uri.parse(uriString)
-        val (rawIssuer, rawAccount) = splitLabel(uri.path?.removePrefix("/") ?: "")
         return fromParts(
             scheme = uri.scheme,
             host = uri.host,
             secret = uri.getQueryParameter("secret"),
-            pathIssuer = rawIssuer?.let { Uri.decode(it) },
-            accountName = Uri.decode(rawAccount),
+            // `uri.path` is already percent-decoded, so the label must not be decoded again.
+            label = uri.path?.removePrefix("/") ?: "",
             issuerParam = uri.getQueryParameter("issuer"),
             algorithmParam = uri.getQueryParameter("algorithm"),
             digitsParam = uri.getQueryParameter("digits"),
@@ -29,27 +28,18 @@ object OtpauthUri {
     }
 
     /**
-     * Splits a label path (without its leading slash) into the issuer before the first colon, if any, and the
-     * rest. Pure string work: [parse] decodes each side afterwards.
-     */
-    internal fun splitLabel(path: String): Pair<String?, String> {
-        val colon = path.indexOf(':')
-        return if (colon < 0) null to path else path.substring(0, colon) to path.substring(colon + 1)
-    }
-
-    /**
      * The rules for an otpauth URI once Android's [Uri] has taken it apart: only TOTP, a secret is required, the
-     * `issuer` query parameter beats the one in the label, and the algorithm, digits, period and secret are
-     * checked by [EntryValidation]. Kept free of [Uri] so that the rules can be unit tested on the JVM.
+     * label is split by [resolveLabel], and the algorithm, digits, period and secret are checked by
+     * [EntryValidation]. Kept free of [Uri] so that the rules can be unit tested on the JVM.
      *
+     * @param label the decoded path of the URI, without its leading slash
      * @throws IllegalArgumentException if the URI is not an acceptable TOTP account
      */
     internal fun fromParts(
         scheme: String?,
         host: String?,
         secret: String?,
-        pathIssuer: String?,
-        accountName: String,
+        label: String,
         issuerParam: String?,
         algorithmParam: String?,
         digitsParam: String?,
@@ -59,8 +49,7 @@ object OtpauthUri {
         require(host == "totp") { "Only TOTP is supported (not HOTP)" }
         requireNotNull(secret) { "Missing secret parameter" }
 
-        // The query parameter issuer takes precedence over the one in the label.
-        val issuer = issuerParam ?: pathIssuer ?: ""
+        val (issuer, accountName) = resolveLabel(label, issuerParam)
 
         val digits = EntryValidation.parseWholeNumber(digitsParam, 6, "Digits")
         val period = EntryValidation.parseWholeNumber(periodParam, 30, "Period")
@@ -79,10 +68,33 @@ object OtpauthUri {
     }
 
     /**
+     * Split a decoded otpauth label into (issuer, accountName).
+     *
+     * - `issuer` query param present: it is the issuer, and the label is the account name — except
+     *   a redundant `<issuer>:` prefix (case-insensitive), which is stripped. A colon that belongs
+     *   to the account name itself ("bob: work") therefore survives.
+     * - no `issuer` param: the first colon separates "Issuer:Account".
+     *
+     * Kept identical to the web (`resolveOtpauthLabel`) and iOS implementations. Pure and free of
+     * android.net.Uri so it can be unit-tested on the JVM.
+     */
+    internal fun resolveLabel(label: String, queryIssuer: String?): Pair<String, String> {
+        val colon = label.indexOf(':')
+        if (!queryIssuer.isNullOrBlank()) {
+            if (colon >= 0 && label.substring(0, colon).trim().equals(queryIssuer.trim(), ignoreCase = true)) {
+                return queryIssuer to label.substring(colon + 1).trim()
+            }
+            return queryIssuer to label
+        }
+        if (colon < 0) return "" to label
+        return label.substring(0, colon).trim() to label.substring(colon + 1).trim()
+    }
+
+    /**
      * Build an otpauth:// URI from a vault entry.
      */
     fun build(entry: VaultEntryPlaintext): String {
-        val label = Uri.encode(entry.accountName)
+        val label = Uri.encode(labelFor(entry.issuer, entry.accountName))
 
         // Build manually to avoid double-encoding from appendPath
         val params = mutableListOf("secret=${Uri.encode(entry.secret)}")
@@ -93,4 +105,13 @@ object OtpauthUri {
 
         return "otpauth://totp/$label?${params.joinToString("&")}"
     }
+
+    /**
+     * The label to write for an account. Normally just the account name (the issuer travels in the `issuer`
+     * parameter). An account that has no issuer but contains a colon would be split on read ("a:b" read back as
+     * issuer "a", account "b"), so it is written with an empty issuer in front: ":a:b", which every reader splits
+     * back into an empty issuer and "a:b".
+     */
+    internal fun labelFor(issuer: String, accountName: String): String =
+        if (issuer.isEmpty() && accountName.contains(':')) ":$accountName" else accountName
 }
