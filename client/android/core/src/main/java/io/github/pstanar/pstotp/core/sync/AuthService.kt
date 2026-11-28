@@ -196,6 +196,9 @@ class AuthService(
 
     suspend fun getServerUrl(): String? = settingsDao.get(SettingsKeys.SERVER_URL)
 
+    /** This device's id on the server, or null when it is not connected. */
+    suspend fun getDeviceId(): String? = settingsDao.get(SettingsKeys.DEVICE_ID)
+
     /**
      * Log in to the server and retrieve the vault key.
      *
