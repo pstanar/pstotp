@@ -33,8 +33,11 @@ class RecoveryApi(private val client: ApiClient) {
         }
     }
 
-    suspend fun regenerateCodes(rotatedRecovery: RecoveryDto) {
-        val body = JSONObject().put("rotatedRecovery", rotatedRecovery.toJson())
+    /** [currentProof] is a step-up proof of the current password (login session id + client proof). */
+    suspend fun regenerateCodes(rotatedRecovery: RecoveryDto, currentProof: JSONObject) {
+        val body = JSONObject()
+            .put("rotatedRecovery", rotatedRecovery.toJson())
+            .put("currentProof", currentProof)
         client.post("/recovery/codes/regenerate", body) { }
     }
 
