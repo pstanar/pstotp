@@ -13,12 +13,11 @@ import {
   aesGcmEncrypt,
   generateSalt,
   generateVaultKey,
-  generateRecoveryCode,
-  hashRecoveryCode,
-  deriveRecoveryUnlockKey,
   packEcdhDeviceEnvelope,
   toBase64,
 } from "@/lib/crypto";
+import { generateRecoveryCodeSet, toRecoveryDto } from "@/features/recovery/utils/recovery-codes";
+import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelope";
 import { register, registerBegin, verifyEmail } from "@/features/auth/api/auth-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
@@ -78,16 +77,10 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
     const devEnvelope = await packEcdhDeviceEnvelope(vaultKey, keyPair.publicKey);
     // Recovery envelope encrypted with password-derived key so recovery
     // can decrypt using the same password (proven via step-up auth)
-    const recoveryUnlockKey = await deriveRecoveryUnlockKey(passwordAuthKey);
-    const recEnvelope = await aesGcmEncrypt(recoveryUnlockKey, vaultKey);
+    const recEnvelope = await buildRecoveryEnvelope(passwordAuthKey, vaultKey);
 
     setStatus("hashing-recovery");
-    const recoveryCodeSalt = generateSalt();
-    const codes = Array.from({ length: 8 }, () => generateRecoveryCode());
-    const codeHashes: string[] = [];
-    for (const code of codes) {
-      codeHashes.push(await hashRecoveryCode(code, recoveryCodeSalt));
-    }
+    const codeSet = await generateRecoveryCodeSet();
 
     setStatus("registering");
     const result = await register({
@@ -97,20 +90,14 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
       passwordEnvelope: { ciphertext: toBase64(pwEnvelope.ciphertext), nonce: toBase64(pwEnvelope.nonce), version: 1 },
       device,
       deviceEnvelope: { ciphertext: devEnvelope.ciphertext, nonce: devEnvelope.nonce, version: 1 },
-      recovery: {
-        recoveryEnvelopeCiphertext: toBase64(recEnvelope.ciphertext),
-        recoveryEnvelopeNonce: toBase64(recEnvelope.nonce),
-        recoveryEnvelopeVersion: 1,
-        recoveryCodeHashes: codeHashes,
-        recoveryCodeSalt: toBase64(recoveryCodeSalt),
-      },
+      recovery: toRecoveryDto(recEnvelope, codeSet),
     });
 
     login({ userId: result.userId, email, deviceId: result.deviceId, deviceStatus: "approved", role: null });
     await saveDeviceKeyPair(result.deviceId, keyPair);
     setVaultKey(vaultKey);
     unlock([]);
-    return codes;
+    return codeSet.codes;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

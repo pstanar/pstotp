@@ -7,21 +7,15 @@ import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
 import {
-  derivePasswordAuthKey,
-  derivePasswordVerifier,
-  computeClientProof,
   deriveRecoveryUnlockKey,
   aesGcmDecrypt,
-  aesGcmEncrypt,
   packEcdhDeviceEnvelope,
-  generateSalt,
-  generateRecoveryCode,
-  hashRecoveryCode,
-  toBase64,
   fromBase64,
 } from "@/lib/crypto";
 import { startAuthentication } from "@simplewebauthn/browser";
-import { requestLoginChallenge } from "@/features/auth/api/auth-api";
+import { requestStepUpProof } from "@/features/auth/utils/step-up";
+import { generateRecoveryCodeSet, toRecoveryDto } from "@/features/recovery/utils/recovery-codes";
+import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelope";
 import { redeemRecoveryCode, getRecoveryMaterial, completeRecovery } from "@/features/recovery/api/recovery-api";
 import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webauthn-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
@@ -56,20 +50,12 @@ export function RecoveryPage() {
     try {
       setStep("processing");
 
-      // Step 1: Get login challenge for step-up proof
+      // Step 1: Prove the password (the device key pair is stable, so asking for it again below is cheap)
       const { device, keyPair } = await getDeviceInfoWithKeyPair();
-      const challenge = await requestLoginChallenge(email, device);
-      const salt = fromBase64(challenge.challenge.kdf.salt);
-      const authKey = await derivePasswordAuthKey(password, salt, challenge.challenge.kdf);
-      const verifier = await derivePasswordVerifier(authKey);
-      const nonce = fromBase64(challenge.challenge.nonce);
-      const proof = await computeClientProof(verifier, nonce, challenge.loginSessionId);
+      const { proof, authKey } = await requestStepUpProof(email, password);
 
       // Step 2: Redeem recovery code
-      const redeemResult = await redeemRecoveryCode(email, recoveryCode, {
-        loginSessionId: challenge.loginSessionId,
-        clientProof: toBase64(proof),
-      });
+      const redeemResult = await redeemRecoveryCode(email, recoveryCode, proof);
 
       setSessionId(redeemResult.recoverySessionId);
 
@@ -124,27 +110,15 @@ export function RecoveryPage() {
     const recoveryUnlockKey = await deriveRecoveryUnlockKey(authKey);
     const vaultKey = await aesGcmDecrypt(recoveryUnlockKey, recoveryCiphertext, recoveryNonce);
 
-    const recoveryCodeSalt = generateSalt();
-    const codes = Array.from({ length: 8 }, () => generateRecoveryCode());
-    const codeHashes: string[] = [];
-    for (const code of codes) {
-      codeHashes.push(await hashRecoveryCode(code, recoveryCodeSalt));
-    }
-
+    const codeSet = await generateRecoveryCodeSet();
+    const codes = codeSet.codes;
     const devEnvelope = await packEcdhDeviceEnvelope(vaultKey, keyPair.publicKey);
-    const newRecoveryUnlockKey = await deriveRecoveryUnlockKey(authKey);
-    const newRecoveryEnvelope = await aesGcmEncrypt(newRecoveryUnlockKey, vaultKey);
+    const newRecoveryEnvelope = await buildRecoveryEnvelope(authKey, vaultKey);
 
     const completeResult = await completeRecovery(
       sessionId!, replacementDeviceId,
       { ciphertext: devEnvelope.ciphertext, nonce: devEnvelope.nonce, version: 1 },
-      {
-        recoveryEnvelopeCiphertext: toBase64(newRecoveryEnvelope.ciphertext),
-        recoveryEnvelopeNonce: toBase64(newRecoveryEnvelope.nonce),
-        recoveryEnvelopeVersion: 1,
-        recoveryCodeHashes: codeHashes,
-        recoveryCodeSalt: toBase64(recoveryCodeSalt),
-      },
+      toRecoveryDto(newRecoveryEnvelope, codeSet),
     );
 
     loginStore({
