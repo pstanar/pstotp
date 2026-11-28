@@ -187,6 +187,17 @@ fun TotpCard(
                     }
                 }
 
+                // Which account, when several share an issuer
+                if (entry.accountName.isNotBlank()) {
+                    Text(
+                        text = entry.accountName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 // Code + countdown + copy
                 Row(
                     modifier = Modifier.fillMaxWidth(),
