@@ -66,6 +66,13 @@ interface VaultEntryDao {
     @Query("UPDATE vault_entries SET pendingSync = 0, entryVersion = :version, serverUpdatedAt = :serverUpdatedAt WHERE id = :id")
     suspend fun markSynced(id: String, version: Int, serverUpdatedAt: String)
 
+    /**
+     * Record the server's version of an entry without touching its pending flag. Used when the entry was edited
+     * while its push was in flight: the newer edit still has to be sent, against the version the server now has.
+     */
+    @Query("UPDATE vault_entries SET entryVersion = :version, serverUpdatedAt = :serverUpdatedAt WHERE id = :id")
+    suspend fun updateServerState(id: String, version: Int, serverUpdatedAt: String)
+
     /** Mark an entry as needing sync. */
     @Query("UPDATE vault_entries SET pendingSync = 1 WHERE id = :id")
     suspend fun markPendingSync(id: String)

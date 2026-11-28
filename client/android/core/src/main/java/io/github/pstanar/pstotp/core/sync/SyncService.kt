@@ -1,5 +1,6 @@
 package io.github.pstanar.pstotp.core.sync
 
+import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.ConflictException
 import io.github.pstanar.pstotp.core.api.SessionExpiredException
@@ -8,6 +9,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.db.VaultEntryEntity
+import kotlinx.coroutines.CancellationException
 import java.util.Base64
 
 /**
@@ -54,42 +56,55 @@ class SyncService(
 
         var pulled = 0
 
+        val reorderPending = repository?.isPendingReorder() == true
+
         for (serverEntry in response.entries) {
             val localEntry = localEntries[serverEntry.id]
             val serverPayload = Base64.getDecoder().decode(serverEntry.entryPayload)
 
-            if (serverEntry.deletedAt != null) {
-                if (localEntry != null && localEntry.deletedAt == null) {
-                    entryDao.softDelete(serverEntry.id)
-                }
-                continue
-            }
+            val action = SyncDecisions.pullAction(
+                local = localEntry?.let {
+                    SyncDecisions.LocalEntryState(it.deletedAt != null, it.entryVersion, it.pendingSync, it.sortOrder)
+                },
+                server = SyncDecisions.ServerEntryState(
+                    deleted = serverEntry.deletedAt != null,
+                    version = serverEntry.entryVersion,
+                    sortOrder = serverEntry.sortOrder,
+                ),
+                localReorderPending = reorderPending,
+            )
 
-            if (localEntry == null) {
-                entryDao.upsert(
-                    VaultEntryEntity(
-                        id = serverEntry.id,
-                        encryptedPayload = serverPayload,
-                        sortOrder = serverEntry.sortOrder,
-                        createdAt = System.currentTimeMillis(),
-                        updatedAt = System.currentTimeMillis(),
-                        entryVersion = serverEntry.entryVersion,
-                        serverUpdatedAt = serverEntry.updatedAt,
+            when (action) {
+                SyncDecisions.PullAction.SKIP -> Unit
+                SyncDecisions.PullAction.SOFT_DELETE -> entryDao.softDelete(serverEntry.id)
+                SyncDecisions.PullAction.APPLY_SORT_ORDER -> entryDao.updateSortOrder(serverEntry.id, serverEntry.sortOrder)
+                SyncDecisions.PullAction.INSERT -> {
+                    entryDao.upsert(
+                        VaultEntryEntity(
+                            id = serverEntry.id,
+                            encryptedPayload = serverPayload,
+                            sortOrder = serverEntry.sortOrder,
+                            createdAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis(),
+                            entryVersion = serverEntry.entryVersion,
+                            serverUpdatedAt = serverEntry.updatedAt,
+                        )
                     )
-                )
-                pulled++
-            } else if (serverEntry.entryVersion > localEntry.entryVersion && !localEntry.pendingSync) {
-                entryDao.upsert(
-                    localEntry.copy(
-                        encryptedPayload = serverPayload,
-                        sortOrder = serverEntry.sortOrder,
-                        updatedAt = System.currentTimeMillis(),
-                        entryVersion = serverEntry.entryVersion,
-                        serverUpdatedAt = serverEntry.updatedAt,
-                        pendingSync = false,
+                    pulled++
+                }
+                SyncDecisions.PullAction.REPLACE -> {
+                    entryDao.upsert(
+                        localEntry!!.copy(
+                            encryptedPayload = serverPayload,
+                            sortOrder = serverEntry.sortOrder,
+                            updatedAt = System.currentTimeMillis(),
+                            entryVersion = serverEntry.entryVersion,
+                            serverUpdatedAt = serverEntry.updatedAt,
+                            pendingSync = false,
+                        )
                     )
-                )
-                pulled++
+                    pulled++
+                }
             }
         }
 
@@ -128,20 +143,36 @@ class SyncService(
         val payloadB64 = Base64.getEncoder().encodeToString(entity.encryptedPayload)
 
         if (entity.deletedAt != null) {
-            // Entry was deleted locally — delete on server
-            try {
+            // Entry was deleted locally — delete on server. The tombstone is only dropped once the server
+            // confirmed it or has never heard of the entry: dropping it after a network error or a 5xx meant the
+            // deletion was never sent and the entry came back at the next pull.
+            val failure = try {
                 vaultApi.deleteEntry(entity.id)
-                entryDao.hardDelete(entity.id)
-            } catch (_: Exception) {
-                // Server may not have this entry — that's fine
-                entryDao.hardDelete(entity.id)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionExpiredException) {
+                throw e // the sync as a whole is over: fullSync reports it
+            } catch (e: Exception) {
+                e
             }
+            if (!SyncDecisions.tombstoneCanBeDropped(failure)) return false // kept, retried at the next sync
+            entryDao.hardDelete(entity.id)
             return true
         }
 
         return try {
             val response = vaultApi.upsertEntry(entity.id, payloadB64, entity.entryVersion)
-            entryDao.markSynced(entity.id, response.entryVersion, response.updatedAt)
+            // The entry may have been edited or deleted while the request was in flight. Clearing its pending flag
+            // then would lose that newer change, so it is only cleared when the entry is still as it was pushed.
+            db.withTransaction {
+                val current = entryDao.getById(entity.id)
+                if (SyncDecisions.stillPendingAfterPush(entity.toLocalVersion(), current?.toLocalVersion())) {
+                    entryDao.updateServerState(entity.id, response.entryVersion, response.updatedAt)
+                } else {
+                    entryDao.markSynced(entity.id, response.entryVersion, response.updatedAt)
+                }
+            }
             true
         } catch (_: ConflictException) {
             // Version conflict — server has a newer version.
@@ -151,6 +182,8 @@ class SyncService(
         }
     }
 }
+
+private fun VaultEntryEntity.toLocalVersion() = SyncDecisions.LocalVersion(encryptedPayload, updatedAt, deletedAt)
 
 sealed class SyncResult {
     data class Success(val pulled: Int, val pushed: Int = 0) : SyncResult()

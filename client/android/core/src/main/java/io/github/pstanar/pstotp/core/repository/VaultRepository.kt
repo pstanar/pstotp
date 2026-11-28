@@ -91,11 +91,15 @@ class VaultRepository(private val db: AppDatabase) {
         return decrypted
     }
 
+    // Every write marks the entry (and a reorder marks the order) as not yet seen by the server, whatever the
+    // mode: the flag means "the server has not seen this", not "this device is connected". It used to be set only
+    // while connected, so anything changed after Disconnect (or before the first Connect) was never pushed when the
+    // same account was connected again, and a newer edit from another device then overwrote it at the next pull.
+    // Nothing pushes while standalone; connecting (or reconnecting) sends everything that is pending.
     suspend fun addEntry(vaultKey: ByteArray, plaintext: VaultEntryPlaintext): VaultEntry {
         val id = UUID.randomUUID().toString()
         val maxSort = entryDao.getMaxSortOrder() ?: -1
         val now = System.currentTimeMillis()
-        val connected = isConnected()
 
         val json = plaintextToJson(plaintext)
         val encrypted = AesGcm.encrypt(vaultKey, json, id.toByteArray(Charsets.UTF_8))
@@ -106,7 +110,7 @@ class VaultRepository(private val db: AppDatabase) {
             sortOrder = maxSort + 1,
             createdAt = now,
             updatedAt = now,
-            pendingSync = connected,
+            pendingSync = true,
         )
         entryDao.upsert(entity)
 
@@ -125,7 +129,6 @@ class VaultRepository(private val db: AppDatabase) {
 
     suspend fun updateEntry(vaultKey: ByteArray, entry: VaultEntry) {
         val existing = entryDao.getById(entry.id) ?: return
-        val connected = isConnected()
         val plaintext = VaultEntryPlaintext(
             issuer = entry.issuer,
             accountName = entry.accountName,
@@ -142,17 +145,14 @@ class VaultRepository(private val db: AppDatabase) {
             existing.copy(
                 encryptedPayload = encrypted,
                 updatedAt = System.currentTimeMillis(),
-                pendingSync = connected,
+                pendingSync = true,
             )
         )
     }
 
     suspend fun deleteEntry(id: String) {
-        val connected = isConnected()
         entryDao.softDelete(id)
-        if (connected) {
-            entryDao.markPendingSync(id)
-        }
+        entryDao.markPendingSync(id)
         entryUsageDao.delete(id)
     }
 
@@ -168,9 +168,7 @@ class VaultRepository(private val db: AppDatabase) {
         orderedIds.forEachIndexed { index, id ->
             entryDao.updateSortOrder(id, index)
         }
-        if (isConnected()) {
-            settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
-        }
+        settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
     }
 
     suspend fun isPendingReorder(): Boolean =
