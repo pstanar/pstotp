@@ -14,40 +14,67 @@ object OtpauthUri {
      */
     fun parse(uriString: String): VaultEntryPlaintext {
         val uri = Uri.parse(uriString)
-        require(uri.scheme == "otpauth") { "Not an otpauth URI" }
-        require(uri.host == "totp") { "Only TOTP is supported (not HOTP)" }
+        val (rawIssuer, rawAccount) = splitLabel(uri.path?.removePrefix("/") ?: "")
+        return fromParts(
+            scheme = uri.scheme,
+            host = uri.host,
+            secret = uri.getQueryParameter("secret"),
+            pathIssuer = rawIssuer?.let { Uri.decode(it) },
+            accountName = Uri.decode(rawAccount),
+            issuerParam = uri.getQueryParameter("issuer"),
+            algorithmParam = uri.getQueryParameter("algorithm"),
+            digitsParam = uri.getQueryParameter("digits"),
+            periodParam = uri.getQueryParameter("period"),
+        )
+    }
 
-        val path = uri.path?.removePrefix("/") ?: ""
-        val secret = uri.getQueryParameter("secret")
-            ?: throw IllegalArgumentException("Missing secret parameter")
+    /**
+     * Splits a label path (without its leading slash) into the issuer before the first colon, if any, and the
+     * rest. Pure string work: [parse] decodes each side afterwards.
+     */
+    internal fun splitLabel(path: String): Pair<String?, String> {
+        val colon = path.indexOf(':')
+        return if (colon < 0) null to path else path.substring(0, colon) to path.substring(colon + 1)
+    }
 
-        // Parse label: "Issuer:Account" or just "Account"
-        val (pathIssuer, accountName) = if (":" in path) {
-            val parts = path.split(":", limit = 2)
-            Uri.decode(parts[0]) to Uri.decode(parts[1])
-        } else {
-            null to Uri.decode(path)
-        }
+    /**
+     * The rules for an otpauth URI once Android's [Uri] has taken it apart: only TOTP, a secret is required, the
+     * `issuer` query parameter beats the one in the label, and the algorithm, digits, period and secret are
+     * checked by [EntryValidation]. Kept free of [Uri] so that the rules can be unit tested on the JVM.
+     *
+     * @throws IllegalArgumentException if the URI is not an acceptable TOTP account
+     */
+    internal fun fromParts(
+        scheme: String?,
+        host: String?,
+        secret: String?,
+        pathIssuer: String?,
+        accountName: String,
+        issuerParam: String?,
+        algorithmParam: String?,
+        digitsParam: String?,
+        periodParam: String?,
+    ): VaultEntryPlaintext {
+        require(scheme == "otpauth") { "Not an otpauth URI" }
+        require(host == "totp") { "Only TOTP is supported (not HOTP)" }
+        requireNotNull(secret) { "Missing secret parameter" }
 
-        // Query param issuer takes precedence over path issuer
-        val issuer = uri.getQueryParameter("issuer") ?: pathIssuer ?: ""
+        // The query parameter issuer takes precedence over the one in the label.
+        val issuer = issuerParam ?: pathIssuer ?: ""
 
-        val algorithm = uri.getQueryParameter("algorithm")?.uppercase() ?: "SHA1"
-        require(algorithm in listOf("SHA1", "SHA256", "SHA512")) { "Unsupported algorithm: $algorithm" }
+        val digits = EntryValidation.parseWholeNumber(digitsParam, 6, "Digits")
+        val period = EntryValidation.parseWholeNumber(periodParam, 30, "Period")
 
-        val digits = uri.getQueryParameter("digits")?.toIntOrNull() ?: 6
-        require(digits in 4..10) { "Digits must be between 4 and 10" }
-
-        val period = uri.getQueryParameter("period")?.toIntOrNull() ?: 30
-        require(period > 0) { "Period must be positive" }
-
-        return VaultEntryPlaintext(
-            issuer = issuer,
-            accountName = accountName,
-            secret = secret.uppercase().replace(" ", ""),
-            algorithm = algorithm,
-            digits = digits,
-            period = period,
+        // The ranges, the algorithm and the Base32 secret are all checked here, in one place.
+        return EntryValidation.validated(
+            VaultEntryPlaintext(
+                issuer = issuer,
+                accountName = accountName,
+                secret = secret,
+                algorithm = algorithmParam ?: "SHA1",
+                digits = digits,
+                period = period,
+            ),
         )
     }
 

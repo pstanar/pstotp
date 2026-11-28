@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import io.github.pstanar.pstotp.core.model.EntryValidation
 import io.github.pstanar.pstotp.core.model.OtpauthUri
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -232,24 +233,24 @@ internal fun ManualEntryTab(viewModel: VaultViewModel, onAccountAdded: () -> Uni
     Spacer(modifier = Modifier.height(24.dp))
     Button(
         onClick = {
-            val trimmedSecret = secret.trim().replace(" ", "")
-            if (trimmedSecret.isEmpty()) { error = "Secret key is required"; return@Button }
-            val d = digits.toIntOrNull()
-            if (d == null || d < 4 || d > 10) { error = "Digits must be between 4 and 10"; return@Button }
-            val p = period.toIntOrNull()
-            if (p == null || p <= 0) { error = "Period must be a positive number"; return@Button }
-            viewModel.addEntry(
-                VaultEntryPlaintext(
-                    issuer = issuer.trim().ifEmpty { "Unknown" },
-                    accountName = accountName.trim(),
-                    secret = trimmedSecret.uppercase(),
-                    algorithm = algorithm,
-                    digits = d,
-                    period = p,
-                    icon = icon,
-                ),
-                onComplete = onAccountAdded,
-            )
+            // Not a number counts as out of range (0), which EntryValidation rejects with the right message.
+            val validated = try {
+                EntryValidation.validated(
+                    VaultEntryPlaintext(
+                        issuer = issuer.trim().ifEmpty { "Unknown" },
+                        accountName = accountName.trim(),
+                        secret = secret,
+                        algorithm = algorithm,
+                        digits = digits.toIntOrNull() ?: 0,
+                        period = period.toIntOrNull() ?: 0,
+                        icon = icon,
+                    ),
+                )
+            } catch (e: IllegalArgumentException) {
+                error = e.message
+                return@Button
+            }
+            viewModel.addEntry(validated, onComplete = onAccountAdded)
         },
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Add") }

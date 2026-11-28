@@ -57,8 +57,9 @@ export function parseOtpauthUri(uri: string): {
   }
 
   const algorithm = (params.get("algorithm") ?? "SHA1").toUpperCase();
-  const digits = parseInt(params.get("digits") ?? "6", 10);
-  const period = parseInt(params.get("period") ?? "30", 10);
+  // Whole numbers only: parseInt reads "30abc" as 30, and gives NaN for "abc", which slips through every range check.
+  const digits = wholeNumber(params.get("digits"), 6, "Unsupported digits");
+  const period = wholeNumber(params.get("period"), 30, "Invalid period");
 
   if (!["SHA1", "SHA256", "SHA512"].includes(algorithm)) {
     throw new Error(`Unsupported algorithm: ${algorithm}`);
@@ -74,6 +75,13 @@ export function parseOtpauthUri(uri: string): {
 }
 
 // --- Internal helpers ---
+
+/** A query parameter as a whole number: `fallback` when absent; anything present that is not all digits throws. */
+function wholeNumber(raw: string | null, fallback: number, errorPrefix: string): number {
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw.trim())) throw new Error(`${errorPrefix}: ${raw}`);
+  return parseInt(raw, 10);
+}
 
 const BASE32_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 

@@ -56,12 +56,25 @@ fun TotpCard(
     var code by remember { mutableStateOf("") }
     var nextCode by remember { mutableStateOf("") }
     var timeLeft by remember { mutableIntStateOf(0) }
+    // An entry stored before entries were validated can have a secret that is not Base32 or a period of 0.
+    // It must say so (and stay editable and deletable), not crash the whole list on every render.
+    var invalid by remember { mutableStateOf(false) }
 
     LaunchedEffect(entry.secret, entry.period, entry.algorithm, entry.digits) {
         while (true) {
             val now = System.currentTimeMillis() / 1000
-            code = TotpGenerator.generate(entry.secret, entry.algorithm, entry.digits, entry.period, now)
-            nextCode = TotpGenerator.generate(entry.secret, entry.algorithm, entry.digits, entry.period, now + entry.period)
+            val current = TotpGenerator.generateOrNull(entry.secret, entry.algorithm, entry.digits, entry.period, now)
+            if (current == null) {
+                invalid = true
+                code = ""
+                nextCode = ""
+                return@LaunchedEffect
+            }
+            invalid = false
+            code = current
+            nextCode = TotpGenerator.generateOrNull(
+                entry.secret, entry.algorithm, entry.digits, entry.period, now + entry.period,
+            ) ?: ""
             timeLeft = TotpGenerator.timeRemaining(entry.period)
             delay(timeLeft * 1000L)
         }
@@ -69,6 +82,7 @@ fun TotpCard(
 
     // Countdown — only tick every second when nearing expiry
     LaunchedEffect(entry.period) {
+        if (entry.period <= 0) return@LaunchedEffect
         while (true) {
             val remaining = TotpGenerator.timeRemaining(entry.period)
             timeLeft = remaining
@@ -89,6 +103,7 @@ fun TotpCard(
     // visible ahead of time.
     Card(
         onClick = {
+            if (invalid) return@Card
             val useNext = showNextCode && timeLeft <= 3 && nextCode.isNotEmpty()
             onCopy(if (useNext) nextCode else code, useNext)
         },
@@ -113,7 +128,7 @@ fun TotpCard(
             }
 
             // Service icon with countdown ring — spans full card height
-            CountdownRing(period = entry.period, size = 48.dp) {
+            CountdownRing(period = entry.period.coerceAtLeast(1), size = 48.dp) {
                 ServiceIcon(issuer = entry.issuer, icon = entry.icon, size = 36)
             }
 
@@ -177,6 +192,14 @@ fun TotpCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (invalid) {
+                        Text(
+                            text = "Invalid secret",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        return@Row
+                    }
                     val (first, second) = splitCode(code)
                     Text(
                         text = first,
