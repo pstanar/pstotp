@@ -1,9 +1,29 @@
+using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.DTOs;
+using PsTotp.Server.Domain.Entities;
+using PsTotp.Server.Infrastructure.Data;
 
 namespace PsTotp.Server.Api.EndPoints;
 
 public static class EnvelopeHelper
 {
+    /// <summary>Revokes the user's active envelope of <paramref name="type"/> and stages a new one; the caller saves.</summary>
+    public static async Task ReplaceAsync(AppDbContext db, Guid userId, EnvelopeType type, EnvelopeDto envelope)
+    {
+        var old = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
+            e.UserId == userId && e.EnvelopeType == type && e.RevokedAt == null);
+        old?.RevokedAt = DateTime.UtcNow;
+
+        db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            EnvelopeType = type,
+            WrappedKeyPayload = ToBytes(envelope),
+            CreatedAt = DateTime.UtcNow,
+        });
+    }
+
     public static byte[] ToBytes(EnvelopeDto envelope)
     {
         var ciphertext = Convert.FromBase64String(envelope.Ciphertext);

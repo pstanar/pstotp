@@ -27,16 +27,13 @@ public static class RecoveryFlowEndpoints
         if (user is null)
             return Results.Unauthorized();
 
-        var session = await db.LoginSessions.FirstOrDefaultAsync(s =>
-            s.Id == request.VerifierProof.LoginSessionId && !s.IsCompleted && s.ExpiresAt > DateTime.UtcNow);
-        if (session is null)
-            return Results.Unauthorized();
-
-        var proofBytes = Convert.FromBase64String(request.VerifierProof.ClientProof);
-        if (!PasswordVerifier.VerifyClientProof(user.PasswordVerifier, session.Nonce, session.Id, proofBytes))
-            return Results.Unauthorized();
-
-        session.IsCompleted = true;
+        // A wrong password proof is a guess too, but it is throttled per client and apart from the recovery-code
+        // budget below (see RateLimitRecoveryProof): this endpoint is public, so a shared per-email budget
+        // would let anyone who knows an email lock its owner out of recovery.
+        var client = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user, request.VerifierProof,
+                Application.SharedConstants.RateLimitRecoveryProof, $"{request.Email}|{client}") is { } stepUpFailure)
+            return stepUpFailure;
 
         // Serializable transaction prevents concurrent creation of multiple active sessions
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
@@ -184,6 +181,9 @@ public static class RecoveryFlowEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
+        if (EnvelopeGuard.Check(request.RotatedRecovery) is { } badEnvelope)
+            return badEnvelope;
+
         var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
             s.Id == sessionId && s.Status == RecoverySessionStatus.Ready);
 
@@ -232,22 +232,10 @@ public static class RecoveryFlowEndpoints
                 recoveryUser.RecoveryCodeSalt = request.RotatedRecovery.RecoveryCodeSalt;
         }
 
-        var oldRecoveryEnvelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
-            e.UserId == session.UserId && e.EnvelopeType == EnvelopeType.Recovery && e.RevokedAt == null);
-        if (oldRecoveryEnvelope != null)
-            oldRecoveryEnvelope.RevokedAt = DateTime.UtcNow;
-
-        db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
-        {
-            Id = Guid.NewGuid(),
-            UserId = session.UserId,
-            EnvelopeType = EnvelopeType.Recovery,
-            WrappedKeyPayload = EnvelopeHelper.ToBytes(new EnvelopeDto(
-                request.RotatedRecovery.RecoveryEnvelopeCiphertext,
-                request.RotatedRecovery.RecoveryEnvelopeNonce,
-                request.RotatedRecovery.RecoveryEnvelopeVersion)),
-            CreatedAt = DateTime.UtcNow,
-        });
+        await EnvelopeHelper.ReplaceAsync(db, session.UserId, EnvelopeType.Recovery, new EnvelopeDto(
+            request.RotatedRecovery.RecoveryEnvelopeCiphertext,
+            request.RotatedRecovery.RecoveryEnvelopeNonce,
+            request.RotatedRecovery.RecoveryEnvelopeVersion));
 
         session.Status = RecoverySessionStatus.Completed;
         session.CompletedAt = DateTime.UtcNow;

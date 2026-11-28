@@ -1008,6 +1008,13 @@ specifics along with it.
   database**, and repopulates it from the backup inside a single
   transaction. All transient state (login/registration/recovery sessions,
   refresh tokens, WebAuthn ceremonies) is cleared as part of the restore.
+  The backup is checked **before** anything is wiped: if any account's
+  stored password KDF parameters are outside what the server accepts
+  (`argon2id`, 32-256 MB, 2-10 iterations, parallelism 1-16, 16-64 byte
+  salt) the restore is refused with a 400 naming the account, and the
+  database is left untouched. Such accounts could only exist if a modified
+  client registered with weak parameters, but a backup that contains one
+  cannot be restored.
 
 File format: `pstotp-admin-backup` (version 1). DB-independent by design
 because it operates on the domain entities, not on SQL dumps. The same

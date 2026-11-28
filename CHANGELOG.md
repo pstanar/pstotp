@@ -1,0 +1,63 @@
+# Changelog
+
+User-visible and operator-visible changes. Newest first.
+
+## Unreleased
+
+### Breaking: API changes (server, web and Android must be updated together)
+
+The server now requires proof of the password for two operations that used to rely on the access token alone.
+Web and Android are updated in the same release; an older client gets an error on these two operations.
+
+- `POST /api/recovery/codes/regenerate` requires `currentProof` (`{ loginSessionId, clientProof }`: the answer to a
+  fresh login challenge, as for a password change). Without it the request is a 400; with a wrong or reused proof
+  it is a 401. The old "envelope-only" call (empty `recoveryCodeHashes`) no longer exists.
+- `POST /api/account/password/change` requires `newRecoveryEnvelope` (`{ ciphertext, nonce, version }`). The recovery
+  envelope is wrapped under a key derived from the password, so it now changes in the same transaction as the
+  password. A request without it is a 400, so a client that does not send it cannot change the password.
+
+### Security
+
+- Regenerating recovery codes can no longer be done with a stolen access token, and a typo can no longer produce
+  recovery codes that can never be redeemed.
+- Failed password proofs (password change, recovery-code regeneration, recovery redemption) are throttled and
+  audited like a failed login, answered with 429 when over budget, and burn their login session. They are keyed so
+  that an attacker's failures cannot lock the account's owner out: step-up proofs have their own bucket per user,
+  and recovery-redemption proofs are throttled per email and client address, apart from the recovery-code budget.
+- A proof is only accepted for a login session issued for the same account, and a malformed proof is a 401.
+- Password KDF parameters are validated when stored (registration, password change, password reset): `argon2id`,
+  32-256 MB, 2-10 iterations, parallelism 1-16, salt 16-64 bytes. An admin **restore** refuses a backup that holds
+  an account outside these bounds (nothing is changed); such a backup can no longer be restored.
+- The password and recovery envelopes a client sends are shape-checked (base64, 12-byte nonce, plausible ciphertext
+  length): a malformed one is a 400 instead of a server error, and is never stored.
+
+### Fixed
+
+- Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
+  open it. It now does.
+- Android: an expired session was reported as "Incorrect password" on the recovery-code and change-password
+  screens; both screens now also say so when the server throttles the request.
+
+### Changed
+
+- Dependencies: `Fido2.AspNet` 4.0.1 to 4.3.3 (`ServerDomain`/`ServerName` options renamed to `RPID`/`RPName` in
+  code; the `Fido2:ServerDomain` / `Fido2:ServerName` configuration keys are unchanged), EF Core and ASP.NET Core
+  10.0.9 to 10.0.15. The pins on `Microsoft.OpenApi` and `SQLitePCLRaw` are gone (no longer needed); the one on
+  `System.Security.Cryptography.Pkcs` stays.
+
+### Database
+
+- **SQL Server could not be set up at all.** `RefreshTokens` reached `Users` by two cascade paths (directly, and
+  through `Devices`), which SQL Server rejects ("may cause cycles or multiple cascade paths"), so the first
+  migration failed on a fresh database. Refresh tokens now reach their user only through their device
+  (`Users` -> `Devices` -> `RefreshTokens`); the direct `RefreshTokens.UserId` key no longer cascades. Deleting a user
+  or a device still deletes its refresh tokens.
+- **MySQL could not be set up either.** The `DropUniqueEnvelopeIndex` migration dropped an index that a foreign key
+  still needed ("Cannot drop index ... needed in a foreign key constraint"); it now replaces the index in a single
+  statement.
+- How it was fixed per provider: the SQL Server, PostgreSQL and MySQL migrations were **edited in place** (no
+  deployments of those providers existed), and SQLite got a **new migration** (`RefreshTokenUserNoCascade`). A
+  PostgreSQL or MySQL database that was already created from the old migrations keeps the old, cascading key. That
+  is harmless, but it differs from a fresh install; to align it, recreate the key without `ON DELETE CASCADE`.
+- The server test suite now runs against SQLite, PostgreSQL, SQL Server and MySQL (see `docs/DEVELOPER.md`), and two
+  database-free tests guard against a model/migration mismatch and against multiple cascade paths.
