@@ -294,6 +294,55 @@ Add tests next to their peers. If you're adding a new endpoint, add an
 `<Endpoint>Tests.cs` file that walks the happy path and the main failure
 modes.
 
+**Against a real database.** SQLite (in memory) is the default, but the same
+suite runs against PostgreSQL, SQL Server and MySQL. Each test gets its own
+throwaway database (created before and dropped after), so the server only needs
+to be reachable. On every provider, SQLite included, the schema is built from
+that provider's **real migrations**, so a run also checks them:
+
+```bash
+# PostgreSQL
+PSTOTP_TEST_DB=postgres \
+PSTOTP_TEST_DB_CONNECTION="Host=localhost;Port=5432;Username=postgres;Password=...;Database=postgres" \
+dotnet test tests/PsTotp.Tests
+
+# SQL Server
+PSTOTP_TEST_DB=sqlserver \
+PSTOTP_TEST_DB_CONNECTION="Server=localhost;Database=master;Integrated Security=true;TrustServerCertificate=true" \
+dotnet test tests/PsTotp.Tests
+
+# MySQL (see the note below about its speed)
+PSTOTP_TEST_DB=mysql \
+PSTOTP_TEST_DB_CONNECTION="Server=localhost;Port=3306;Uid=root;Pwd=...;SslMode=Disabled;AllowPublicKeyRetrieval=true" \
+dotnet test tests/PsTotp.Tests
+```
+
+**MySQL is much slower here than the others, and a default container is too
+slow to be usable.** Every test creates a database and runs all ten migrations,
+and MySQL commits and flushes after every DDL statement (its DDL is not
+transactional, and each table is a file). On an untuned Docker container some
+statements exceed the connector's 30-second command timeout, and a run fails in
+test setup. For a throwaway test container, keep the data in memory and relax
+durability; the full suite then takes under a minute:
+
+```bash
+docker run -d --name pstotp-test-mysql --tmpfs /var/lib/mysql:rw \
+  -e MYSQL_ROOT_PASSWORD=... -p 3306:3306 mysql:8.4 \
+  --skip-log-bin --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF --sync-binlog=0
+```
+
+`PSTOTP_TEST_DB_CONNECTION` points at a server (any database, usually
+`postgres` / `master`); the account needs permission to create and drop
+databases. Throwaway Docker containers are fine for PostgreSQL and MySQL.
+
+Two checks need no server at all and run on every `dotnet test`
+(`Infrastructure/MigrationModelTests.cs`): each provider's migrations must still
+describe the model, and the model must not give any table two cascade paths
+from the same parent (SQL Server refuses that, the other providers do not, so
+it is easy to miss). Changing the model means adding a migration for **each**
+provider: `dotnet ef migrations add <Name> --project src/Server.Infrastructure.<Provider>
+--startup-project src/Server.Infrastructure.<Provider>`.
+
 ### Web
 
 Vitest + Testing Library.

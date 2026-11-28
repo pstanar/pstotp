@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,7 +22,7 @@ namespace PsTotp.Tests.Infrastructure;
 public abstract class IntegrationTestBase
 {
     private WebApplicationFactory<Program> _factory = null!;
-    private SqliteConnection _connection = null!;
+    private TestDatabase _database = null!;
 
     protected HttpClient Client { get; private set; } = null!;
 
@@ -36,8 +35,7 @@ public abstract class IntegrationTestBase
     [TestInitialize]
     public void TestSetUp()
     {
-        _connection = new SqliteConnection("DataSource=:memory:");
-        _connection.Open();
+        _database = new TestDatabase();
 
         _factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder =>
@@ -73,16 +71,12 @@ public abstract class IntegrationTestBase
                     // runs BEFORE App.Configure's pipeline.
                     services.AddTransient<IStartupFilter, TestRemoteIpStartupFilter>();
 
-                    // Replace database with SQLite
+                    // Replace the database with the test one (SQLite by default; see TestDatabase)
                     services.RemoveAll<AppDbContext>();
                     services.RemoveAll<DbContextOptions<AppDbContext>>();
                     services.RemoveAll<DbContextOptions>();
 
-                    var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-                        .UseSqlite(_connection)
-                        .Options;
-
-                    services.AddSingleton(dbOptions);
+                    services.AddSingleton(_database.Options);
                     services.AddScoped<AppDbContext>();
 
                     // Override JWT validation to use our test secret
@@ -97,7 +91,7 @@ public abstract class IntegrationTestBase
 
         // Create schema
         using var scope = _factory.Services.CreateScope();
-        scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreated();
+        TestDatabase.CreateSchema(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 
         Client = _factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -108,9 +102,10 @@ public abstract class IntegrationTestBase
     [TestCleanup]
     public void TestTearDown()
     {
-        Client.Dispose();
-        _factory.Dispose();
-        _connection.Dispose();
+        // Null-safe: MSTest still runs the cleanup when the setup threw half-way, and the database must go either way.
+        Client?.Dispose();
+        _factory?.Dispose();
+        _database?.Dispose();
     }
 
     protected virtual Dictionary<string, string?> GetAdditionalConfig() => new();
