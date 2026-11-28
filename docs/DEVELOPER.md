@@ -343,6 +343,10 @@ it is easy to miss). Changing the model means adding a migration for **each**
 provider: `dotnet ef migrations add <Name> --project src/Server.Infrastructure.<Provider>
 --startup-project src/Server.Infrastructure.<Provider>`.
 
+WebAuthn is tested with a software authenticator
+(`Infrastructure/SoftwareAuthenticator.cs`), so full registration and sign-in
+ceremonies run without a browser or a hardware key.
+
 ### Web
 
 Vitest + Testing Library.
