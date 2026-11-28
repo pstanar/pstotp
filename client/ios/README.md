@@ -4,6 +4,7 @@ Native SwiftUI client (iOS 17+, iPhone, portrait). It does everything the Androi
 and connected mode, except **adding a passkey and signing in with one** (see below). See
 [`DIFFERENCES.md`](DIFFERENCES.md) for where it intentionally differs from Android/web, and
 [`../../docs/BUGS-TODO.md`](../../docs/BUGS-TODO.md) for bugs found in the other clients along the way.
+**Work waiting for a Mac: [`MAC-TODO.md`](MAC-TODO.md).**
 
 **Status:** feature-complete apart from the passkey ceremony; developed and tested on the simulator only.
 Nothing has been run on a physical iPhone or against a production server yet — see
