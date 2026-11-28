@@ -17,6 +17,7 @@ import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.EntryUsageEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
+import io.github.pstanar.pstotp.core.model.EntryOrdering
 import io.github.pstanar.pstotp.core.model.ImportAction
 import io.github.pstanar.pstotp.core.model.ImportCandidate
 import io.github.pstanar.pstotp.core.model.LayoutMode
@@ -519,32 +520,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun reorderEntries(orderedIds: List<String>) {
-        // Build a position map from the ordered IDs, then sort the FULL entry list
-        // to avoid dropping entries that are hidden by search filtering.
-        val positionMap = orderedIds.withIndex().associate { (index, id) -> id to index }
-        _entries.value = _entries.value.sortedBy { positionMap[it.id] ?: Int.MAX_VALUE }
+    /**
+     * [visibleNewOrder] is what the user reordered: all the entries, or only those a search is showing. The visible
+     * ones are written back into the slots the visible entries occupied and the hidden ones keep theirs
+     * (EntryOrdering), instead of every hidden entry being moved to the end.
+     */
+    fun reorderEntries(visibleNewOrder: List<String>) {
+        val byId = _entries.value.associateBy { it.id }
+        val fullOrder = EntryOrdering.reordered(_entries.value.map { it.id }, visibleNewOrder)
+        _entries.value = fullOrder.mapNotNull { byId[it] }
         viewModelScope.launch {
             try {
-                repository.reorderEntries(_entries.value.map { it.id })
+                repository.reorderEntries(fullOrder)
                 onSyncNeeded?.invoke()
             } catch (_: Exception) {
                 _entries.value = repository.getAllEntries(_vaultKey.value ?: return@launch)
             }
         }
-    }
-
-    fun moveEntry(id: String, direction: Int) {
-        val list = _entries.value.toMutableList()
-        val index = list.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val newIndex = index + direction
-        if (newIndex < 0 || newIndex >= list.size) return
-
-        val item = list.removeAt(index)
-        list.add(newIndex, item)
-        _entries.value = list
-        reorderEntries(list.map { it.id })
     }
 
     fun getEntry(id: String): VaultEntry? = _entries.value.find { it.id == id }
@@ -723,37 +715,41 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 var imported = 0
                 val allEntries = _entries.value.toMutableList() // Track additions for name deduplication
-                for (candidate in candidates) {
-                    if (candidate.action == ImportAction.SKIP) continue
+                // All or nothing: a failure part-way used to leave some accounts imported and report only
+                // "Import failed".
+                repository.inTransaction {
+                    for (candidate in candidates) {
+                        if (candidate.action == ImportAction.SKIP) continue
 
-                    val match = candidate.existingMatch
-                    if (candidate.action == ImportAction.OVERWRITE && match != null) {
-                        val updated = match.copy(
-                            issuer = candidate.imported.issuer,
-                            accountName = candidate.imported.accountName,
-                            secret = candidate.imported.secret,
-                            algorithm = candidate.imported.algorithm,
-                            digits = candidate.imported.digits,
-                            period = candidate.imported.period,
-                            icon = candidate.imported.icon,
-                        )
-                        repository.updateEntry(key, updated)
-                    } else {
-                        val plaintext = if (match != null) {
-                            candidate.imported.copy(
-                                accountName = ImportCandidate.makeUniqueName(
-                                    candidate.imported.accountName,
-                                    candidate.imported.issuer,
-                                    allEntries,
-                                )
+                        val match = candidate.existingMatch
+                        if (candidate.action == ImportAction.OVERWRITE && match != null) {
+                            val updated = match.copy(
+                                issuer = candidate.imported.issuer,
+                                accountName = candidate.imported.accountName,
+                                secret = candidate.imported.secret,
+                                algorithm = candidate.imported.algorithm,
+                                digits = candidate.imported.digits,
+                                period = candidate.imported.period,
+                                icon = candidate.imported.icon,
                             )
+                            repository.updateEntry(key, updated)
                         } else {
-                            candidate.imported
+                            val plaintext = if (match != null) {
+                                candidate.imported.copy(
+                                    accountName = ImportCandidate.makeUniqueName(
+                                        candidate.imported.accountName,
+                                        candidate.imported.issuer,
+                                        allEntries,
+                                    )
+                                )
+                            } else {
+                                candidate.imported
+                            }
+                            val entry = repository.addEntry(key, plaintext)
+                            allEntries.add(entry)
                         }
-                        val entry = repository.addEntry(key, plaintext)
-                        allEntries.add(entry)
+                        imported++
                     }
-                    imported++
                 }
 
                 _entries.value = repository.getAllEntries(key)
