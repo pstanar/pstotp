@@ -80,8 +80,8 @@ public static class DependencyInjection
 
         services.AddFido2(options =>
         {
-            options.ServerDomain = fido2Domain;
-            options.ServerName = configuration["Fido2:ServerName"] ?? "PsTotp";
+            options.RPID = fido2Domain;
+            options.RPName = configuration["Fido2:ServerName"] ?? "PsTotp";
             options.Origins = fido2Origins;
         });
 

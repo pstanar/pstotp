@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,6 +62,15 @@ fun ConnectServerScreen(
     var serverUrl by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+
+    // A recovery started earlier and still waiting out the hold period can be resumed from here.
+    var resumableRecovery by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        authViewModel.authService.loadPendingRecovery()?.let {
+            resumableRecovery = true
+            if (serverUrl.isBlank()) serverUrl = it.serverUrl
+        }
+    }
 
     val connectionState by authViewModel.connectionState.collectAsStateWithLifecycle()
     val error by authViewModel.error.collectAsStateWithLifecycle()
@@ -124,6 +134,11 @@ fun ConnectServerScreen(
 
                 Button(
                     onClick = {
+                        val localKey = vaultViewModel.getVaultKey()
+                        if (localKey == null) {
+                            authViewModel.setError("Vault is locked. Unlock it first.")
+                            return@Button
+                        }
                         authViewModel.passkeyUnlockWithPassword(
                             serverUrl = serverUrl.trim(),
                             email = email.trim(),
@@ -131,6 +146,8 @@ fun ConnectServerScreen(
                             envelopes = needPasswordEnvelopes!!,
                             userId = needPasswordUserId!!,
                             deviceId = needPasswordDeviceId!!,
+                            // A locally set-up vault moves to the account's key, as with a password connect.
+                            localVaultKey = localKey,
                             unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
                             onSuccess = {
                                 authViewModel.syncNow()
@@ -325,7 +342,7 @@ fun ConnectServerScreen(
                     enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Lost access? Recover account")
+                    Text(if (resumableRecovery) "Resume account recovery" else "Lost access? Recover account")
                 }
 
                 if (connectionState == ConnectionState.PendingApproval) {

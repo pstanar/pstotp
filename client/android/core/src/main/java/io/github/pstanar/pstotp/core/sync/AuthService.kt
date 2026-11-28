@@ -8,7 +8,13 @@ import io.github.pstanar.pstotp.core.crypto.ClientProof
 import io.github.pstanar.pstotp.core.crypto.Ecdh
 import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
+import io.github.pstanar.pstotp.core.crypto.LocalKdf
+import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
+import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.crypto.SecureStore
+import io.github.pstanar.pstotp.core.crypto.StepUpProof
+import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
+import io.github.pstanar.pstotp.core.model.PendingRecovery
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
@@ -27,7 +33,6 @@ import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
 import io.github.pstanar.pstotp.core.model.api.RecoveryRedeemResponse
 import java.security.KeyPair
 import java.security.PrivateKey
-import java.security.SecureRandom
 import java.util.Base64
 
 /**
@@ -48,6 +53,17 @@ class AuthService(
     private val authApi: AuthApi,
 ) {
     private val settingsDao = db.settingsDao()
+
+    /**
+     * The key the local password envelope is built from. Offline unlock (and the local verifier) always derive the
+     * password key with the pinned Argon2 parameters, so when the account's own parameters differ (the server
+     * accepts others within its bounds) the server-parameter key would never match at the lock screen: "Incorrect
+     * password", with no way back in. Derive a second key with the pinned parameters for the local envelope; the
+     * server-parameter key is still the one for the login proof and the server's envelopes.
+     */
+    private fun localEnvelopeAuthKey(password: String, salt: ByteArray, kdf: KdfConfig, serverAuthKey: ByteArray): ByteArray =
+        if (LocalKdf.isPinnedDefault(kdf.memoryMb, kdf.iterations, kdf.parallelism)) serverAuthKey
+        else Argon2.hash(password, salt)
 
     /** Write multiple settings atomically inside a Room transaction. */
     private suspend fun persistSettings(vararg entries: SettingsEntity) {
@@ -109,6 +125,49 @@ class AuthService(
     }
 
     /**
+     * Makes [newVaultKey] this device's vault key. When the device already held local accounts under another key
+     * ([oldVaultKey]), everything encrypted under it (every entry, tombstones included, and the icon library) is
+     * re-encrypted first and queued for sync, in the same transaction as the new password envelope: otherwise the
+     * local entries would be left unreadable, and pushed as such to every other device.
+     *
+     * An entry that cannot be decrypted with the old key is left as it is and not queued (nothing can be done
+     * with it, and pushing it would only hand garbage to the other devices).
+     */
+    private suspend fun adoptVaultKey(
+        oldVaultKey: ByteArray?,
+        newVaultKey: ByteArray,
+        salt: ByteArray,
+        authKey: ByteArray,
+    ) {
+        db.withTransaction {
+            if (oldVaultKey != null && !oldVaultKey.contentEquals(newVaultKey)) {
+                val entryDao = db.vaultEntryDao()
+                for (entity in entryDao.getAllIncludingDeleted()) {
+                    val moved = try {
+                        VaultKeyChange.reencryptEntry(entity.id, entity.encryptedPayload, oldVaultKey, newVaultKey)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    entryDao.upsert(entity.copy(encryptedPayload = moved, pendingSync = true))
+                }
+                settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
+
+                val library = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)
+                if (!library.isNullOrEmpty()) {
+                    try {
+                        val moved = VaultKeyChange.reencryptIconLibrary(Base64.getDecoder().decode(library), oldVaultKey, newVaultKey)
+                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, Base64.getEncoder().encodeToString(moved)))
+                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
+                    } catch (_: Exception) {
+                        // Unreadable with the old key: leave it alone.
+                    }
+                }
+            }
+            persistPasswordEnvelope(salt, authKey, newVaultKey, clearBiometric = VaultKeyChange.biometricKeyIsStale(oldVaultKey, newVaultKey))
+        }
+    }
+
+    /**
      * Clear any previously enrolled biometric material. Called after the vault
      * key we store locally is replaced by a key pulled from the server, since
      * a stale Keystore-wrapped key would decrypt to the old key and silently
@@ -137,13 +196,17 @@ class AuthService(
 
     suspend fun getServerUrl(): String? = settingsDao.get(SettingsKeys.SERVER_URL)
 
+    /** This device's id on the server, or null when it is not connected. */
+    suspend fun getDeviceId(): String? = settingsDao.get(SettingsKeys.DEVICE_ID)
+
     /**
      * Log in to the server and retrieve the vault key.
      *
      * @param serverUrl Base URL (e.g., "https://totp.example.com/api")
      * @param email User's email
      * @param password User's password
-     * @param localVaultKey Current local vault key (for ECDH key encryption)
+     * @param localVaultKey Current local vault key: the entries and icon library encrypted under it are moved to the
+     *   account's key when it differs
      * @return LoginResult with status and vault key from server
      */
     suspend fun login(
@@ -199,7 +262,7 @@ class AuthService(
         // unlocks unwrap to the same key that sync'd entries are encrypted
         // with. When joining an existing account from a device that had its
         // own local vault, the server returns a different key than local setup.
-        persistPasswordEnvelope(salt, authKey, serverVaultKey)
+        adoptVaultKey(localVaultKey, serverVaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
 
         // Rebuild device envelope for future passkey/device logins
         rebuildDeviceEnvelope(serverVaultKey, ecdhKeyPair)
@@ -282,6 +345,7 @@ class AuthService(
         envelopes: LoginEnvelopes,
         userId: String,
         deviceId: String,
+        localVaultKey: ByteArray? = null,
     ): PasskeyLoginResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -304,7 +368,8 @@ class AuthService(
         }
 
         persistSession(serverUrl, userId, deviceId, email)
-        persistPasswordEnvelope(salt, authKey, vaultKey)
+        // A device that already has local accounts keeps them: they move to the account's key (as in login).
+        adoptVaultKey(localVaultKey, vaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
         rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
         return PasskeyLoginResult.Approved(vaultKey)
     }
@@ -335,6 +400,7 @@ class AuthService(
         email: String,
         password: String,
         registrationSessionId: String?,
+        localVaultKey: ByteArray? = null,
     ): RegistrationResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -365,24 +431,11 @@ class AuthService(
 
         val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
 
-        // Recovery codes with independent salt (not tied to password KDF salt)
-        val recoveryCodeSalt = KeyDerivation.generateSalt()
-        val recoveryCodes = (1..RECOVERY_CODE_COUNT).map { generateRecoveryCode() }
-        val codeHashes = recoveryCodes.map { code ->
-            Base64.getEncoder().encodeToString(Argon2.hashRecoveryCode(code, recoveryCodeSalt))
-        }
-
-        // Recovery envelope: encrypt vault key with recovery-derived key
-        // Recovery envelope encrypted with password-derived key so recovery can decrypt
-        // using the same password (proven via step-up auth during recovery flow)
-        val recoveryUnlockKey = KeyDerivation.deriveRecoveryUnlockKey(authKey)
-        val recoveryEnv = EnvelopeHelper.encrypt(recoveryUnlockKey, vaultKey)
-        val recovery = RecoveryDto(
-            recoveryEnvelopeCiphertext = recoveryEnv.ciphertext,
-            recoveryEnvelopeNonce = recoveryEnv.nonce,
-            recoveryCodeHashes = codeHashes,
-            recoveryCodeSalt = Base64.getEncoder().encodeToString(recoveryCodeSalt),
-        )
+        // Recovery codes (hashed under their own salt, not the password's) and the recovery envelope. The
+        // envelope is wrapped under a key derived from the password, so recovery can open it with the same
+        // password (proven via step-up auth during the recovery flow).
+        val recoveryCodeSet = RecoveryCodes.generate()
+        val recovery = recoveryCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
         // Call server
         val result = authApi.register(
@@ -401,14 +454,15 @@ class AuthService(
         }
 
         persistSession(serverUrl, result.userId, result.deviceId, email)
-        persistPasswordEnvelope(salt, authKey, vaultKey)
+        // A device that already has local accounts keeps them: they move to the new account's key.
+        adoptVaultKey(localVaultKey, vaultKey, salt, authKey)
 
         // Persist ECDH key pair
         persistEcdhKeyPair(ecdhKeyPair)
 
         return RegistrationResult(
             vaultKey = vaultKey,
-            recoveryCodes = recoveryCodes,
+            recoveryCodes = recoveryCodeSet.codes,
         )
     }
 
@@ -424,26 +478,11 @@ class AuthService(
         newPassword: String,
         vaultKey: ByteArray,
     ): ChangePasswordResult {
-        // Load ECDH key pair for device info
+        // Load ECDH key pair for device info (and to re-encrypt at the end)
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
 
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
-
-        // Step 1: Get fresh challenge for step-up auth with current password
-        val challenge = authApi.requestLoginChallenge(email, device)
-        val kdf = challenge.challenge.kdf
-        val nonce = Base64.getDecoder().decode(challenge.challenge.nonce)
-        val salt = Base64.getDecoder().decode(kdf.salt)
-
-        val currentAuthKey = Argon2.hash(currentPassword, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
-        val currentVerifier = KeyDerivation.deriveVerifier(currentAuthKey)
-        val proof = ClientProof.compute(currentVerifier, nonce, challenge.loginSessionId)
-
-        val currentProof = org.json.JSONObject().apply {
-            put("loginSessionId", challenge.loginSessionId)
-            put("clientProof", Base64.getEncoder().encodeToString(proof))
-        }
+        // Step 1: Prove the current password with a fresh login challenge
+        val (currentProof, _) = requestStepUp(email, currentPassword, ecdhKeyPair)
 
         // Step 2: Derive new password material
         val newSalt = KeyDerivation.generateSalt()
@@ -460,8 +499,13 @@ class AuthService(
 
         val newEnvelope = EnvelopeHelper.encrypt(newEnvelopeKey, vaultKey).toJson()
 
+        // The recovery envelope is wrapped under a key derived from the password as well, so it has
+        // to move with it (same request, same transaction on the server); otherwise recovery after
+        // a password change would open nothing.
+        val newRecoveryEnvelope = RecoveryEnvelope.build(newAuthKey, vaultKey).toJson()
+
         // Step 3: Call server
-        val response = authApi.changePassword(currentProof, newVerifierDto, newEnvelope)
+        val response = authApi.changePassword(currentProof, newVerifierDto, newEnvelope, newRecoveryEnvelope)
 
         // Step 4: Persist local password material FIRST (must succeed before tokens update)
         // If this fails after the server accepted the change, offline unlock would be
@@ -501,25 +545,22 @@ class AuthService(
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
         // Use persisted ECDH key pair for consistent device identity across recovery steps
-        val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
-
-        val challenge = authApi.requestLoginChallenge(email, device)
-        val kdf = challenge.challenge.kdf
-        val nonce = Base64.getDecoder().decode(challenge.challenge.nonce)
-        val salt = Base64.getDecoder().decode(kdf.salt)
-
-        val authKey = Argon2.hash(password, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
-        val verifier = KeyDerivation.deriveVerifier(authKey)
-        val proof = ClientProof.compute(verifier, nonce, challenge.loginSessionId)
-
-        val verifierProof = org.json.JSONObject().apply {
-            put("loginSessionId", challenge.loginSessionId)
-            put("clientProof", Base64.getEncoder().encodeToString(proof))
-        }
+        val (verifierProof, _) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
 
         return recoveryApi.redeemRecoveryCode(email, recoveryCode, verifierProof)
+    }
+
+    // --- Pending recovery (survives leaving the screen during the hold period) ---
+
+    suspend fun savePendingRecovery(pending: PendingRecovery) {
+        settingsDao.set(SettingsEntity(SettingsKeys.PENDING_RECOVERY, pending.toJson()))
+    }
+
+    suspend fun loadPendingRecovery(): PendingRecovery? =
+        PendingRecovery.fromJson(settingsDao.get(SettingsKeys.PENDING_RECOVERY))
+
+    suspend fun clearPendingRecovery() {
+        settingsDao.delete(SettingsKeys.PENDING_RECOVERY)
     }
 
     /**
@@ -570,22 +611,9 @@ class AuthService(
         // Decrypt recovery envelope
         val vaultKey = EnvelopeHelper.decrypt(recoveryUnlockKey, recoveryEnvelope)
 
-        // Generate new recovery codes with independent salt
-        val recoveryCodeSalt = KeyDerivation.generateSalt()
-        val newCodes = (1..RECOVERY_CODE_COUNT).map { generateRecoveryCode() }
-        val codeHashes = newCodes.map { code ->
-            Base64.getEncoder().encodeToString(Argon2.hashRecoveryCode(code, recoveryCodeSalt))
-        }
-
-        // New recovery envelope — encrypted with password-derived key
-        val newRecoveryEnv = EnvelopeHelper.encrypt(recoveryUnlockKey, vaultKey)
-
-        val rotatedRecovery = RecoveryDto(
-            recoveryEnvelopeCiphertext = newRecoveryEnv.ciphertext,
-            recoveryEnvelopeNonce = newRecoveryEnv.nonce,
-            recoveryCodeHashes = codeHashes,
-            recoveryCodeSalt = Base64.getEncoder().encodeToString(recoveryCodeSalt),
-        )
+        // New recovery codes, and a new recovery envelope encrypted with the password-derived key
+        val newCodeSet = RecoveryCodes.generate()
+        val rotatedRecovery = newCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
         // Device envelope for the replacement device (same key pair as getRecoveryMaterial)
         val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
@@ -613,49 +641,51 @@ class AuthService(
             email = email,
             mode = if (hasTokens) SettingsKeys.MODE_CONNECTED else SettingsKeys.MODE_STANDALONE,
         )
-        // Recovery decrypts the same vault key the user registered with (the
-        // recovery envelope just wraps it with a recovery-unlock-key). Any
-        // stale biometric on this device still wraps the SAME key and is
-        // still valid — we'd only need to clear it if the vault key itself
-        // changed, which recovery doesn't do.
-        persistPasswordEnvelope(salt, authKey, vaultKey, clearBiometric = false)
+        // Recovery gives the account's vault key, which is not necessarily the one this device already uses: a
+        // device that had set up its own local vault holds a biometric copy of that other key, and a biometric
+        // unlock would hand it back and silently break every entry. The old key is not known here (recovery runs
+        // because the password was lost), so the biometric copy is always cleared and has to be enrolled again.
+        // Local entries under the unknown old key cannot be moved either, and pushing them would hand unreadable
+        // data to the other devices: an unsent change the recovered key cannot read is dropped, one it can read
+        // (the same key as before) is kept.
+        db.withTransaction {
+            persistPasswordEnvelope(salt, localEnvelopeAuthKey(password, salt, kdf, authKey), vaultKey, clearBiometric = true)
+            val entryDao = db.vaultEntryDao()
+            for (entity in entryDao.getPendingSync()) {
+                if (!VaultKeyChange.decryptsWith(entity.id, entity.encryptedPayload, vaultKey)) {
+                    entryDao.upsert(entity.copy(pendingSync = false))
+                }
+            }
+        }
 
         return RecoveryResult(
             vaultKey = vaultKey,
-            recoveryCodes = newCodes,
+            recoveryCodes = newCodeSet.codes,
         )
     }
 
-    /** Regenerate recovery codes. Requires password to derive the recovery unlock key. */
-    suspend fun regenerateRecoveryCodes(email: String, password: String, vaultKey: ByteArray): List<String> {
-        // Derive authKey from password (need KDF config from server)
-        val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+    /**
+     * Answers a fresh login challenge with [password]: the step-up proof the server verifies in the request
+     * that carries it, plus the password's key under the server's KDF (what the recovery envelope derives from).
+     */
+    private suspend fun requestStepUp(email: String, password: String, ecdhKeyPair: KeyPair): Pair<org.json.JSONObject, ByteArray> {
+        val device = DeviceDto.android(Base64.getEncoder().encodeToString(Ecdh.exportPublicKey(ecdhKeyPair.public)))
         val challenge = authApi.requestLoginChallenge(email, device)
         val kdf = challenge.challenge.kdf
         val salt = Base64.getDecoder().decode(kdf.salt)
         val authKey = Argon2.hash(password, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
+        return StepUpProof.build(authKey, challenge.challenge.nonce, challenge.loginSessionId) to authKey
+    }
 
-        // Generate codes with independent salt
-        val recoveryCodeSalt = KeyDerivation.generateSalt()
-        val codes = (1..RECOVERY_CODE_COUNT).map { generateRecoveryCode() }
-        val codeHashes = codes.map { code ->
-            Base64.getEncoder().encodeToString(Argon2.hashRecoveryCode(code, recoveryCodeSalt))
-        }
+    /** Regenerate recovery codes. Requires password to derive the recovery unlock key. */
+    suspend fun regenerateRecoveryCodes(email: String, password: String, vaultKey: ByteArray): List<String> {
+        // The server verifies the password proof before it replaces the codes, so a typo can no longer
+        // produce codes whose recovery envelope could never be opened.
+        val (currentProof, authKey) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
 
-        val recoveryUnlockKey = KeyDerivation.deriveRecoveryUnlockKey(authKey)
-        val regenEnv = EnvelopeHelper.encrypt(recoveryUnlockKey, vaultKey)
-
-        val rotatedRecovery = RecoveryDto(
-            recoveryEnvelopeCiphertext = regenEnv.ciphertext,
-            recoveryEnvelopeNonce = regenEnv.nonce,
-            recoveryCodeHashes = codeHashes,
-            recoveryCodeSalt = Base64.getEncoder().encodeToString(recoveryCodeSalt),
-        )
-
-        recoveryApi.regenerateCodes(rotatedRecovery)
-        return codes
+        val codeSet = RecoveryCodes.generate()
+        recoveryApi.regenerateCodes(codeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey)), currentProof)
+        return codeSet.codes
     }
 
     /** Begin registration — request verification code. */
@@ -665,19 +695,6 @@ class AuthService(
     /** Verify email during registration. */
     suspend fun verifyEmail(registrationSessionId: String, code: String) =
         authApi.verifyEmail(registrationSessionId, code)
-
-    companion object {
-        const val RECOVERY_CODE_COUNT = 8
-        const val RECOVERY_CODE_LENGTH = 10
-        private const val RECOVERY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // no I/O/0/1
-    }
-
-    private fun generateRecoveryCode(): String {
-        val random = SecureRandom()
-        return (1..RECOVERY_CODE_LENGTH).map {
-            RECOVERY_CODE_ALPHABET[random.nextInt(RECOVERY_CODE_ALPHABET.length)]
-        }.joinToString("")
-    }
 
     suspend fun logout() {
         // Best-effort server logout — always clean up local state even if network fails
@@ -691,7 +708,12 @@ class AuthService(
 
         db.withTransaction {
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
-            for (key in listOf(SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT)) {
+            // The icon library's server version goes too: the next account (or the same one, later) has to count
+            // as "never synced", so its first sync merges instead of replacing the server's library.
+            for (key in listOf(
+                SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT,
+                SettingsKeys.ICON_LIBRARY_SERVER_VERSION,
+            )) {
                 settingsDao.delete(key)
             }
         }

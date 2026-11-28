@@ -53,7 +53,10 @@ public sealed record LoginEnvelopes(EnvelopeDto? Password, EnvelopeDto? Device);
 public sealed record PasswordChangeRequest(
     VerifierProof CurrentProof,
     PasswordVerifierDto NewVerifier,
-    EnvelopeDto NewPasswordEnvelope);
+    EnvelopeDto NewPasswordEnvelope,
+    // Required: the recovery envelope is wrapped under a key derived from the password, so it must move
+    // with it. Declared nullable because JSON can omit it; the endpoint answers 400 when it is missing.
+    EnvelopeDto? NewRecoveryEnvelope);
 
 public sealed record PasswordChangeResponse(string? AccessToken, string? RefreshToken);
 

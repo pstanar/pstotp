@@ -36,13 +36,23 @@ class VaultRepository(private val db: AppDatabase) {
     suspend fun setupPassword(password: String): ByteArray {
         val result = KeyDerivation.setupPassword(password)
 
-        settingsDao.set(SettingsEntity(SettingsKeys.KDF_SALT, Base64.getEncoder().encodeToString(result.salt)))
-        settingsDao.set(SettingsEntity(SettingsKeys.PASSWORD_VERIFIER, Base64.getEncoder().encodeToString(result.verifier)))
-        settingsDao.set(SettingsEntity(SettingsKeys.ENCRYPTED_VAULT_KEY, Base64.getEncoder().encodeToString(result.encryptedVaultKey)))
-        settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
+        // One transaction: isSetUp() keys off the verifier, so a crash after it but before the wrapped vault key
+        // left a vault that reported itself set up but could never unlock.
+        db.withTransaction {
+            settingsDao.set(SettingsEntity(SettingsKeys.KDF_SALT, Base64.getEncoder().encodeToString(result.salt)))
+            settingsDao.set(SettingsEntity(SettingsKeys.PASSWORD_VERIFIER, Base64.getEncoder().encodeToString(result.verifier)))
+            settingsDao.set(SettingsEntity(SettingsKeys.ENCRYPTED_VAULT_KEY, Base64.getEncoder().encodeToString(result.encryptedVaultKey)))
+            settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
+        }
 
         return result.vaultKey
     }
+
+    /**
+     * Runs [block] as one database transaction: it all happens or none of it does. For multi-step writes such as a
+     * file import, which used to leave a partial import behind when it failed half-way.
+     */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
 
     suspend fun unlockVault(password: String): ByteArray? {
         val saltB64 = settingsDao.get(SettingsKeys.KDF_SALT) ?: return null
@@ -91,11 +101,15 @@ class VaultRepository(private val db: AppDatabase) {
         return decrypted
     }
 
+    // Every write marks the entry (and a reorder marks the order) as not yet seen by the server, whatever the
+    // mode: the flag means "the server has not seen this", not "this device is connected". It used to be set only
+    // while connected, so anything changed after Disconnect (or before the first Connect) was never pushed when the
+    // same account was connected again, and a newer edit from another device then overwrote it at the next pull.
+    // Nothing pushes while standalone; connecting (or reconnecting) sends everything that is pending.
     suspend fun addEntry(vaultKey: ByteArray, plaintext: VaultEntryPlaintext): VaultEntry {
         val id = UUID.randomUUID().toString()
         val maxSort = entryDao.getMaxSortOrder() ?: -1
         val now = System.currentTimeMillis()
-        val connected = isConnected()
 
         val json = plaintextToJson(plaintext)
         val encrypted = AesGcm.encrypt(vaultKey, json, id.toByteArray(Charsets.UTF_8))
@@ -106,7 +120,7 @@ class VaultRepository(private val db: AppDatabase) {
             sortOrder = maxSort + 1,
             createdAt = now,
             updatedAt = now,
-            pendingSync = connected,
+            pendingSync = true,
         )
         entryDao.upsert(entity)
 
@@ -125,7 +139,6 @@ class VaultRepository(private val db: AppDatabase) {
 
     suspend fun updateEntry(vaultKey: ByteArray, entry: VaultEntry) {
         val existing = entryDao.getById(entry.id) ?: return
-        val connected = isConnected()
         val plaintext = VaultEntryPlaintext(
             issuer = entry.issuer,
             accountName = entry.accountName,
@@ -142,18 +155,17 @@ class VaultRepository(private val db: AppDatabase) {
             existing.copy(
                 encryptedPayload = encrypted,
                 updatedAt = System.currentTimeMillis(),
-                pendingSync = connected,
+                pendingSync = true,
             )
         )
     }
 
     suspend fun deleteEntry(id: String) {
-        val connected = isConnected()
-        entryDao.softDelete(id)
-        if (connected) {
+        db.withTransaction {
+            entryDao.softDelete(id)
             entryDao.markPendingSync(id)
+            entryUsageDao.delete(id)
         }
-        entryUsageDao.delete(id)
     }
 
     // --- Usage tracking (local-only) ---
@@ -165,10 +177,11 @@ class VaultRepository(private val db: AppDatabase) {
     }
 
     suspend fun reorderEntries(orderedIds: List<String>) {
-        orderedIds.forEachIndexed { index, id ->
-            entryDao.updateSortOrder(id, index)
-        }
-        if (isConnected()) {
+        db.withTransaction {
+            // All the positions and the pending flag together: a crash half-way left a half-applied order.
+            orderedIds.forEachIndexed { index, id ->
+                entryDao.updateSortOrder(id, index)
+            }
             settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
         }
     }
@@ -179,9 +192,6 @@ class VaultRepository(private val db: AppDatabase) {
     suspend fun clearPendingReorder() {
         settingsDao.delete(SettingsKeys.PENDING_REORDER)
     }
-
-    /** Check if the app is in connected (server sync) mode. */
-    suspend fun isConnected(): Boolean = settingsDao.get(SettingsKeys.MODE) == SettingsKeys.MODE_CONNECTED
 
     /** Get the encrypted payload as base64 for pushing to server. */
     suspend fun getEntryPayloadBase64(entryId: String): String? {

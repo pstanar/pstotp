@@ -3,21 +3,8 @@ import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import {
-  derivePasswordAuthKey,
-  derivePasswordVerifier,
-  computeClientProof,
-  generateSalt,
-  generateRecoveryCode,
-  hashRecoveryCode,
-  deriveRecoveryUnlockKey,
-  aesGcmEncrypt,
-  toBase64,
-  fromBase64,
-} from "@/lib/crypto";
-import { requestLoginChallenge, completeLogin } from "@/features/auth/api/auth-api";
-import { regenerateRecoveryCodes } from "@/features/recovery/api/recovery-api";
-import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
+import { ApiError } from "@/lib/api-client";
+import { regenerateRecoveryCodesWithPassword } from "@/features/recovery/utils/regenerate-codes";
 
 export function RecoveryManagement() {
   const vaultKey = useVaultStore((s) => s.vaultKey);
@@ -41,43 +28,13 @@ export function RecoveryManagement() {
     setError(null);
 
     try {
-      // Get KDF config from server via login challenge
-      const { device } = await getDeviceInfoWithKeyPair();
-      const challenge = await requestLoginChallenge(email, device);
-      const salt = fromBase64(challenge.challenge.kdf.salt);
-
-      // Derive authKey and verify password via login proof
-      const authKey = await derivePasswordAuthKey(password, salt, challenge.challenge.kdf);
-      const verifier = await derivePasswordVerifier(authKey);
-      const nonce = fromBase64(challenge.challenge.nonce);
-      const proof = await computeClientProof(verifier, nonce, challenge.loginSessionId);
-      await completeLogin(challenge.loginSessionId, toBase64(proof));
-
-      // Generate new codes with a dedicated salt (independent of password KDF salt)
-      const recoveryCodeSalt = generateSalt();
-      const newCodes = Array.from({ length: 8 }, () => generateRecoveryCode());
-      const codeHashes: string[] = [];
-      for (const code of newCodes) {
-        codeHashes.push(await hashRecoveryCode(code, recoveryCodeSalt));
-      }
-
-      // Encrypt recovery envelope with password-derived key
-      const recoveryUnlockKey = await deriveRecoveryUnlockKey(authKey);
-      const newRecoveryEnvelope = await aesGcmEncrypt(recoveryUnlockKey, vaultKey);
-
-      await regenerateRecoveryCodes({
-        recoveryEnvelopeCiphertext: toBase64(newRecoveryEnvelope.ciphertext),
-        recoveryEnvelopeNonce: toBase64(newRecoveryEnvelope.nonce),
-        recoveryEnvelopeVersion: 1,
-        recoveryCodeHashes: codeHashes,
-        recoveryCodeSalt: toBase64(recoveryCodeSalt),
-      });
-
-      setCodes(newCodes);
+      setCodes(await regenerateRecoveryCodesWithPassword(email, password, vaultKey));
       setPassword("");
       setStatus("done");
-    } catch {
-      setError("Failed to regenerate recovery codes. Check your password.");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) setError("Incorrect password.");
+      else if (err instanceof ApiError && err.status === 429) setError("Too many attempts. Please try again later.");
+      else setError("Failed to regenerate recovery codes.");
       setStatus("confirm");
     }
   };

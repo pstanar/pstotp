@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +41,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import io.github.pstanar.pstotp.core.api.ApiException
+import io.github.pstanar.pstotp.core.model.PendingRecovery
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
@@ -74,6 +77,20 @@ fun RecoveryScreen(
     val scope = rememberCoroutineScope()
     val vmError by authViewModel.error.collectAsStateWithLifecycle()
 
+    // A recovery started earlier is still waiting out the hold: pick it up. The server refuses a second redeem while
+    // one is active, so losing the session here used to lock the user out of recovery until it expired. Only the
+    // session id, server, email and release time are saved; the password is asked for again at the end.
+    LaunchedEffect(Unit) {
+        val saved = authViewModel.authService.loadPendingRecovery()
+        if (saved != null && saved.isFor(serverUrl) && step == 0 && sessionId == null) {
+            sessionId = saved.sessionId
+            email = saved.email
+            releaseTime = saved.releaseEarliestAt
+            hadPendingPhase = true
+            step = 2
+        }
+    }
+
     // Observe ViewModel errors (e.g. from completeRecovery) and surface them
     LaunchedEffect(vmError) {
         if (vmError != null && step == 3) {
@@ -98,6 +115,7 @@ fun RecoveryScreen(
                     onCodes = { codes, vaultKey ->
                         newRecoveryCodes = codes
                         recoveredVaultKey = vaultKey
+                        scope.launch { authViewModel.authService.clearPendingRecovery() }
                         step = 4
                     },
                     onError = { msg -> error = msg; step = if (hadPendingPhase) 2 else 0 },
@@ -106,6 +124,9 @@ fun RecoveryScreen(
             "pending" -> {
                 releaseTime = matReleaseTime
                 hadPendingPhase = true
+                authViewModel.authService.savePendingRecovery(
+                    PendingRecovery(sessionId!!, serverUrl, email.trim(), matReleaseTime),
+                )
                 step = 2
             }
             "webauthn_required" -> {
@@ -205,6 +226,9 @@ fun RecoveryScreen(
                                         serverUrl, email.trim(), password, recoveryCode.trim(),
                                     )
                                     sessionId = result.recoverySessionId
+                                    authViewModel.authService.savePendingRecovery(
+                                        PendingRecovery(result.recoverySessionId, serverUrl, email.trim(), null),
+                                    )
 
                                     // If WebAuthn is required, handle before checking material
                                     if (result.requiresWebAuthn) {
@@ -256,6 +280,16 @@ fun RecoveryScreen(
                         }
                     }
 
+                    // The password is needed to finish. It is not saved, so after leaving the screen (or the app)
+                    // it has to be entered again.
+                    PasswordField(
+                        value = password,
+                        onValueChange = { password = it; error = null },
+                        label = "Password",
+                        imeAction = ImeAction.Done,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     if (error != null) {
                         Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -269,17 +303,43 @@ fun RecoveryScreen(
                                         serverUrl, sessionId!!,
                                     )
                                     handleMaterialStatus(material.status, material.releaseEarliestAt, material.recoveryEnvelope, material.replacementDeviceId)
+                                } catch (e: ApiException) {
+                                    // The server no longer knows this session (it expired, or was cancelled): there is
+                                    // nothing to resume, so forget it and let the user start again.
+                                    if (e.statusCode == 404) {
+                                        authViewModel.authService.clearPendingRecovery()
+                                        sessionId = null
+                                        hadPendingPhase = false
+                                        error = "This recovery has expired. Start again with a recovery code."
+                                        step = 0
+                                    } else {
+                                        error = e.message
+                                    }
                                 } catch (e: Exception) {
                                     error = e.message ?: "Check failed"
                                 }
                             }
                         },
+                        enabled = password.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Check Again") }
 
+                    // Leaving keeps the recovery: it can be resumed from Connect. Forgetting drops it on this device
+                    // (the server keeps the session until it expires).
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                        Text("Cancel")
+                        Text("Leave and resume later")
                     }
+                    TextButton(
+                        onClick = {
+                            scope.launch { authViewModel.authService.clearPendingRecovery() }
+                            sessionId = null
+                            hadPendingPhase = false
+                            releaseTime = null
+                            error = null
+                            step = 0
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Forget this recovery") }
                 }
 
                 3 -> {

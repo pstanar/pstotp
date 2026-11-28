@@ -635,7 +635,7 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                     b.HasOne("PsTotp.Server.Domain.Entities.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
 
                     b.Navigation("Device");

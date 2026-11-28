@@ -49,6 +49,9 @@ object SettingsKeys {
     // Sync state
     const val PENDING_REORDER = "pending_reorder"
 
+    // An account recovery waiting out the server's hold period (JSON, see PendingRecovery; no secrets)
+    const val PENDING_RECOVERY = "pending_recovery"
+
     // Icon library — local-first encrypted blob with last server-ack'd version.
     // Empty (absent) when the user hasn't written a library yet.
     const val ICON_LIBRARY_CIPHERTEXT = "icon_library_ciphertext"         // base64 of nonce||ciphertext||tag
