@@ -87,7 +87,15 @@ public enum OtpauthUri {
         params.append("algorithm=\(entry.algorithm)")
         params.append("digits=\(entry.digits)")
         params.append("period=\(entry.period)")
-        return "otpauth://totp/\(encode(entry.accountName))?\(params.joined(separator: "&"))"
+        return "otpauth://totp/\(encode(labelFor(issuer: entry.issuer, accountName: entry.accountName)))?\(params.joined(separator: "&"))"
+    }
+
+    /// The label to write for an account. Normally just the account name (the issuer travels in the `issuer`
+    /// parameter). An account that has no issuer but contains a colon would be split on read ("a:b" read back as
+    /// issuer "a", account "b"), so it is written with an empty issuer in front: ":a:b", which every reader splits
+    /// back into an empty issuer and "a:b". Kept identical to Android's `OtpauthUri.labelFor` and web's `otpauthLabel`.
+    static func labelFor(issuer: String, accountName: String) -> String {
+        issuer.isEmpty && accountName.contains(":") ? ":" + accountName : accountName
     }
 
     /// Percent-encode everything except RFC 3986 unreserved characters plus `!'()*`
