@@ -21,27 +21,12 @@ public class RecoveryHardeningTests : IntegrationTestBase
     [TestMethod]
     public async Task Regenerate_Recovery_Codes_Replaces_Old_Codes()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (result, authedClient) = await RegisterTestUserAsync(email);
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+        var proof = await GetStepUpProofAsync(email);
 
-        // Generate new hashes (different from original)
-        var newHashes = Enumerable.Range(0, 8)
-            .Select(_ => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)))
-            .ToList();
-
-        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate", new
-        {
-            rotatedRecovery = new
-            {
-                recoveryEnvelopeCiphertext = dummyCiphertext,
-                recoveryEnvelopeNonce = dummyNonce,
-                recoveryEnvelopeVersion = 1,
-                recoveryCodeHashes = newHashes,
-            },
-        });
+        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate", RegenerateBody(proof));
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
 
@@ -65,25 +50,12 @@ public class RecoveryHardeningTests : IntegrationTestBase
     [TestMethod]
     public async Task Regenerate_Recovery_Codes_Rotates_Recovery_Envelope()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (result, authedClient) = await RegisterTestUserAsync(email);
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-        var newHashes = Enumerable.Range(0, 8)
-            .Select(_ => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)))
-            .ToList();
+        var proof = await GetStepUpProofAsync(email);
 
-        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate", new
-        {
-            rotatedRecovery = new
-            {
-                recoveryEnvelopeCiphertext = dummyCiphertext,
-                recoveryEnvelopeNonce = dummyNonce,
-                recoveryEnvelopeVersion = 1,
-                recoveryCodeHashes = newHashes,
-            },
-        });
+        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate", RegenerateBody(proof));
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
 
@@ -128,12 +100,71 @@ public class RecoveryHardeningTests : IntegrationTestBase
         fakeClient.Dispose();
     }
 
+    [TestMethod]
+    public async Task Regenerate_Recovery_Codes_With_Wrong_Password_Proof_Returns_401_And_Changes_Nothing()
+    {
+        var email = NewEmail();
+        var (result, authedClient) = await RegisterTestUserAsync(email);
+        var proof = await GetStepUpProofAsync(email, wrongPassword: true);
+
+        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(proof), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        await AssertRecoveryUntouchedAsync(Guid.Parse(result.UserId));
+    }
+
+    [TestMethod]
+    public async Task Regenerate_Recovery_Codes_Without_Proof_Is_Rejected_And_Changes_Nothing()
+    {
+        var email = NewEmail();
+        var (result, authedClient) = await RegisterTestUserAsync(email);
+
+        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(null), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertRecoveryUntouchedAsync(Guid.Parse(result.UserId));
+    }
+
+    [TestMethod]
+    public async Task Regenerate_Recovery_Codes_Proof_Cannot_Be_Reused()
+    {
+        var email = NewEmail();
+        var (_, authedClient) = await RegisterTestUserAsync(email);
+        var proof = await GetStepUpProofAsync(email);
+
+        var first = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(proof), TestContext.CancellationToken);
+        var second = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(proof), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.OK, first.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, second.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Regenerate_Recovery_Codes_Without_New_Hashes_Is_Rejected()
+    {
+        var email = NewEmail();
+        var (result, authedClient) = await RegisterTestUserAsync(email);
+        var proof = await GetStepUpProofAsync(email);
+
+        var response = await authedClient.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(proof, new List<string>()), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertRecoveryUntouchedAsync(Guid.Parse(result.UserId));
+    }
+
+    // --- Helpers ---
+
     // --- Recovery Session Cancellation ---
 
     [TestMethod]
     public async Task Cancel_Recovery_Session_During_Hold_Period()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
         // Start a recovery session
@@ -158,7 +189,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
     [TestMethod]
     public async Task Cancelled_Session_Material_Returns_NotFound()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
         var sessionId = await StartRecoverySession(email);
@@ -183,7 +214,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         // Same as Regenerate_Recovery_Codes_With_Missing_Device_Row_Returns_401:
         // fabricated JWT pointing at no real device row → 401 from
         // AuthoriseCallerDevice, not the old opaque 403.
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         await RegisterTestUserAsync(email);
         var sessionId = await StartRecoverySession(email);
 
@@ -200,7 +231,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
     [TestMethod]
     public async Task Cannot_Start_Second_Recovery_While_One_Is_Active()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         await RegisterTestUserAsync(email);
 
         // Start first recovery session
@@ -226,7 +257,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
     [TestMethod]
     public async Task Can_Start_Recovery_After_Cancelling_Previous()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
         var sessionId = await StartRecoverySession(email);

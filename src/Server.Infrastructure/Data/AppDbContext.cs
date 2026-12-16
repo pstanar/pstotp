@@ -101,7 +101,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.TokenHash).IsUnique();
             entity.HasIndex(e => new { e.UserId, e.RevokedAt });
-            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId);
+            // A refresh token reaches its user through its device (Users -> Devices -> RefreshTokens), so this direct
+            // link must not cascade as well: SQL Server rejects two cascade paths to the same table (error 1785).
+            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.NoAction);
             entity.HasOne(e => e.Device).WithMany().HasForeignKey(e => e.DeviceId);
         });
 

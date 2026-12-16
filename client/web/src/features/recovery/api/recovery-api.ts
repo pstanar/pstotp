@@ -44,9 +44,11 @@ export function completeRecovery(
 
 export function regenerateRecoveryCodes(
   rotatedRecovery: RecoveryDto,
+  currentProof: { loginSessionId: string; clientProof: string },
 ): Promise<{ rotatedAt: string }> {
   return apiClient.post<{ rotatedAt: string }>("/recovery/codes/regenerate", {
     rotatedRecovery,
+    currentProof,
   });
 }
 

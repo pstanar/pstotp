@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import io.github.pstanar.pstotp.core.api.isRejectedPasswordProof
+import io.github.pstanar.pstotp.core.api.isThrottled
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -103,7 +105,11 @@ fun RegenerateCodesScreen(
                                     codes = authViewModel.authService.regenerateRecoveryCodes(email, password, vaultKey)
                                     step = 2
                                 } catch (e: Exception) {
-                                    error = e.message ?: "Failed to regenerate codes"
+                                    error = when {
+                                        e.isRejectedPasswordProof() -> "Incorrect password"
+                                        e.isThrottled() -> "Too many attempts. Please try again later."
+                                        else -> e.message ?: "Failed to regenerate codes"
+                                    }
                                     step = 0
                                 }
                             }

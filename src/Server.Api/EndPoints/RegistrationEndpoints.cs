@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Domain.Entities;
@@ -130,6 +131,12 @@ public static class RegistrationEndpoints
             return Results.Json(
                 new { Error = "Registration is disabled" },
                 statusCode: 403);
+
+        if (KdfGuard.Check(request.PasswordVerifier.Kdf) is { } badKdf)
+            return badKdf;
+        if ((EnvelopeGuard.Check(request.PasswordEnvelope, "Password envelope")
+            ?? EnvelopeGuard.Check(request.Recovery)) is { } badEnvelope)
+            return badEnvelope;
 
         var requireVerification = configuration.GetValue<bool>("Registration:RequireEmailVerification");
         if (requireVerification)

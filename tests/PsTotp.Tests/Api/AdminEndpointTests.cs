@@ -14,14 +14,7 @@ public class AdminEndpointTests : IntegrationTestBase
         ["Admins:0"] = "admin@example.com",
     };
 
-    private async Task<(HttpClient adminClient, string adminUserId)> CreateAdminUserAsync()
-    {
-        var (result, client) = await RegisterTestUserAsync("admin@example.com");
-        client.Dispose();
-        var adminClient = CreateAuthenticatedClient(
-            Guid.Parse(result.UserId), "admin@example.com", Guid.Parse(result.DeviceId), "Admin");
-        return (adminClient, result.UserId);
-    }
+    private Task<(HttpClient adminClient, string adminUserId)> CreateAdminUserAsync() => RegisterAdminAsync();
 
     [TestMethod]
     public async Task ListUsers_Returns_All_Users()

@@ -67,11 +67,13 @@ class AuthApi(private val client: ApiClient) {
         currentProof: JSONObject,
         newVerifier: JSONObject,
         newPasswordEnvelope: JSONObject,
+        newRecoveryEnvelope: JSONObject,
     ): JSONObject {
         val body = JSONObject().apply {
             put("currentProof", currentProof)
             put("newVerifier", newVerifier)
             put("newPasswordEnvelope", newPasswordEnvelope)
+            put("newRecoveryEnvelope", newRecoveryEnvelope)
         }
         return client.post("/account/password/change", body) { it }
     }

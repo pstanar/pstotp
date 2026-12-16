@@ -84,10 +84,12 @@ export function changePassword(
   currentProof: { loginSessionId: string; clientProof: string },
   newVerifier: PasswordVerifierDto,
   newPasswordEnvelope: Envelope,
+  newRecoveryEnvelope: Envelope,
 ): Promise<PasswordChangeResponse> {
   return apiClient.post<PasswordChangeResponse>("/account/password/change", {
     currentProof,
     newVerifier,
     newPasswordEnvelope,
+    newRecoveryEnvelope,
   });
 }

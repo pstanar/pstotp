@@ -90,6 +90,18 @@ public static class BackupEndpoints
         return Results.Bytes(fileBytes, "application/json", fileName);
     }
 
+    /// <summary>Describes the first account whose stored KDF parameters are out of range, or null if all are fine.</summary>
+    private static string? FindUnacceptableKdf(BackupData data)
+    {
+        foreach (var user in data.Users)
+        {
+            var problem = KdfConfigValidator.ValidateStored(user.PasswordKdfConfig);
+            if (problem is not null)
+                return $"Backup rejected: the password KDF parameters of account {user.Email} are not acceptable ({problem}).";
+        }
+        return null;
+    }
+
     public static async Task<IResult> RestoreBackup(
         IFormFile file,
         [Microsoft.AspNetCore.Mvc.FromForm] string password,
@@ -145,6 +157,12 @@ public static class BackupEndpoints
         {
             return Results.BadRequest(new { Error = "Backup data is corrupted" });
         }
+
+        // Refuse a backup that would reinstate password KDF parameters the server no longer accepts. Checked
+        // before anything is touched, so a rejected restore leaves the database as it was. (Backups taken
+        // from accounts with out-of-range parameters, which the server could once store, cannot be restored.)
+        if (FindUnacceptableKdf(data) is { } kdfProblem)
+            return Results.BadRequest(new { Error = kdfProblem });
 
         // Restore within a transaction
         await using var transaction = await db.Database.BeginTransactionAsync();

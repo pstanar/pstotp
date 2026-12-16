@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Tests.Infrastructure;
@@ -13,31 +12,13 @@ public class PasswordChangeAtomicityTests : IntegrationTestBase
     [TestMethod]
     public async Task Password_Change_Updates_Verifier_And_Envelope_Atomically()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (_, authClient) = await RegisterTestUserAsync(email);
 
-        // Step-up: get login challenge to prove current password
-        var challengeResponse = await Client.PostAsJsonAsync("/api/auth/login",
-            TestDataHelper.CreateLoginRequest(email), cancellationToken: TestContext.CancellationToken);
-        var challenge = await challengeResponse.Content.ReadFromJsonAsync<LoginChallengeResult>(JsonOptions, TestContext.CancellationToken);
-        Assert.IsNotNull(challenge);
+        var proof = await GetStepUpProofAsync(email);
 
-        var nonce = Convert.FromBase64String(challenge.Challenge.Nonce);
-        var currentProof = TestDataHelper.ComputeClientProof(nonce, Guid.Parse(challenge.LoginSessionId));
-
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        var response = await authClient.PostAsJsonAsync("/api/account/password/change", new
-        {
-            currentProof = new { loginSessionId = challenge.LoginSessionId, clientProof = currentProof },
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        var response = await authClient.PostAsJsonAsync("/api/account/password/change",
+            PasswordChangeBody(proof), TestContext.CancellationToken);
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
 
@@ -80,32 +61,17 @@ public class PasswordChangeAtomicityTests : IntegrationTestBase
     [TestMethod]
     public async Task Password_Change_Revokes_All_Sessions()
     {
-        var email = $"test-{Guid.NewGuid():N}@example.com";
+        var email = NewEmail();
         var (_, authClient) = await RegisterTestUserAsync(email);
 
         // Login to get refresh token
         var loginResult = await LoginTestUserAsync(email);
         Assert.IsNotNull(loginResult.RefreshToken);
 
-        // Step-up
-        var cResp = await Client.PostAsJsonAsync("/api/auth/login", TestDataHelper.CreateLoginRequest(email), cancellationToken: TestContext.CancellationToken);
-        var c = await cResp.Content.ReadFromJsonAsync<LoginChallengeResult>(JsonOptions, TestContext.CancellationToken);
-        var proof = TestDataHelper.ComputeClientProof(
-            Convert.FromBase64String(c!.Challenge.Nonce), Guid.Parse(c.LoginSessionId));
+        var proof = await GetStepUpProofAsync(email);
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        await authClient.PostAsJsonAsync("/api/account/password/change", new
-        {
-            currentProof = new { loginSessionId = c.LoginSessionId, clientProof = proof },
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        await authClient.PostAsJsonAsync("/api/account/password/change",
+            PasswordChangeBody(proof), TestContext.CancellationToken);
 
         // Old refresh token should be revoked
         var refreshResponse = await Client.PostAsJsonAsync("/api/auth/refresh", new

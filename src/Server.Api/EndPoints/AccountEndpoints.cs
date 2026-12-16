@@ -16,6 +16,7 @@ public static class AccountEndpoints
         AppDbContext db,
         ITokenService tokenService,
         IAuditService audit,
+        IRateLimiter rateLimiter,
         HttpContext httpContext)
     {
         var userId = DeviceAuthHelper.GetUserId(principal);
@@ -27,22 +28,22 @@ public static class AccountEndpoints
         if (callerDevice is null)
             return Results.Forbid();
 
+        if (KdfGuard.Check(request.NewVerifier.Kdf) is { } badKdf)
+            return badKdf;
+
+        if (request.NewRecoveryEnvelope is not { } recoveryEnvelope)
+            return Results.BadRequest(new { Error = "New recovery envelope is required" });
+        if ((EnvelopeGuard.Check(request.NewPasswordEnvelope, "Password envelope")
+            ?? EnvelopeGuard.Check(recoveryEnvelope, "Recovery envelope")) is { } badEnvelope)
+            return badEnvelope;
+
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId);
         if (user is null)
             return Results.Unauthorized();
 
-        // Step-up: verify current password via LoginSession proof
-        var session = await db.LoginSessions.FirstOrDefaultAsync(s =>
-            s.Id == request.CurrentProof.LoginSessionId && !s.IsCompleted && s.ExpiresAt > DateTime.UtcNow);
-
-        if (session is null)
-            return Results.Unauthorized();
-
-        var clientProofBytes = Convert.FromBase64String(request.CurrentProof.ClientProof);
-        if (!PasswordVerifier.VerifyClientProof(user.PasswordVerifier, session.Nonce, session.Id, clientProofBytes))
-            return Results.Unauthorized();
-
-        session.IsCompleted = true;
+        // Step-up: verify the current password via a login-session proof
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user, request.CurrentProof) is { } stepUpFailure)
+            return stepUpFailure;
 
         await using var transaction = await db.Database.BeginTransactionAsync();
 
@@ -50,18 +51,11 @@ public static class AccountEndpoints
         user.PasswordKdfConfig = System.Text.Json.JsonSerializer.Serialize(request.NewVerifier.Kdf);
         user.UpdatedAt = DateTime.UtcNow;
 
-        var oldEnvelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
-            e.UserId == userId && e.EnvelopeType == EnvelopeType.Password && e.RevokedAt == null);
-        oldEnvelope?.RevokedAt = DateTime.UtcNow;
+        await EnvelopeHelper.ReplaceAsync(db, userId, EnvelopeType.Password, request.NewPasswordEnvelope);
 
-        db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
-        {
-            Id = Guid.NewGuid(),
-            UserId = userId,
-            EnvelopeType = EnvelopeType.Password,
-            WrappedKeyPayload = EnvelopeHelper.ToBytes(request.NewPasswordEnvelope),
-            CreatedAt = DateTime.UtcNow,
-        });
+        // The recovery envelope is wrapped under a key derived from the password, so it has to move
+        // with it, in the same transaction; otherwise recovery would open nothing after a change.
+        await EnvelopeHelper.ReplaceAsync(db, userId, EnvelopeType.Recovery, recoveryEnvelope);
 
         audit.LogEvent(AuditEvents.PasswordChanged, userId, deviceId,
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());

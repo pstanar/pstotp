@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Domain.Entities;
@@ -143,6 +144,11 @@ public static class PasswordResetEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
+        if (KdfGuard.Check(request.NewVerifier.Kdf) is { } badKdf)
+            return badKdf;
+        if (EnvelopeGuard.Check(request.NewPasswordEnvelope, "Password envelope") is { } badEnvelope)
+            return badEnvelope;
+
         var session = await db.PasswordResetSessions.FirstOrDefaultAsync(s =>
             s.Id == request.ResetSessionId && s.IsVerified && !s.IsCompleted && s.ExpiresAt > DateTime.UtcNow);
 
@@ -158,18 +164,7 @@ public static class PasswordResetEndpoints
         user.PasswordVerifier = Convert.FromBase64String(request.NewVerifier.Verifier);
         user.PasswordKdfConfig = JsonSerializer.Serialize(request.NewVerifier.Kdf);
 
-        var oldEnvelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
-            e.UserId == user.Id && e.EnvelopeType == EnvelopeType.Password && e.RevokedAt == null);
-        oldEnvelope?.RevokedAt = DateTime.UtcNow;
-
-        db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
-        {
-            Id = Guid.NewGuid(),
-            UserId = user.Id,
-            EnvelopeType = EnvelopeType.Password,
-            WrappedKeyPayload = EnvelopeHelper.ToBytes(request.NewPasswordEnvelope),
-            CreatedAt = DateTime.UtcNow,
-        });
+        await EnvelopeHelper.ReplaceAsync(db, user.Id, EnvelopeType.Password, request.NewPasswordEnvelope);
 
         session.IsCompleted = true;
 

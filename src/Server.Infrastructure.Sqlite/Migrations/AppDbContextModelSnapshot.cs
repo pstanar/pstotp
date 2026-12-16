@@ -15,7 +15,7 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.7");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.AuditEvent", b =>
                 {
@@ -630,7 +630,7 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                     b.HasOne("PsTotp.Server.Domain.Entities.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
 
                     b.Navigation("Device");

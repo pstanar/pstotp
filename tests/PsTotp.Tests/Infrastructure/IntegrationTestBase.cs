@@ -3,18 +3,19 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
+using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
 namespace PsTotp.Tests.Infrastructure;
@@ -23,7 +24,7 @@ namespace PsTotp.Tests.Infrastructure;
 public abstract class IntegrationTestBase
 {
     private WebApplicationFactory<Program> _factory = null!;
-    private SqliteConnection _connection = null!;
+    private TestDatabase _database = null!;
 
     protected HttpClient Client { get; private set; } = null!;
 
@@ -36,8 +37,7 @@ public abstract class IntegrationTestBase
     [TestInitialize]
     public void TestSetUp()
     {
-        _connection = new SqliteConnection("DataSource=:memory:");
-        _connection.Open();
+        _database = new TestDatabase();
 
         _factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder =>
@@ -73,16 +73,20 @@ public abstract class IntegrationTestBase
                     // runs BEFORE App.Configure's pipeline.
                     services.AddTransient<IStartupFilter, TestRemoteIpStartupFilter>();
 
-                    // Replace database with SQLite
+                    // Replace the database with the test one (SQLite by default; see TestDatabase)
                     services.RemoveAll<AppDbContext>();
                     services.RemoveAll<DbContextOptions<AppDbContext>>();
                     services.RemoveAll<DbContextOptions>();
 
-                    var dbOptions = new DbContextOptionsBuilder<AppDbContext>()
-                        .UseSqlite(_connection)
-                        .Options;
+                    services.AddSingleton(_database.Options);
 
-                    services.AddSingleton(dbOptions);
+                    // The Fido2:* settings above are read when the services are registered, before these test overrides apply, so
+                    // they would come from whatever optional local settings files the machine has. Pin them.
+                    services.PostConfigure<Fido2NetLib.Fido2Configuration>(options =>
+                    {
+                        options.RPID = SoftwareAuthenticator.RpId;
+                        options.Origins = new HashSet<string> { SoftwareAuthenticator.Origin };
+                    });
                     services.AddScoped<AppDbContext>();
 
                     // Override JWT validation to use our test secret
@@ -97,7 +101,7 @@ public abstract class IntegrationTestBase
 
         // Create schema
         using var scope = _factory.Services.CreateScope();
-        scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreated();
+        TestDatabase.CreateSchema(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 
         Client = _factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -108,9 +112,10 @@ public abstract class IntegrationTestBase
     [TestCleanup]
     public void TestTearDown()
     {
-        Client.Dispose();
-        _factory.Dispose();
-        _connection.Dispose();
+        // Null-safe: MSTest still runs the cleanup when the setup threw half-way, and the database must go either way.
+        Client?.Dispose();
+        _factory?.Dispose();
+        _database?.Dispose();
     }
 
     protected virtual Dictionary<string, string?> GetAdditionalConfig() => new();
@@ -217,6 +222,95 @@ public abstract class IntegrationTestBase
         return result;
     }
 
+    /// <summary>A unique, valid email address for a throwaway test account.</summary>
+    protected static string NewEmail() => $"test-{Guid.NewGuid():N}@example.com";
+
+    /// <summary>
+    /// Registers admin@example.com and returns a client authenticated as an admin. The test class must list that
+    /// address under <c>Admins:0</c> in <see cref="GetAdditionalConfig"/>.
+    /// </summary>
+    protected async Task<(HttpClient adminClient, string adminUserId)> RegisterAdminAsync()
+    {
+        var (result, client) = await RegisterTestUserAsync("admin@example.com");
+        client.Dispose();
+        return (CreateAuthenticatedClient(
+            Guid.Parse(result.UserId), "admin@example.com", Guid.Parse(result.DeviceId), "Admin"), result.UserId);
+    }
+
+    /// <summary>
+    /// Asserts a rejected recovery change left the account as registered: no recovery code replaced, and the
+    /// original recovery envelope still the only active one.
+    /// </summary>
+    protected async Task AssertRecoveryUntouchedAsync(Guid userId)
+    {
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            Assert.AreEqual(0, await db.RecoveryCodes.CountAsync(c => c.UserId == userId && c.ReplacedAt != null));
+            var envelopes = await db.VaultKeyEnvelopes
+                .Where(e => e.UserId == userId && e.EnvelopeType == EnvelopeType.Recovery).ToListAsync();
+            Assert.AreEqual(1, envelopes.Count);
+            Assert.IsNull(envelopes[0].RevokedAt);
+        }
+    }
+
+    /// <summary>
+    /// Requests a login challenge for <paramref name="email"/> and answers it: the step-up proof that
+    /// password change, recovery-code regeneration and recovery redemption require. With
+    /// <paramref name="wrongPassword"/> the proof is computed from a different verifier.
+    /// </summary>
+    protected async Task<StepUpProofBody> GetStepUpProofAsync(string email, bool wrongPassword = false)
+    {
+        var response = await Client.PostAsJsonAsync("/api/auth/login", TestDataHelper.CreateLoginRequest(email));
+        response.EnsureSuccessStatusCode();
+        var challenge = await response.Content.ReadFromJsonAsync<LoginChallengeResult>(JsonOptions);
+        Assert.IsNotNull(challenge);
+
+        var nonce = Convert.FromBase64String(challenge.Challenge.Nonce);
+        var sessionId = Guid.Parse(challenge.LoginSessionId);
+        var proof = wrongPassword
+            ? TestDataHelper.ComputeClientProofWith(TestDataHelper.NewTestVerifier, nonce, sessionId)
+            : TestDataHelper.ComputeClientProof(nonce, sessionId);
+        return new StepUpProofBody(challenge.LoginSessionId, proof);
+    }
+
+    /// <summary>Body of <c>POST /account/password/change</c>.</summary>
+    protected static object PasswordChangeBody(
+        StepUpProofBody proof, int memoryMb = 64, int iterations = 3, int parallelism = 4)
+    {
+        var envelope = new
+        {
+            ciphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
+            nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)),
+            version = 1,
+        };
+        return new
+        {
+            currentProof = proof,
+            newVerifier = new
+            {
+                verifier = TestDataHelper.NewTestVerifierBase64,
+                kdf = new { algorithm = "argon2id", memoryMb, iterations, parallelism, salt = TestDataHelper.TestSaltBase64 },
+            },
+            newPasswordEnvelope = envelope,
+            newRecoveryEnvelope = envelope,
+        };
+    }
+
+    /// <summary>Body of <c>POST /recovery/codes/regenerate</c>; <paramref name="hashes"/> defaults to eight new ones.</summary>
+    protected static object RegenerateBody(StepUpProofBody? proof, List<string>? hashes = null) => new
+    {
+        rotatedRecovery = new
+        {
+            recoveryEnvelopeCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
+            recoveryEnvelopeNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)),
+            recoveryEnvelopeVersion = 1,
+            recoveryCodeHashes = hashes ?? Enumerable.Range(0, 8)
+                .Select(_ => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))).ToList(),
+        },
+        currentProof = proof,
+    };
+
     private static string GenerateTestJwt(Guid userId, string email, Guid deviceId, string? role = null)
     {
         var key = new SymmetricSecurityKey(
@@ -265,6 +359,7 @@ public abstract class IntegrationTestBase
 
     // --- Result DTOs ---
 
+    protected sealed record StepUpProofBody(string LoginSessionId, string ClientProof);
     protected sealed record RegisterResult(string UserId, string DeviceId, string? AccessToken, string? RefreshToken);
     protected sealed record LoginChallengeResult(string LoginSessionId, LoginChallengeData Challenge);
     protected sealed record LoginChallengeData(string Nonce, KdfData Kdf);

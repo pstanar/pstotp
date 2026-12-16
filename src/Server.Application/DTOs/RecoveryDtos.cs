@@ -1,6 +1,7 @@
 namespace PsTotp.Server.Application.DTOs;
 
-public sealed record RecoveryCodeRegenerateRequest(RecoveryDto RotatedRecovery);
+/// <summary>Regenerating recovery codes needs a step-up proof of the current password, like a password change.</summary>
+public sealed record RecoveryCodeRegenerateRequest(RecoveryDto RotatedRecovery, VerifierProof? CurrentProof);
 
 public sealed record RecoveryCodeRegenerateResponse(DateTime RotatedAt);
 

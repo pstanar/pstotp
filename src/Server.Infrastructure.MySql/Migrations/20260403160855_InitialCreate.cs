@@ -237,7 +237,7 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                         column: x => x.UserId,
                         principalTable: "Users",
                         principalColumn: "Id",
-                        onDelete: ReferentialAction.Cascade);
+                        onDelete: ReferentialAction.NoAction);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");
 

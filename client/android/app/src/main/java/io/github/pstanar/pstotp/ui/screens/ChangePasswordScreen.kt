@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import io.github.pstanar.pstotp.core.api.isRejectedPasswordProof
+import io.github.pstanar.pstotp.core.api.isThrottled
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -137,7 +139,11 @@ fun ChangePasswordScreen(
                             Toast.makeText(context, "Password changed", Toast.LENGTH_SHORT).show()
                             onBack()
                         } catch (e: Exception) {
-                            error = e.message ?: "Password change failed"
+                            error = when {
+                                e.isRejectedPasswordProof() -> "Current password is incorrect"
+                                e.isThrottled() -> "Too many attempts. Please try again later."
+                                else -> e.message ?: "Password change failed"
+                            }
                         } finally {
                             loading = false
                         }
