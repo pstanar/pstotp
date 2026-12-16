@@ -21,37 +21,13 @@ import {
   tryParseAegis,
   tryParse2Fas,
 } from "@/features/vault/utils/external-imports";
-import { encryptEntry } from "@/features/vault/utils/vault-crypto";
-import { upsertEntry } from "@/features/vault/api/vault-api";
-import { apiClient, ApiError } from "@/lib/api-client";
+import { ImportPreview } from "@/features/vault/components/import-preview";
+import { buildCandidates } from "@/features/vault/utils/import-candidates";
+import type { ImportCandidate } from "@/features/vault/utils/import-candidates";
+import { apiClient } from "@/lib/api-client";
 import { downloadIconAsDataUrl, isIconUrl, resizeImageBytesToDataUrl } from "@/lib/icon-fetch";
-import { useIconLibraryStore } from "@/stores/useIconLibraryStore";
-import type { IconInput } from "@/stores/useIconLibraryStore";
 import type { KdfConfig } from "@/types/api-types";
-import type { VaultEntry, VaultEntryPlaintext } from "@/types/vault-types";
-import { cn } from "@/lib/css-utils";
-
-type ImportAction = "overwrite" | "add" | "skip";
-
-interface ImportCandidate {
-  imported: VaultEntryPlaintext;
-  existingMatch: VaultEntry | null;
-  action: ImportAction;
-}
-
-function findMatch(entry: VaultEntryPlaintext, existing: VaultEntry[]): VaultEntry | null {
-  return existing.find(e =>
-    e.issuer.toLowerCase() === entry.issuer.toLowerCase() &&
-    e.accountName.toLowerCase() === entry.accountName.toLowerCase()
-  ) ?? null;
-}
-
-function buildCandidates(imported: VaultEntryPlaintext[], existing: VaultEntry[]): ImportCandidate[] {
-  return imported.map(entry => {
-    const match = findMatch(entry, existing);
-    return { imported: entry, existingMatch: match, action: match ? "overwrite" : "add" };
-  });
-}
+import type { VaultEntryPlaintext } from "@/types/vault-types";
 
 /**
  * Split a data: URL into its MIME type and raw bytes. Returns null for shapes
@@ -129,26 +105,9 @@ async function resolveIcons(
   });
 }
 
-function makeUniqueName(name: string, issuer: string, existing: VaultEntry[]): string {
-  const taken = new Set(
-    existing
-      .filter(e => e.issuer.toLowerCase() === issuer.toLowerCase())
-      .map(e => e.accountName.toLowerCase())
-  );
-  if (!taken.has(name.toLowerCase())) return name;
-  for (let i = 2; ; i++) {
-    const candidate = `${name} (${i})`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
-}
-
 export function ImportExport() {
   const { toast } = useToast();
   const entries = useVaultStore((s) => s.entries);
-  const vaultKey = useVaultStore((s) => s.vaultKey);
-  const addEntry = useVaultStore((s) => s.addEntry);
-  const updateEntry = useVaultStore((s) => s.updateEntry);
-  const addIconsBatch = useIconLibraryStore((s) => s.addIconsBatch);
 
   // Export state
   const [showExportDialog, setShowExportDialog] = useState(false);
@@ -162,9 +121,7 @@ export function ImportExport() {
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
   const [importCandidates, setImportCandidates] = useState<ImportCandidate[] | null>(null);
-  const [duplicateAction, setDuplicateAction] = useState<ImportAction>("overwrite");
   const [iconProgress, setIconProgress] = useState<{ done: number; total: number } | null>(null);
-  const [addToLibrary, setAddToLibrary] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Original pre-resize bytes for icons resolved during the current import,
   // keyed by the normalised data URL — used for sourceHash at confirm time.
@@ -334,100 +291,6 @@ export function ImportExport() {
     }
   };
 
-  const handleDuplicateActionChange = (action: ImportAction) => {
-    setDuplicateAction(action);
-    setImportCandidates(prev => prev?.map(c =>
-      c.existingMatch ? { ...c, action } : c
-    ) ?? null);
-  };
-
-  /**
-   * Opt-in: add the imported entries' icons to the icon library in a single
-   * batched write. Returns a short note for the success toast (or ""). Never
-   * throws — the entries are already imported, so a library failure is
-   * non-fatal.
-   */
-  const maybeAddIconsToLibrary = async (): Promise<string> => {
-    if (!addToLibrary || !vaultKey || !importCandidates) return "";
-    const seen = new Set<string>();
-    const items: IconInput[] = [];
-    for (const c of importCandidates) {
-      const icon = c.imported.icon;
-      if (c.action === "skip" || !icon?.startsWith("data:") || seen.has(icon)) continue;
-      seen.add(icon);
-      items.push({
-        // makeIcon owns the blank-label fallback.
-        label: c.imported.issuer,
-        dataUrl: icon,
-        sourceBytes: iconSourceBytes.current.get(icon) ?? null,
-      });
-    }
-    if (items.length === 0) return "";
-    try {
-      const { added, duplicates, overflow } = await addIconsBatch(vaultKey, items);
-      if (added === 0 && duplicates === 0 && overflow === 0) return "";
-      let note = ` · ${added} icon${added !== 1 ? "s" : ""} added`;
-      const extra: string[] = [];
-      if (duplicates > 0) extra.push(`${duplicates} duplicate${duplicates !== 1 ? "s" : ""}`);
-      if (overflow > 0) extra.push(`${overflow} over limit`);
-      if (extra.length > 0) note += ` (${extra.join(", ")})`;
-      return note;
-    } catch {
-      return "";
-    }
-  };
-
-  const handleConfirmImport = async () => {
-    if (!importCandidates || !vaultKey) return;
-    setImporting(true);
-    try {
-      let imported = 0;
-      const allEntries = [...entries]; // Track additions for name deduplication
-      for (const candidate of importCandidates) {
-        if (candidate.action === "skip") continue;
-
-        if (candidate.action === "overwrite" && candidate.existingMatch) {
-          const id = candidate.existingMatch.id;
-          const version = candidate.existingMatch.version;
-          const payload = await encryptEntry(vaultKey, candidate.imported, id);
-          const response = await upsertEntry(id, payload, version);
-          updateEntry(id, { ...candidate.imported, version: response.entryVersion });
-        } else {
-          const id = crypto.randomUUID();
-          const plaintext = { ...candidate.imported };
-          if (candidate.existingMatch) {
-            plaintext.accountName = makeUniqueName(plaintext.accountName, plaintext.issuer, allEntries);
-          }
-          const entry: VaultEntry = { ...plaintext, id, version: 1 };
-          const payload = await encryptEntry(vaultKey, plaintext, id);
-          await upsertEntry(id, payload, 0);
-          addEntry(entry);
-          allEntries.push(entry);
-        }
-        imported++;
-      }
-      toast(`Imported ${imported} entries${await maybeAddIconsToLibrary()}`);
-      void apiClient.post("/account/vault/imported");
-      setImportCandidates(null);
-      setImportFile(null);
-    } catch (err) {
-      // Surface the server's reason when available — covers the
-      // OriginValidationFilter "Origin not allowed" case, the
-      // AccountStatusFilter "Account is disabled" / "Password reset
-      // required" cases, the 401 stale-device case (api-client already
-      // attempted refresh+retry, so a 401 here means re-auth failed),
-      // and any other ApiError-flavoured failure. Falls back to the
-      // generic toast for non-API errors (network, JSON corruption).
-      if (err instanceof ApiError) {
-        toast(err.message, "error");
-      } else {
-        toast("Import failed", "error");
-      }
-    } finally {
-      setImporting(false);
-    }
-  };
-
   return (
     <div>
       <label className="text-sm font-medium">Import & Export</label>
@@ -452,94 +315,13 @@ export function ImportExport() {
         </p>
       )}
 
-      {/* Import preview with conflict resolution */}
-      {importCandidates && (() => {
-        const duplicates = importCandidates.filter(c => c.existingMatch);
-        const activeCount = importCandidates.filter(c => c.action !== "skip").length;
-        const hasIcons = importCandidates.some(c => c.action !== "skip" && c.imported.icon?.startsWith("data:"));
-
-        return (
-          <div className="mt-3 rounded-md border border-border p-3 space-y-2">
-            <p className="text-sm font-medium">
-              {importCandidates.length} entries found
-              {duplicates.length > 0 && (
-                <span className="text-amber-600 dark:text-amber-400">
-                  {" "}({duplicates.length} duplicate{duplicates.length !== 1 ? "s" : ""})
-                </span>
-              )}
-            </p>
-
-            {duplicates.length > 0 && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-muted-foreground">Duplicates:</span>
-                <div className="flex gap-1">
-                  {(["overwrite", "add", "skip"] as const).map(action => (
-                    <Button key={action} type="button" size="sm"
-                      variant={duplicateAction === action ? "primary" : "secondary"}
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => handleDuplicateActionChange(action)}>
-                      {action === "overwrite" ? "Overwrite" : action === "add" ? "Add copy" : "Skip"}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="max-h-48 overflow-y-auto space-y-1">
-              {importCandidates.map((c, i) => (
-                <div key={i} className={cn(
-                  "flex items-center justify-between text-xs rounded px-1.5 py-0.5",
-                  c.action === "skip" ? "text-muted-foreground/50 line-through" : "text-muted-foreground",
-                  c.existingMatch && "bg-amber-500/5"
-                )}>
-                  <span>
-                    {c.imported.issuer} — {c.imported.accountName}
-                    {c.existingMatch && (
-                      <span className="ml-1.5 text-[10px] text-amber-600 dark:text-amber-400 font-medium uppercase">
-                        duplicate
-                      </span>
-                    )}
-                  </span>
-                  {c.existingMatch && (
-                    <select
-                      className="ml-2 h-5 shrink-0 rounded border border-input bg-background px-1 text-[11px]"
-                      value={c.action}
-                      onChange={(e) => {
-                        setImportCandidates(prev => prev?.map((p, j) =>
-                          j === i ? { ...p, action: e.target.value as ImportAction } : p
-                        ) ?? null);
-                      }}>
-                      <option value="overwrite">Overwrite</option>
-                      <option value="add">Add copy</option>
-                      <option value="skip">Skip</option>
-                    </select>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            {hasIcons && (
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={addToLibrary}
-                  onChange={(e) => setAddToLibrary(e.target.checked)}
-                />
-                Add icons to My Icons
-              </label>
-            )}
-
-            <div className="flex gap-2">
-              <Button size="sm" onClick={() => void handleConfirmImport()} disabled={importing || activeCount === 0}>
-                {importing ? "Importing..." : `Import ${activeCount} ${activeCount === 1 ? "entry" : "entries"}`}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => setImportCandidates(null)}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        );
-      })()}
+      {importCandidates && (
+        <ImportPreview
+          candidates={importCandidates}
+          iconSourceBytes={iconSourceBytes}
+          onFinished={() => { setImportCandidates(null); setImportFile(null); }}
+        />
+      )}
 
       {/* Export dialog */}
       <Dialog open={showExportDialog} onClose={() => setShowExportDialog(false)} title="Export Vault">

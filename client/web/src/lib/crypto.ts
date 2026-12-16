@@ -32,11 +32,39 @@ export function generateVaultKey(): Uint8Array {
 
 // --- Argon2id (via hash-wasm WASM) ---
 
+/**
+ * The weakest Argon2id parameters the client will derive a key with. The parameters usually come from the server
+ * (login, recovery, step-up, password change), and a hostile or compromised one could return something like
+ * 1 MB / 1 iteration and then brute-force the captured login proof offline. The Android and iOS clients enforce
+ * the same floor.
+ */
+export const MIN_KDF = { memoryMb: 32, iterations: 2, parallelism: 1 } as const;
+
+/** The ceiling (what the server accepts too): a server cannot ask for so much that signing in exhausts the device. */
+export const MAX_KDF = { memoryMb: 256, iterations: 10, parallelism: 16 } as const;
+
+function assertKdfAcceptable(kdf: KdfConfig): void {
+  // Written as negated comparisons so that NaN, undefined and non-numbers fail too.
+  if (!(kdf.memoryMb >= MIN_KDF.memoryMb) || !(kdf.iterations >= MIN_KDF.iterations) || !(kdf.parallelism >= MIN_KDF.parallelism)) {
+    throw new Error(
+      `The server asked for password hashing parameters that are too weak ` +
+        `(minimum ${MIN_KDF.memoryMb} MB, ${MIN_KDF.iterations} iterations, ${MIN_KDF.parallelism} lane).`,
+    );
+  }
+  if (kdf.memoryMb > MAX_KDF.memoryMb || kdf.iterations > MAX_KDF.iterations || kdf.parallelism > MAX_KDF.parallelism) {
+    throw new Error(
+      `The server asked for password hashing parameters that are too expensive ` +
+        `(maximum ${MAX_KDF.memoryMb} MB, ${MAX_KDF.iterations} iterations, ${MAX_KDF.parallelism} lanes).`,
+    );
+  }
+}
+
 export async function derivePasswordAuthKey(
   password: string,
   salt: Uint8Array,
   kdfConfig: KdfConfig,
 ): Promise<Uint8Array> {
+  assertKdfAcceptable(kdfConfig);
   const hash = await argon2id({
     password,
     salt,

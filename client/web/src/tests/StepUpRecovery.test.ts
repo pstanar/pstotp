@@ -29,8 +29,8 @@ import { regenerateRecoveryCodesWithPassword } from "@/features/recovery/utils/r
 const SESSION_ID = "0b1f6c3e-8d2a-4c8e-9b7a-1e2d3c4b5a69";
 const SALT = new Uint8Array(16).fill(7);
 const NONCE = new Uint8Array(16).fill(9);
-// Small parameters keep the test fast; the web client accepts whatever the server sends.
-const KDF: KdfConfig = { algorithm: "argon2id", memoryMb: 8, iterations: 1, parallelism: 1, salt: toBase64(SALT) };
+// The weakest parameters the client accepts (MIN_KDF) keep the test fast.
+const KDF: KdfConfig = { algorithm: "argon2id", memoryMb: 32, iterations: 2, parallelism: 1, salt: toBase64(SALT) };
 
 function serverChallenge() {
   vi.mocked(requestLoginChallenge).mockResolvedValue({

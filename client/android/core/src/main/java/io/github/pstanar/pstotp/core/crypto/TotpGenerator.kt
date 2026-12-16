@@ -12,6 +12,31 @@ import javax.crypto.spec.SecretKeySpec
  */
 object TotpGenerator {
 
+    val SUPPORTED_ALGORITHMS: Set<String> = setOf("SHA1", "SHA256", "SHA512")
+
+    /**
+     * Like [generate], but null instead of an exception when the parameters cannot produce a code: a secret that
+     * is not Base32, a period or digit count out of range, or an unsupported algorithm. A stored entry that is
+     * unusable (from before entries were validated) must show an error, not crash the list.
+     *
+     * Digits are checked against 1..10 here (the lengths that cannot overflow), not the 4..10 new entries must
+     * satisfy: an old entry that still produces a code keeps working.
+     */
+    fun generateOrNull(
+        secret: String,
+        algorithm: String = "SHA1",
+        digits: Int = 6,
+        period: Int = 30,
+        timestampSeconds: Long = System.currentTimeMillis() / 1000,
+    ): String? {
+        if (period <= 0 || digits !in 1..10 || algorithm.uppercase() !in SUPPORTED_ALGORITHMS) return null
+        return try {
+            generate(secret, algorithm, digits, period, timestampSeconds)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
     /**
      * Generate a TOTP code.
      *
@@ -61,6 +86,7 @@ object TotpGenerator {
      * Calculate seconds remaining until the current code expires.
      */
     fun timeRemaining(period: Int = 30): Int {
+        if (period <= 0) return 0
         val now = System.currentTimeMillis() / 1000
         return period - (now % period).toInt()
     }

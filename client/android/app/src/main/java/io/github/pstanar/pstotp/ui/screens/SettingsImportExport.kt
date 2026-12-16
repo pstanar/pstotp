@@ -126,7 +126,17 @@ fun SettingsImportExport(viewModel: VaultViewModel?) {
         )
     }
 
-    // Import preview + conflict resolution
+    ImportPreviewHost(viewModel)
+}
+
+/**
+ * The import preview + conflict resolution dialog, shown whenever the view model holds import candidates: after
+ * a file import (Settings) or after scanning a Google Authenticator migration QR code (Add Account).
+ * [onImported] runs after the import was confirmed and finished.
+ */
+@Composable
+fun ImportPreviewHost(viewModel: VaultViewModel, onImported: () -> Unit = {}) {
+    val context = LocalContext.current
     val candidates by viewModel.importCandidates.collectAsStateWithLifecycle()
     val currentDuplicateAction by viewModel.duplicateAction.collectAsStateWithLifecycle()
     val addIconsToLibrary by viewModel.addIconsToLibrary.collectAsStateWithLifecycle()
@@ -142,6 +152,7 @@ fun SettingsImportExport(viewModel: VaultViewModel?) {
                 viewModel.confirmImport { summary ->
                     onComplete()
                     Toast.makeText(context, importToastMessage(summary), Toast.LENGTH_SHORT).show()
+                    onImported()
                 }
             },
             onCancel = { viewModel.cancelImport() },
