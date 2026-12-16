@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -24,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.DevicesApi
 import io.github.pstanar.pstotp.core.crypto.Ecdh
+import io.github.pstanar.pstotp.core.model.DeviceRules
 import io.github.pstanar.pstotp.core.model.api.DeviceInfoDto
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.ui.AuthViewModel
@@ -55,10 +58,13 @@ fun DevicesScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var actionInProgress by remember { mutableStateOf(false) }
+    var thisDeviceId by remember { mutableStateOf<String?>(null) }
+    var confirmRevoke by remember { mutableStateOf<DeviceInfoDto?>(null) }
     val scope = rememberCoroutineScope()
     val devicesApi = authViewModel.devicesApi
 
     LaunchedEffect(Unit) {
+        thisDeviceId = authViewModel.authService.getDeviceId()
         try {
             devices = sortDevices(devicesApi.fetchDevices().devices)
         } catch (e: Exception) {
@@ -66,6 +72,31 @@ fun DevicesScreen(
         } finally {
             loading = false
         }
+    }
+
+    confirmRevoke?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmRevoke = null },
+            title = { Text("Revoke ${target.deviceName}?") },
+            text = { Text("It will be signed out and will lose access to your vault until it is approved again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRevoke = null
+                    scope.launch {
+                        actionInProgress = true
+                        try {
+                            devicesApi.revokeDevice(target.deviceId)
+                            devices = sortDevices(devicesApi.fetchDevices().devices)
+                        } catch (e: Exception) {
+                            error = "Revoke failed: ${e.message}"
+                        } finally {
+                            actionInProgress = false
+                        }
+                    }
+                }) { Text("Revoke", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("Cancel") } },
+        )
     }
 
     Scaffold(
@@ -99,6 +130,9 @@ fun DevicesScreen(
                 items(devices) { device ->
                     DeviceCard(
                         device = device,
+                        isThisDevice = DeviceRules.isThisDevice(device.deviceId, thisDeviceId),
+                        canRevoke = DeviceRules.canRevoke(device.status, device.deviceId, thisDeviceId),
+                        onRevoke = { confirmRevoke = device },
                         actionInProgress = actionInProgress,
                         onApprove = {
                             scope.launch {
@@ -145,6 +179,9 @@ fun DevicesScreen(
 @Composable
 private fun DeviceCard(
     device: DeviceInfoDto,
+    isThisDevice: Boolean,
+    canRevoke: Boolean,
+    onRevoke: () -> Unit,
     actionInProgress: Boolean,
     onApprove: () -> Unit,
     onReject: () -> Unit,
@@ -163,7 +200,10 @@ private fun DeviceCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(device.deviceName, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (isThisDevice) "${device.deviceName} (this device)" else device.deviceName,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     Text(
                         device.status.replaceFirstChar { it.uppercase() },
                         style = MaterialTheme.typography.bodySmall,
@@ -181,6 +221,15 @@ private fun DeviceCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onApprove, enabled = !actionInProgress) { Text("Approve") }
                     OutlinedButton(onClick = onReject, enabled = !actionInProgress) { Text("Reject") }
+                }
+            }
+
+            // A lost phone is cut off from another device. This device is not offered: revoking it would just sign
+            // the user out.
+            if (canRevoke) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(onClick = onRevoke, enabled = !actionInProgress) {
+                    Text("Revoke", color = MaterialTheme.colorScheme.error)
                 }
             }
         }

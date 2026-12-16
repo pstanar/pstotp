@@ -1,5 +1,6 @@
 package io.github.pstanar.pstotp.core.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -108,16 +109,28 @@ class ApiClient(baseUrl: String) {
                 accessToken = response.accessToken
                 refreshToken = response.refreshToken
                 if (response.accessToken != null && response.refreshToken != null) {
-                    onTokensRefreshed?.invoke(response.accessToken, response.refreshToken)
+                    try {
+                        onTokensRefreshed?.invoke(response.accessToken, response.refreshToken)
+                    } catch (_: Exception) {
+                        // The server has already rotated the refresh token, so the copy in storage is now
+                        // revoked. If the new one cannot be stored, the next launch would find a dead session
+                        // anyway: end it now, clearly, rather than leave a revoked token behind.
+                        clearTokens()
+                        throw SessionExpiredException()
+                    }
                 }
-            } catch (e: NetworkException) {
-                // Server unreachable — tokens may still be valid. Don't
-                // destroy the session; let the caller surface a network
-                // error and let the user retry once connectivity is back.
+            } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                clearTokens()
-                throw SessionExpiredException()
+            } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: Exception) {
+                // Only a refusal of the refresh token ends the session (see RefreshPolicy). An unreachable server,
+                // a 5xx from a proxy or a 429 says nothing about the token: surface it and let the caller retry.
+                if (RefreshPolicy.endsSession(e)) {
+                    clearTokens()
+                    throw SessionExpiredException()
+                }
+                throw e
             }
         }
     }

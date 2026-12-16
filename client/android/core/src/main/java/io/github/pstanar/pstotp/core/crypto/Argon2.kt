@@ -13,9 +13,12 @@ import com.lambdapioneer.argon2kt.Argon2Mode
  * - Output: 32 bytes
  */
 object Argon2 {
-    private const val MEMORY_KB = 64 * 1024  // 64 MB in KB
-    private const val ITERATIONS = 3
-    private const val PARALLELISM = 4
+    /** The pinned parameters (public so that checks against them need no native library). */
+    const val DEFAULT_MEMORY_MB = 64
+    const val DEFAULT_ITERATIONS = 3
+    const val DEFAULT_PARALLELISM = 4
+
+    private const val MEMORY_KB = DEFAULT_MEMORY_MB * 1024
     private const val HASH_LENGTH = 32
 
     /**
@@ -31,9 +34,9 @@ object Argon2 {
             mode = Argon2Mode.ARGON2_ID,
             password = password.toByteArray(Charsets.UTF_8),
             salt = salt,
-            tCostInIterations = ITERATIONS,
+            tCostInIterations = DEFAULT_ITERATIONS,
             mCostInKibibyte = MEMORY_KB,
-            parallelism = PARALLELISM,
+            parallelism = DEFAULT_PARALLELISM,
             hashLengthInBytes = HASH_LENGTH,
         )
         return result.rawHashAsByteArray()

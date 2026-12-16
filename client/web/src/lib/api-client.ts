@@ -27,6 +27,15 @@ function createApiUrl(endpoint: string): string {
 
 let refreshPromise: Promise<void> | null = null;
 
+/**
+ * Whether a failed token refresh means the session is over. Only when the server refused the refresh token
+ * (400, 401, 403); an unreachable server, a 5xx from a proxy or a 429 says nothing about the token, so the
+ * user stays signed in and can retry (same rule as the Android client).
+ */
+export function refreshEndsSession(status: number): boolean {
+  return status === 400 || status === 401 || status === 403;
+}
+
 async function doFetch(
   endpoint: string,
   method: string,
@@ -115,7 +124,7 @@ async function request<T>(
     if (!refreshPromise) {
       refreshPromise = doFetch("/auth/refresh", "POST", {})
         .then((r) => {
-          if (!r.ok) throw new ApiError(r.status, "Token refresh failed");
+          if (!r.ok) throw new ApiError(r.status, r.status >= 500 || r.status === 429 ? `Token refresh failed (HTTP ${r.status})` : "Token refresh failed");
         })
         .finally(() => {
           refreshPromise = null;
@@ -129,6 +138,8 @@ async function request<T>(
       // the server was just unreachable. Keep the tokens so the user can
       // retry once connectivity returns, and surface the network error.
       if (err instanceof NetworkError) throw err;
+      // Likewise a 5xx or 429 from the refresh endpoint: surface it, keep the session.
+      if (err instanceof ApiError && !refreshEndsSession(err.status)) throw err;
       useAuthStore.getState().logout();
       throw new ApiError(401, "Session expired");
     }

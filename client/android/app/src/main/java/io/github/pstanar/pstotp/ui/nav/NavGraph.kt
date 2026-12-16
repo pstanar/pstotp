@@ -141,6 +141,7 @@ fun AppNavGraph(
             RegisterScreen(
                 authViewModel = authViewModel,
                 serverUrl = serverUrl,
+                localVaultKey = { viewModel.getVaultKey() },
                 onRegistered = { vaultKey ->
                     scope.launch {
                         try {

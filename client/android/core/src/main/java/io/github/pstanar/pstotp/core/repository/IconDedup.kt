@@ -43,6 +43,27 @@ internal object IconDedup {
             else it.copy(dataHash = Hash.sha256Hex(it.data.toByteArray(Charsets.UTF_8)))
         }
 
+    /**
+     * The union of the account's library and a device's own, for a device that has never synced the library: every
+     * [server] icon as it is, then each [local] icon that matches no server icon by id or by content (either hash),
+     * as long as the count and byte caps allow. Replacing the server's library with the device's would delete the
+     * icons added on other devices.
+     */
+    fun merge(server: List<LibraryIcon>, local: List<LibraryIcon>): List<LibraryIcon> {
+        val next = backfillHashes(server).toMutableList()
+        var bytes = blobByteLength(next)
+        for (icon in backfillHashes(local)) {
+            if (next.any { it.id == icon.id }) continue
+            if (findDuplicate(next, Fingerprint(icon.dataHash!!, icon.sourceHash)) != null) continue
+            if (next.size >= MAX_LIBRARY_ICONS) break
+            val cost = icon.toJson().toString().toByteArray(Charsets.UTF_8).size + 1
+            if (bytes + cost > MAX_PLAINTEXT_BYTES) continue // a smaller one later may still fit
+            next.add(icon)
+            bytes += cost
+        }
+        return next
+    }
+
     /** Approx encrypted-payload size: the plaintext JSON byte length. */
     fun blobByteLength(icons: List<LibraryIcon>): Int =
         IconLibraryBlob(version = 1, icons = icons).toJsonString().toByteArray(Charsets.UTF_8).size
