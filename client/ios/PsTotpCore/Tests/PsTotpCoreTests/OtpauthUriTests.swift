@@ -51,6 +51,26 @@ struct OtpauthUriTests {
         #expect(uri == "otpauth://totp/bob%40x.io?secret=JBSWY3DPEHPK3PXP&issuer=My%20Corp&algorithm=SHA512&digits=8&period=45")
     }
 
+    @Test func accountWithColonAndNoIssuerGetsAnEmptyIssuerInFront() {
+        #expect(OtpauthUri.labelFor(issuer: "", accountName: "a:b") == ":a:b")
+        #expect(OtpauthUri.build(VaultEntryPlaintext(issuer: "", accountName: "a:b", secret: "JBSW"))
+            .hasPrefix("otpauth://totp/%3Aa%3Ab?"))
+    }
+
+    @Test(arguments: ["a:b", "bob: work", "a:b:c", "https://example.com:8080", "trailing:", "x:", ":leading"])
+    func roundTripsColonAccountsWithoutAnIssuer(account: String) throws {
+        let parsed = try OtpauthUri.parse(OtpauthUri.build(
+            VaultEntryPlaintext(issuer: "", accountName: account, secret: "JBSW")))
+        #expect(parsed.issuer == "")
+        #expect(parsed.accountName == account)
+    }
+
+    @Test func otherLabelsAreWrittenAsTheyWere() {
+        #expect(OtpauthUri.labelFor(issuer: "", accountName: "alice") == "alice")
+        #expect(OtpauthUri.labelFor(issuer: "Corp", accountName: "bob: work") == "bob: work")
+        #expect(OtpauthUri.labelFor(issuer: "", accountName: "") == "")
+    }
+
     @Test func buildOmitsEmptyIssuer() {
         let uri = OtpauthUri.build(VaultEntryPlaintext(issuer: "", accountName: "a", secret: "JBSW"))
         #expect(!uri.contains("issuer"))
