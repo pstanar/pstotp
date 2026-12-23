@@ -1383,7 +1383,8 @@
         "required": [
           "currentProof",
           "newVerifier",
-          "newPasswordEnvelope"
+          "newPasswordEnvelope",
+          "newRecoveryEnvelope"
         ],
         "type": "object",
         "properties": {
@@ -1395,6 +1396,16 @@
           },
           "newPasswordEnvelope": {
             "$ref": "#/components/schemas/EnvelopeDto"
+          },
+          "newRecoveryEnvelope": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EnvelopeDto"
+              }
+            ]
           }
         }
       },
@@ -1415,12 +1426,23 @@
       },
       "RecoveryCodeRegenerateRequest": {
         "required": [
-          "rotatedRecovery"
+          "rotatedRecovery",
+          "currentProof"
         ],
         "type": "object",
         "properties": {
           "rotatedRecovery": {
             "$ref": "#/components/schemas/RecoveryDto"
+          },
+          "currentProof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VerifierProof"
+              }
+            ]
           }
         }
       },

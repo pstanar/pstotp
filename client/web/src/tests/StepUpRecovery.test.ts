@@ -26,7 +26,10 @@ import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelo
 import { RECOVERY_CODE_COUNT, generateRecoveryCodeSet, toRecoveryDto } from "@/features/recovery/utils/recovery-codes";
 import { regenerateRecoveryCodesWithPassword } from "@/features/recovery/utils/regenerate-codes";
 
-const SESSION_ID = "0b1f6c3e-8d2a-4c8e-9b7a-1e2d3c4b5a69";
+// Real Argon2 runs make these slow: a shared CI runner needs more than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
+
+const SESSION_ID ="0b1f6c3e-8d2a-4c8e-9b7a-1e2d3c4b5a69";
 const SALT = new Uint8Array(16).fill(7);
 const NONCE = new Uint8Array(16).fill(9);
 // The weakest parameters the client accepts (MIN_KDF) keep the test fast.
