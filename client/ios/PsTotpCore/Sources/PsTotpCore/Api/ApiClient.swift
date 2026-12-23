@@ -34,7 +34,13 @@ public actor ApiClient {
         return url
     }
 
-    public func setBaseURL(_ url: String) { baseURL = Self.normalized(url) }
+    /// Changing the server drops the tokens: they belong to the server that issued them, and must not be sent to
+    /// another one.
+    public func setBaseURL(_ url: String) {
+        let url = Self.normalized(url)
+        if url != baseURL { clearTokens() }
+        baseURL = url
+    }
 
     public func setTokens(access: String?, refresh: String?) {
         accessToken = access
