@@ -46,7 +46,11 @@ public sealed record LoginCompleteRequest(Guid LoginSessionId, string ClientProo
 
 public sealed record LoginDeviceInfo(Guid DeviceId, string Status, bool PersistentKeyAllowed);
 
-public sealed record LoginEnvelopes(EnvelopeDto? Password, EnvelopeDto? Device);
+/// <param name="RecoveryOutdated">
+/// The recovery envelope is older than the password, so it can't be opened with it: recovery would fail until the user
+/// regenerates the recovery codes or changes the password.
+/// </param>
+public sealed record LoginEnvelopes(EnvelopeDto? Password, EnvelopeDto? Device, bool RecoveryOutdated = false);
 
 // --- Password Change ---
 
@@ -91,4 +95,6 @@ public sealed record VerifyPasswordResetCodeResponse(bool Verified, KdfConfigDto
 public sealed record CompletePasswordResetRequest(
     Guid ResetSessionId,
     PasswordVerifierDto NewVerifier,
-    EnvelopeDto NewPasswordEnvelope);
+    EnvelopeDto NewPasswordEnvelope,
+    // Required, and declared nullable, for the same reasons as in PasswordChangeRequest
+    EnvelopeDto? NewRecoveryEnvelope);

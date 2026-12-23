@@ -9,10 +9,13 @@ interface AuthState {
   deviceStatus: string | null;
   role: string | null;
   isAdmin: boolean;
+  /** Account recovery would fail until the recovery codes are regenerated or the password is changed. */
+  recoveryOutdated: boolean;
 }
 
 interface AuthActions {
-  login: (state: Omit<AuthState, "isAuthenticated" | "isAdmin">) => void;
+  login: (state: Omit<AuthState, "isAuthenticated" | "isAdmin" | "recoveryOutdated"> & { recoveryOutdated?: boolean }) => void;
+  recoveryRenewed: () => void;
   logout: () => void;
 }
 
@@ -26,6 +29,7 @@ const initialState: AuthState = {
   deviceStatus: null,
   role: null,
   isAdmin: false,
+  recoveryOutdated: false,
 };
 
 export const useAuthStore = create<AuthStore>()(
@@ -37,7 +41,9 @@ export const useAuthStore = create<AuthStore>()(
           isAuthenticated: true,
           isAdmin: state.role === "Admin",
           ...state,
+          recoveryOutdated: state.recoveryOutdated ?? false,
         }),
+      recoveryRenewed: () => set({ recoveryOutdated: false }),
       logout: () => set(initialState),
     }),
     {

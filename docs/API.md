@@ -87,7 +87,10 @@ HMAC against its stored verifier and compares.
   (cookies for web, body fields for mobile), `envelopes` block with
   the password-wrapped vault key and — when `devicePublicKey` is
   provided — the device-wrapped vault key. Client decrypts whichever
-  it can use and is now unlocked.
+  it can use and is now unlocked. After a password login, use only the
+  password-wrapped one. `recoveryOutdated: true` in the block means
+  recovery would fail until the user regenerates the recovery codes or
+  changes the password; tell them.
 - **Device pending approval** → no `envelopes`. Response includes
   `approvalRequestId` and the client should surface a "waiting for
   approval" UI and sign in again later. An already-approved device on
@@ -136,7 +139,7 @@ Two distinct flows, often confused:
 Password reset:
   POST /api/auth/password/reset/begin      (email)
   POST /api/auth/password/reset/verify     (code)
-  POST /api/auth/password/reset/complete   (new verifier + rewrapped envelopes)
+  POST /api/auth/password/reset/complete   (new verifier + password and recovery envelopes)
 
   `begin` answers codeSent=false when the server has no SMTP. The code then comes from the server's
   operator (--show-reset-code); verificationCode is returned only to a local user of a loopback-only server.

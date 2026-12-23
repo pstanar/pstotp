@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 const mocks = vi.hoisted(() => ({
   completeLogin: vi.fn(),
+  completeAssertion: vi.fn(),
   navigate: vi.fn(),
   keyPair: { current: null as CryptoKeyPair | null },
 }));
@@ -25,6 +26,12 @@ vi.mock("@/features/devices/api/devices-api", () => ({ updateSelfEnvelope: async
 vi.mock("@/features/auth/api/auth-api", () => ({
   requestLoginChallenge: async () => ({ loginSessionId: SESSION_ID, challenge: { nonce: btoa("0123456789abcdef"), kdf: KDF } }),
   completeLogin: mocks.completeLogin,
+}));
+
+vi.mock("@simplewebauthn/browser", () => ({ startAuthentication: async () => ({}) }));
+vi.mock("@/features/webauthn/api/webauthn-api", () => ({
+  beginAssertion: async () => ({ ceremonyId: "c", publicKeyOptions: {} }),
+  completeAssertion: mocks.completeAssertion,
 }));
 
 import { LoginForm } from "@/features/auth/components/login-form";
@@ -110,5 +117,33 @@ describe("LoginForm: the vault key at password login", () => {
     });
 
     await expectRefused();
+  });
+});
+
+describe("LoginForm: outdated recovery", () => {
+  beforeEach(async () => {
+    cleanup();
+    vi.clearAllMocks();
+    useAuthStore.getState().logout();
+    mocks.keyPair.current = await generateEcdhKeyPair();
+  });
+
+  it("is remembered after a password login", async () => {
+    await signIn({ password: await passwordEnvelope(generateVaultKey()), recoveryOutdated: true });
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
+    expect(useAuthStore.getState().recoveryOutdated).toBe(true);
+  });
+
+  it("is remembered after a passkey login", async () => {
+    mocks.completeAssertion.mockResolvedValue({
+      userId: "u", device: { deviceId: "d", status: "approved" },
+      envelopes: { device: await deviceEnvelope(generateVaultKey()), recoveryOutdated: true },
+    });
+    render(<LoginForm onSwitchToRegister={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
+    expect(useAuthStore.getState().recoveryOutdated).toBe(true);
   });
 });

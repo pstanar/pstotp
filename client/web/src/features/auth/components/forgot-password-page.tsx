@@ -8,14 +8,6 @@ import { useVaultStore } from "@/stores/useVaultStore";
 import { ApiError } from "@/lib/api-client";
 import { validatePassword } from "@/lib/password-validation";
 import {
-  derivePasswordAuthKey,
-  derivePasswordVerifier,
-  derivePasswordEnvelopeKey,
-  aesGcmEncrypt,
-  generateSalt,
-  toBase64,
-} from "@/lib/crypto";
-import {
   beginPasswordReset,
   verifyPasswordResetCode,
   completePasswordReset,
@@ -26,7 +18,8 @@ import {
   fetchAndDecryptVault,
   rebuildDeviceEnvelope,
 } from "@/features/auth/utils/vault-unlock";
-import type { Envelope, KdfConfig } from "@/types/api-types";
+import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
+import type { Envelope } from "@/types/api-types";
 
 type Step = "email" | "code" | "new-password" | "processing" | "no-device-key" | "done";
 
@@ -112,21 +105,9 @@ export function ForgotPasswordPage() {
     try {
       setStep("processing");
 
-      // Derive new password key material
-      const salt = generateSalt();
-      const newKdf: KdfConfig = {
-        algorithm: "argon2id", memoryMb: 64, iterations: 3, parallelism: 4,
-        salt: toBase64(salt),
-      };
-      const authKey = await derivePasswordAuthKey(newPassword, salt, newKdf);
-      const verifier = await derivePasswordVerifier(authKey);
-      const envelopeKey = await derivePasswordEnvelopeKey(authKey);
-      const envelope = await aesGcmEncrypt(envelopeKey, vaultKey);
-
+      const next = await buildNewPasswordMaterial(newPassword, vaultKey);
       const result = await completePasswordReset(
-        resetSessionId,
-        { verifier: toBase64(verifier), kdf: newKdf },
-        { ciphertext: toBase64(envelope.ciphertext), nonce: toBase64(envelope.nonce), version: 1 },
+        resetSessionId, next.verifier, next.passwordEnvelope, next.recoveryEnvelope,
       );
 
       if (!result.device) {

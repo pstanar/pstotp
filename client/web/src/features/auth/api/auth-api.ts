@@ -74,8 +74,11 @@ export function completePasswordReset(
   resetSessionId: string,
   newVerifier: PasswordVerifierDto,
   newPasswordEnvelope: Envelope,
+  newRecoveryEnvelope: Envelope,
 ): Promise<LoginCompleteResponse> {
-  return apiClient.post("/auth/password/reset/complete", { resetSessionId, newVerifier, newPasswordEnvelope });
+  return apiClient.post("/auth/password/reset/complete", {
+    resetSessionId, newVerifier, newPasswordEnvelope, newRecoveryEnvelope,
+  });
 }
 
 // --- Password Change ---

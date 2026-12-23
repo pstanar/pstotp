@@ -97,6 +97,11 @@ Prerequisites for this flow to finish:
   vault wrapped for password login. If you've lost every device, this
   path can't re-derive your vault key — go to recovery codes instead.
 
+Your recovery codes keep working after a reset, together with the new
+password. Resets made with versions before this was fixed broke them:
+the web app then shows a notice after you sign in. Regenerate the codes
+under **Settings → Account** to repair it.
+
 ## Recovery codes (last-device recovery)
 
 This is the flow for the day everything is gone and all you have is

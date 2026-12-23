@@ -66,9 +66,16 @@ public static class LoginHelper
                 && e.EnvelopeType == EnvelopeType.Device && e.RevokedAt == null);
         }
 
+        // A new password replaces both envelopes with the same date (EnvelopeHelper.ReplaceForNewPasswordAsync). Older
+        // versions didn't always replace the recovery envelope, which left it older than the password one.
+        var recoveryOutdated = passwordEnvelope != null && !await db.VaultKeyEnvelopes.AnyAsync(e =>
+            e.UserId == userId && e.EnvelopeType == EnvelopeType.Recovery && e.RevokedAt == null
+            && e.CreatedAt >= passwordEnvelope.CreatedAt);
+
         return new LoginEnvelopes(
             passwordEnvelope != null ? EnvelopeHelper.FromBytes(passwordEnvelope.WrappedKeyPayload) : null,
-            deviceEnvelope != null ? EnvelopeHelper.FromBytes(deviceEnvelope.WrappedKeyPayload) : null);
+            deviceEnvelope != null ? EnvelopeHelper.FromBytes(deviceEnvelope.WrappedKeyPayload) : null,
+            recoveryOutdated);
     }
 
     /// <summary>

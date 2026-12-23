@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
-using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
 namespace PsTotp.Server.Api.EndPoints;
@@ -45,11 +44,7 @@ public static class AccountEndpoints
         user.PasswordKdfConfig = System.Text.Json.JsonSerializer.Serialize(request.NewVerifier.Kdf);
         user.UpdatedAt = DateTime.UtcNow;
 
-        await EnvelopeHelper.ReplaceAsync(db, userId, EnvelopeType.Password, request.NewPasswordEnvelope);
-
-        // The recovery envelope is wrapped under a key derived from the password, so it has to move
-        // with it, in the same transaction; otherwise recovery would open nothing after a change.
-        await EnvelopeHelper.ReplaceAsync(db, userId, EnvelopeType.Recovery, recoveryEnvelope);
+        await EnvelopeHelper.ReplaceForNewPasswordAsync(db, userId, request.NewPasswordEnvelope, recoveryEnvelope);
 
         audit.LogEvent(AuditEvents.PasswordChanged, userId, deviceId,
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());

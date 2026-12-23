@@ -106,27 +106,8 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
 
-        // Begin + verify
-        var beginJson = await BeginPasswordResetAsync(email);
-        var sessionId = beginJson.GetProperty("resetSessionId").GetString();
-        var code = await GetResetCodeAsync(sessionId);
-
-        await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
-            new { resetSessionId = sessionId, verificationCode = code });
-
-        // Complete with new verifier
-        var dummyNonce = Convert.ToBase64String(new byte[12]);
-        var dummyCiphertext = Convert.ToBase64String(new byte[48]);
-        var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", new
-        {
-            resetSessionId = sessionId,
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        });
+        var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete",
+            PasswordResetBody(await VerifiedPasswordResetAsync(email)));
         Assert.AreEqual(HttpStatusCode.OK, completeResp.StatusCode);
 
         var result = await completeResp.Content.ReadFromJsonAsync<JsonElement>();
@@ -143,18 +124,7 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         var sessionId = beginJson.GetProperty("resetSessionId").GetString();
 
         // Try to complete without verifying code
-        var dummyNonce = Convert.ToBase64String(new byte[12]);
-        var dummyCiphertext = Convert.ToBase64String(new byte[48]);
-        var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", new
-        {
-            resetSessionId = sessionId,
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        });
+        var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId));
         Assert.AreEqual(HttpStatusCode.BadRequest, completeResp.StatusCode);
     }
 

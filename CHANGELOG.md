@@ -6,8 +6,9 @@ User-visible and operator-visible changes. Newest first.
 
 ### Breaking: API changes (server, web and Android must be updated together)
 
-The server now requires proof of the password for two operations that used to rely on the access token alone.
-Web and Android are updated in the same release; an older client gets an error on these two operations.
+The server now requires proof of the password for two operations that used to rely on the access token alone, and a
+new recovery envelope whenever the password is replaced. Web and Android are updated in the same release; an older
+client gets an error on these operations.
 
 - `POST /api/recovery/codes/regenerate` requires `currentProof` (`{ loginSessionId, clientProof }`: the answer to a
   fresh login challenge, as for a password change). Without it the request is a 400; with a wrong or reused proof
@@ -15,6 +16,7 @@ Web and Android are updated in the same release; an older client gets an error o
 - `POST /api/account/password/change` requires `newRecoveryEnvelope` (`{ ciphertext, nonce, version }`). The recovery
   envelope is wrapped under a key derived from the password, so it now changes in the same transaction as the
   password. A request without it is a 400, so a client that does not send it cannot change the password.
+- `POST /api/auth/password/reset/complete` requires `newRecoveryEnvelope` too, for the same reason.
 
 ### Upgrading: one account per email address
 
@@ -61,6 +63,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 
 ### Fixed
 
+- **A password reset ("Forgot password") broke account recovery.** The recovery envelope was not replaced, so recovery
+  could not open the vault with the new password. It now is. Accounts already affected are not repaired by the
+  upgrade: the web app shows a notice after sign-in until the user regenerates the recovery codes or changes the
+  password. The login response says so in `envelopes.recoveryOutdated`.
 - Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
   open it. It now does.
 - Android: an expired session was reported as "Incorrect password" on the recovery-code and change-password

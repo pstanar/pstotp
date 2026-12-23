@@ -130,30 +130,17 @@ public class EnvelopeValidationEndpointTests : IntegrationTestBase
     {
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
-        var begin = await BeginPasswordResetAsync(email);
-        var sessionId = begin.GetProperty("resetSessionId").GetString();
-        await Client.PostAsJsonAsync("/api/auth/password/reset/verify", new
+        var sessionId = await VerifiedPasswordResetAsync(email);
+
+        foreach (var field in new[] { "newPasswordEnvelope", "newRecoveryEnvelope" })
         {
-            resetSessionId = sessionId,
-            verificationCode = await GetResetCodeAsync(sessionId),
-        }, TestContext.CancellationToken);
+            var body = PasswordResetBody(sessionId);
+            body[field] = Envelope("wrong nonce length");
+            var bad = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", body, TestContext.CancellationToken);
+            Assert.AreEqual(HttpStatusCode.BadRequest, bad.StatusCode, field);
+        }
 
-        object Complete(object envelope) => new
-        {
-            resetSessionId = sessionId,
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = envelope,
-        };
-
-        var bad = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", Complete(Envelope("wrong nonce length")), TestContext.CancellationToken);
-        Assert.AreEqual(HttpStatusCode.BadRequest, bad.StatusCode);
-
-        var ok = await Client.PostAsJsonAsync("/api/auth/password/reset/complete",
-            Complete(new { ciphertext = GoodCiphertext, nonce = GoodNonce, version = 1 }), TestContext.CancellationToken);
+        var ok = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId), TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, ok.StatusCode);
     }
 

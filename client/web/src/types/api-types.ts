@@ -32,6 +32,8 @@ export interface LoginCompleteResponse {
   envelopes?: {
     password?: Envelope;
     device?: Envelope;
+    /** The recovery envelope is older than the password and can't be opened with it. */
+    recoveryOutdated?: boolean;
   };
   approvalRequestId?: string;
   role?: string;

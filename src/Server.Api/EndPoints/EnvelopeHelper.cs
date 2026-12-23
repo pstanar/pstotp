@@ -7,12 +7,29 @@ namespace PsTotp.Server.Api.EndPoints;
 
 public static class EnvelopeHelper
 {
+    /// <summary>
+    /// Replaces the envelopes that open with the password; the caller saves. They have to change together, or recovery
+    /// would open nothing. They get the same date, because a recovery envelope older than the password one is reported
+    /// as outdated (see <see cref="LoginHelper.GetLoginEnvelopes"/>).
+    /// </summary>
+    public static async Task ReplaceForNewPasswordAsync(
+        AppDbContext db, Guid userId, EnvelopeDto passwordEnvelope, EnvelopeDto recoveryEnvelope)
+    {
+        var now = DateTime.UtcNow;
+        await ReplaceAsync(db, userId, EnvelopeType.Password, passwordEnvelope, now);
+        await ReplaceAsync(db, userId, EnvelopeType.Recovery, recoveryEnvelope, now);
+    }
+
     /// <summary>Revokes the user's active envelope of <paramref name="type"/> and stages a new one; the caller saves.</summary>
-    public static async Task ReplaceAsync(AppDbContext db, Guid userId, EnvelopeType type, EnvelopeDto envelope)
+    public static Task ReplaceAsync(AppDbContext db, Guid userId, EnvelopeType type, EnvelopeDto envelope) =>
+        ReplaceAsync(db, userId, type, envelope, DateTime.UtcNow);
+
+    private static async Task ReplaceAsync(
+        AppDbContext db, Guid userId, EnvelopeType type, EnvelopeDto envelope, DateTime now)
     {
         var old = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
             e.UserId == userId && e.EnvelopeType == type && e.RevokedAt == null);
-        old?.RevokedAt = DateTime.UtcNow;
+        old?.RevokedAt = now;
 
         db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
         {
@@ -20,7 +37,7 @@ public static class EnvelopeHelper
             UserId = userId,
             EnvelopeType = type,
             WrappedKeyPayload = ToBytes(envelope),
-            CreatedAt = DateTime.UtcNow,
+            CreatedAt = now,
         });
     }
 
