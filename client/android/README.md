@@ -116,10 +116,14 @@ pattern.
 
 ### Android-instrumented tests
 
-There aren't any today. Real instrumentation tests would need a
-connected device or emulator via
-`./gradlew :app:connectedDebugAndroidTest` or
-`:core:connectedDebugAndroidTest`.
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
+
+In `app/src/androidTest`, for code that needs Argon2 (a native library)
+or the Android Keystore. CI doesn't run them. Use an emulator, not a
+phone with real accounts: they replace the app's stored tokens, and
+Gradle uninstalls the app afterwards.
 
 ## Running against a local server
 

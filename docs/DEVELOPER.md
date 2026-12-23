@@ -378,8 +378,8 @@ cd client/android
 ./gradlew :core:testDebugUnitTest
 ```
 
-Android-framework-dependent tests go in `:core`'s `androidTest/` (run on an
-emulator/device), but we try to keep heavy logic in `:core`'s pure Kotlin
+Android-framework-dependent tests go in `:app`'s `androidTest/` (run on an
+emulator with `./gradlew :app:connectedDebugAndroidTest`), but we try to keep heavy logic in `:core`'s pure Kotlin
 code so that most testing is cheap. When a helper inside an Android class
 needs coverage, extract the pure part into an internal top-level function
 and test that — see `buildErrorMessage` in `ApiClient.kt` or
