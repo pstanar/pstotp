@@ -157,7 +157,7 @@ public final class AuthService: Sendable {
 
         // The server has granted a session. If this device can't finish setting up, don't leave it behind.
         do {
-            guard let serverVaultKey = Self.decryptVaultKey(result.envelopes, authKey: authKey, devicePrivateKey: ecdhKey) else {
+            guard let serverVaultKey = Self.openPasswordEnvelope(result.envelopes, authKey: authKey) else {
                 await discardSession()
                 return .error("No envelope available to decrypt vault key")
             }
@@ -579,16 +579,13 @@ public final class AuthService: Sendable {
 
     // MARK: Helpers
 
-    /// Device envelope first (ECDH, no password needed), then the password envelope.
-    static func decryptVaultKey(_ envelopes: LoginEnvelopes?, authKey: Data, devicePrivateKey: Ecdh.PrivateKey) -> Data? {
-        guard let envelopes else { return nil }
-        if let device = envelopes.device,
-           let key = try? Ecdh.unpackDeviceEnvelope(device, devicePrivateKey: devicePrivateKey) { return key }
-        if let password = envelopes.password,
-           let key = try? EnvelopeHelper.decrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: authKey), envelope: password) {
-            return key
-        }
-        return nil
+    /// The vault key from the password envelope, or nil when it is missing or doesn't open.
+    ///
+    /// Only the password proves where the key came from. A device envelope can be made by anyone who knows the
+    /// device's public key, so its key must never replace the local one.
+    private static func openPasswordEnvelope(_ envelopes: LoginEnvelopes?, authKey: Data) -> Data? {
+        guard let envelope = envelopes?.password else { return nil }
+        return try? EnvelopeHelper.decrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: authKey), envelope: envelope)
     }
 
     /// Best effort: retried at the next login.

@@ -133,23 +133,37 @@ struct AuthServiceTests {
         #expect(!KdfConfig(algorithm: "argon2id", memoryMb: 64, iterations: 3, parallelism: 8, salt: "x").isPinnedDefault)
     }
 
-    @Test func loginPrefersTheDeviceEnvelope() async throws {
-        let serverKey = KeyDerivation.generateVaultKey()
-        let (service, _, _) = make([challengeReply, .init(), .init()])
-        // First login generates + stores the device key; build an envelope for it.
-        _ = try? await service.login(serverUrl: url, email: "a@b.c", password: "pw", localVaultKey: localKey0)   // fails (empty reply), key persisted
-        let key = try storedDeviceKey()
-        let deviceEnvelope = try Ecdh.packDeviceEnvelope(vaultKey: serverKey, recipientPublicKey: key.publicKey)
-
-        let (second, _, _) = make([
-            challengeReply,
-            .init(body: """
+    /// A login reply with a device envelope for a key of the sender's choice. Anyone who knows the device's public
+    /// key, the server included, can make one.
+    private func replyWithForgedDeviceEnvelope(password: Envelope?) throws -> StubTransport.Reply {
+        let deviceKey = Ecdh.generateKeyPair()
+        try secrets.setAll([.ecdhPrivateKey: Ecdh.exportPrivateKey(deviceKey).base64EncodedString()])
+        let forged = try Ecdh.packDeviceEnvelope(vaultKey: KeyDerivation.generateVaultKey(), recipientPublicKey: deviceKey.publicKey)
+        return .init(body: """
             {"userId":"u","accessToken":"AT","refreshToken":"RT","device":{"deviceId":"d","status":"approved"},
-             "envelopes":{"password":{"ciphertext":"AAAA","nonce":"AAAA","version":1},"device":\(envelopeJSON(deviceEnvelope))}}
-            """),
-            .init(),
-        ])
-        #expect(try await second.login(serverUrl: url, email: "a@b.c", password: "pw", localVaultKey: localKey0) == .approved(serverVaultKey: serverKey))
+             "envelopes":{"password":\(password.map(envelopeJSON) ?? "null"),"device":\(envelopeJSON(forged))}}
+            """)
+    }
+
+    @Test func theKeyComesFromThePasswordEnvelopeWhenThereIsADeviceEnvelopeToo() async throws {
+        let accountKey = KeyDerivation.generateVaultKey()
+        let envelope = try EnvelopeHelper.encrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: try authKey("pw")), plaintext: accountKey)
+        let (service, _, _) = make([challengeReply, try replyWithForgedDeviceEnvelope(password: envelope), .init()])
+
+        #expect(try await service.login(serverUrl: url, email: "a@b.c", password: "pw", localVaultKey: localKey0) == .approved(serverVaultKey: accountKey))
+    }
+
+    @Test func theKeyIsNeverTakenFromADeviceEnvelope() async throws {
+        try await addLocalEntries(2)
+        let (service, _, client) = make([challengeReply, try replyWithForgedDeviceEnvelope(password: nil), .init()])
+
+        let result = try await service.login(serverUrl: url, email: "a@b.c", password: "pw", localVaultKey: localKey0)
+
+        #expect(result == .error("No envelope available to decrypt vault key"))
+        #expect(try await repo.getAllEntries(vaultKey: localKey0).count == 2)
+        #expect(try await service.isConnected() == false)
+        #expect(await client.hasTokens == false)
+        #expect(biometricCleared.get() == 0)
     }
 
     @Test func pendingDeviceKeepsTokensButIsNotConnected() async throws {
