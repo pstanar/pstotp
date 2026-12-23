@@ -184,6 +184,31 @@ Or, for single-instance hobbyist deployments, opt into boot-time
 migration via `Database:ApplyMigrationsOnStartup=true`. See
 `docs/DEPLOY.md` → *Upgrade / migration workflow* for tradeoffs.
 
+### The server won't start: accounts "have the same email address"
+
+**Cause.** An older version could store two accounts whose emails differ
+only by upper and lower case or by spaces. That is no longer allowed, so
+the upgrade stopped before changing anything. The message lists each
+account with its ID, creation date, last sign-in and number of vault
+entries.
+
+**Fix.** Find out which account belongs to the owner of the address. Do
+not assume it is the oldest or the most used one. Then give the other a
+new address, with the same configuration the server uses (see the
+examples for `--show-reset-code` in `docs/ADMIN.md`):
+
+```bash
+PsTotp.Server.Api --rename-account 22222222-2222-2222-2222-222222222222 old-account@example.com
+```
+
+The renamed account keeps its password and vault, is signed out
+everywhere, and loses the admin role unless the new address is in
+`Admins`. Start the server again (or run `--migrate` again). If the
+account isn't needed, an admin can then delete it in the web UI.
+
+If you don't recognise one of the accounts, review its audit events and
+the list of admins before going on.
+
 ## Login
 
 ### User reports "Incorrect password" but swears the password is right

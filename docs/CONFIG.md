@@ -310,7 +310,8 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 - Default: `[]`
 - Env var: `Admins__0=you@example.com`
 - Purpose: Emails whose accounts are granted the `Admin` role on
-  login. The role is stamped into the JWT at login time.
+  login. The role is stamped into the JWT at login time. Upper and lower
+  case don't matter.
 - Notes: Role is applied per-login. Adding someone to this list
   doesn't affect an already-signed-in session — they have to sign
   out and back in. Removing someone means their next-issued token

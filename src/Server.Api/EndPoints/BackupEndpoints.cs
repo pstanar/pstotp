@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Infrastructure.Data;
 
 namespace PsTotp.Server.Api.EndPoints;
@@ -163,6 +164,10 @@ public static class BackupEndpoints
         // from accounts with out-of-range parameters, which the server could once store, cannot be restored.)
         if (FindUnacceptableKdf(data) is { } kdfProblem)
             return Results.BadRequest(new { Error = kdfProblem });
+
+        // Older servers could hold accounts whose emails differ only by case.
+        if (data.Users.GroupBy(u => EmailAddress.Normalize(u.Email)).FirstOrDefault(g => g.Count() > 1) is { } duplicate)
+            return Results.BadRequest(new { Error = $"Backup rejected: it holds {duplicate.Count()} accounts for {duplicate.Key}." });
 
         // Restore within a transaction
         await using var transaction = await db.Database.BeginTransactionAsync();

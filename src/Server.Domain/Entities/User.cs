@@ -9,7 +9,7 @@ public enum UserRole
 public class User
 {
     public Guid Id { get; set; }
-    public required string Email { get; set; }
+    public required string Email { get; set => field = EmailAddress.Normalize(value); }
     public required byte[] PasswordVerifier { get; set; }
     public required string PasswordKdfConfig { get; set; } // JSON
     public UserRole Role { get; set; }

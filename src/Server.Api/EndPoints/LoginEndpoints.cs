@@ -3,8 +3,10 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
+using PsTotp.Server.Infrastructure.Services;
 
 namespace PsTotp.Server.Api.EndPoints;
 
@@ -16,7 +18,8 @@ public static class LoginEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
+        var user = await db.Users.FindByEmailAsync(request.Email);
         var nonce = PasswordVerifier.GenerateNonce();
         var sessionId = Guid.NewGuid();
 
@@ -94,7 +97,7 @@ public static class LoginEndpoints
         if (rateLimiter.IsRateLimited(session.Email, Application.SharedConstants.RateLimitLogin))
             return Results.StatusCode(429);
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == session.Email);
+        var user = await db.Users.FindByEmailAsync(session.Email);
         if (user is null)
             return Results.Unauthorized();
 
@@ -114,9 +117,7 @@ public static class LoginEndpoints
         if (user.DisabledAt.HasValue)
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
-        var adminEmails = configuration.GetSection("Admins").Get<string[]>() ?? [];
-        var shouldBeAdmin = adminEmails.Contains(user.Email, StringComparer.OrdinalIgnoreCase);
-        user.Role = shouldBeAdmin ? UserRole.Admin : UserRole.User;
+        user.Role = AdminList.Contains(configuration, user.Email) ? UserRole.Admin : UserRole.User;
 
         user.LastLoginAt = DateTime.UtcNow;
 

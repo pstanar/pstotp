@@ -20,6 +20,9 @@ var hostArgs = args.Where(a => a != "--migrate").ToArray();
 // --show-reset-code EMAIL: print the active password-reset codes and exit.
 var showResetCode = ShowResetCodeCommand.TryParse(hostArgs, out var resetEmail, out hostArgs);
 
+// --rename-account ID NEW_EMAIL: give an account another email and exit.
+var renameAccount = RenameAccountCommand.TryParse(hostArgs, out var renameId, out var renameEmail, out hostArgs);
+
 try
 {
     var builder = AppBuilder.CreateBuilder(hostArgs);
@@ -37,6 +40,21 @@ try
         catch (Exception ex)
         {
             await Console.Error.WriteLineAsync($"Could not read the reset codes: {ex.Message}");
+            return 1;
+        }
+    }
+
+    if (renameAccount)
+    {
+        using var scope = app.Services.CreateScope();
+        try
+        {
+            return await RenameAccountCommand.RunAsync(
+                scope.ServiceProvider.GetRequiredService<AppDbContext>(), renameId, renameEmail, Console.Out);
+        }
+        catch (Exception ex)
+        {
+            await Console.Error.WriteLineAsync($"Could not rename the account: {ex.Message}");
             return 1;
         }
     }
@@ -65,18 +83,16 @@ try
         try
         {
             var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
-            if (pending.Count == 0)
-            {
-                Log.Information("No pending migrations — database is up to date");
-                return 0;
-            }
-            Log.Information("Applying {Count} pending migration(s): {Migrations}",
-                pending.Count, string.Join(", ", pending));
-            await db.Database.MigrateAsync();
-            Log.Information("Migrations applied successfully");
+            if (pending.Count > 0)
+                Log.Information("Applying {Count} pending migration(s): {Migrations}",
+                    pending.Count, string.Join(", ", pending));
+            await DatabaseUpgrade.RunAsync(db);
+            Log.Information(pending.Count > 0
+                ? "Migrations applied successfully"
+                : "No pending migrations — database is up to date");
             return 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not DuplicateEmailException)
         {
             Log.Error(ex, "Migration failed");
             return 1;
@@ -130,6 +146,13 @@ try
 
     app.Run();
     return 0;
+}
+catch (DuplicateEmailException ex)
+{
+    // Something for the operator to resolve, not a crash. The log may go to a file only, so say it here as well.
+    Log.Fatal("{Problem:l}", ex.Message);
+    await Console.Error.WriteLineAsync(ex.Message);
+    return 1;
 }
 finally
 {

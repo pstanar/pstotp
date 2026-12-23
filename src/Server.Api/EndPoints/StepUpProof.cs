@@ -44,7 +44,7 @@ internal static class StepUpProof
         // A login session is only good for the account it was issued for.
         var session = await db.LoginSessions.AsNoTracking().FirstOrDefaultAsync(s =>
             s.Id == proof.LoginSessionId && !s.IsCompleted && s.ExpiresAt > DateTime.UtcNow);
-        if (session is null || !string.Equals(session.Email, user.Email, StringComparison.OrdinalIgnoreCase))
+        if (session is null || session.Email != user.Email)
             return Results.Unauthorized();
 
         // A proof is a 32-byte HMAC (44 base64 characters); do not size a buffer by whatever the client sent.

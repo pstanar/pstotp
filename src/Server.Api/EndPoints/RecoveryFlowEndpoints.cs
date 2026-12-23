@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -20,10 +21,11 @@ public static class RecoveryFlowEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
         if (rateLimiter.IsRateLimited(request.Email, Application.SharedConstants.RateLimitRecovery))
             return Results.StatusCode(429);
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
+        var user = await db.Users.FindByEmailAsync(request.Email);
         if (user is null)
             return Results.Unauthorized();
 

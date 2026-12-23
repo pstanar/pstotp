@@ -16,6 +16,15 @@ Web and Android are updated in the same release; an older client gets an error o
   envelope is wrapped under a key derived from the password, so it now changes in the same transaction as the
   password. A request without it is a 400, so a client that does not send it cannot change the password.
 
+### Upgrading: one account per email address
+
+Emails are now trimmed, stored in lower case, and compared that way, so users can sign in with any spelling. The upgrade
+converts existing accounts. On SQLite that happens at startup; elsewhere **run `--migrate`** as for any upgrade, or
+accounts stored with capital letters can't sign in.
+
+If two accounts differ only by case or spaces, the upgrade changes nothing, lists them, and exits. Resolve them with the
+new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLESHOOTING.md`.
+
 ### Security
 
 - A device that isn't approved is refused by every endpoint that needs a sign-in.
