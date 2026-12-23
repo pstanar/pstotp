@@ -1,0 +1,89 @@
+name: Server
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres, mysql, sqlserver]
+    env:
+      # Throwaway password for a database container that lives only as long as the job.
+      DB_PASSWORD: Ci-Test-Passw0rd
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Start PostgreSQL
+        if: matrix.db == 'postgres'
+        run: |
+          docker run -d --name db -p 5432:5432 -e POSTGRES_PASSWORD="$DB_PASSWORD" postgres:17-alpine
+          timeout 120 bash -c 'until docker exec db pg_isready -h 127.0.0.1 -U postgres; do sleep 2; done'
+          {
+            echo "PSTOTP_TEST_DB=postgres"
+            echo "PSTOTP_TEST_DB_CONNECTION=Host=localhost;Port=5432;Username=postgres;Password=$DB_PASSWORD;Database=postgres"
+          } >> "$GITHUB_ENV"
+
+      # A default MySQL container is too slow for this suite, see docs/DEVELOPER.md.
+      - name: Start MySQL
+        if: matrix.db == 'mysql'
+        run: |
+          docker run -d --name db -p 3306:3306 --tmpfs /var/lib/mysql:rw -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" mysql:8.4 \
+            --skip-log-bin --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF --sync-binlog=0
+          timeout 180 bash -c 'until docker exec db mysqladmin ping -h127.0.0.1 -uroot -p"$DB_PASSWORD" --silent; do sleep 2; done'
+          {
+            echo "PSTOTP_TEST_DB=mysql"
+            echo "PSTOTP_TEST_DB_CONNECTION=Server=localhost;Port=3306;Uid=root;Pwd=$DB_PASSWORD;SslMode=Disabled;AllowPublicKeyRetrieval=true"
+          } >> "$GITHUB_ENV"
+
+      - name: Start SQL Server
+        if: matrix.db == 'sqlserver'
+        run: |
+          docker run -d --name db -p 1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$DB_PASSWORD" mcr.microsoft.com/mssql/server:2022-latest
+          timeout 180 bash -c 'until docker exec db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$DB_PASSWORD" -Q "select 1"; do sleep 2; done'
+          {
+            echo "PSTOTP_TEST_DB=sqlserver"
+            echo "PSTOTP_TEST_DB_CONNECTION=Server=localhost,1433;Database=master;User Id=sa;Password=$DB_PASSWORD;TrustServerCertificate=true"
+          } >> "$GITHUB_ENV"
+
+      - name: Test
+        run: dotnet test PsTotp.slnx
+
+  openapi:
+    name: OpenAPI schema is up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # Same check as build.sh.
+      - name: Regenerate docs/openapi.json
+        env:
+          PSTOTP_OPENAPI_EXPORT: '1'
+        run: dotnet build src/Server.Api/PsTotp.Server.Api.csproj -c Release -p:GenerateOpenApi=true -p:SkipSpa=true
+
+      - name: Compare with the committed copy
+        run: git diff --exit-code docs/openapi.json
