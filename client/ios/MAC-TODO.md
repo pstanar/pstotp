@@ -33,17 +33,17 @@ The server now **requires** a password proof to regenerate recovery codes and a 
 change (a hard break, no grace period). Until iOS is updated it cannot regenerate codes or change the password
 against the new server.
 
-Full details, code snippets and test changes: **[`SERVER-HARDENING-FOLLOWUP.md`](SERVER-HARDENING-FOLLOWUP.md)**. In short:
+**Done 2026-12-22** (local password pre-check dropped). Full details, code snippets and test changes: **[`SERVER-HARDENING-FOLLOWUP.md`](SERVER-HARDENING-FOLLOWUP.md)**. In short:
 
-- [ ] **1a.** `RecoveryApi.regenerateCodes` sends `{ rotatedRecovery, currentProof }`; `AuthService.regenerateRecoveryCodes`
+- [x] **1a.** `RecoveryApi.regenerateCodes` sends `{ rotatedRecovery, currentProof }`; `AuthService.regenerateRecoveryCodes`
   passes `challenge.proof()` and maps 401 to `.incorrectPassword`. Decide whether to drop the local password pre-check
   (recommended).
-- [ ] **1b.** `AuthService.changePassword` sends the new, required `newRecoveryEnvelope` (iOS has the same gap Android had:
+- [x] **1b.** `AuthService.changePassword` sends the new, required `newRecoveryEnvelope` (iOS has the same gap Android had:
   the recovery envelope stayed under the old password's key).
-- [ ] **1c.** Update / add the tests listed there (`AuthServiceTests`, `AppModelConnectionTests`).
-- [ ] Show a "too many attempts, try again later" message for HTTP **429** on regenerate and password change.
-- [ ] Fix the `AuthService.changePassword` comment that says a wrong proof leaves the login session unused (it now burns it).
-- [ ] Update `DIFFERENCES.md` row 46 (regenerating with a wrong password) as described in that file.
+- [x] **1c.** Update / add the tests listed there (`AuthServiceTests`, `AppModelConnectionTests`).
+- [x] Show a "too many attempts, try again later" message for HTTP **429** on regenerate and password change.
+- [x] Fix the `AuthService.changePassword` comment that says a wrong proof leaves the login session unused (it now burns it).
+- [x] Update `DIFFERENCES.md` row 46 (regenerating with a wrong password) as described in that file.
 
 ## 2. Make iOS match the other clients
 

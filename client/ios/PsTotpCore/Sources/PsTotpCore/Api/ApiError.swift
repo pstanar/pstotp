@@ -47,6 +47,7 @@ enum ApiErrorMessages {
         case 400: return "Bad request (HTTP 400)"
         case 403: return "Access denied (HTTP 403)"
         case 404: return "Not found (HTTP 404)"
+        case 429: return "Too many attempts. Try again later."
         case 500: return "Server error (HTTP 500)"
         case 502, 503: return "Service unavailable (HTTP \(statusCode))"
         case 504: return "Server did not respond in time (HTTP 504)"

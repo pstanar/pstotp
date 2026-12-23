@@ -50,15 +50,18 @@ public struct AuthApi: Sendable {
 
     /// Returns the new tokens (the server rotates them on a password change).
     public func changePassword(
-        currentProof: ClientProofDto, newVerifier: PasswordVerifierDto, newPasswordEnvelope: Envelope
+        currentProof: ClientProofDto, newVerifier: PasswordVerifierDto, newPasswordEnvelope: Envelope,
+        newRecoveryEnvelope: Envelope
     ) async throws -> RefreshResponse {
         struct Body: Encodable, Sendable {
             let currentProof: ClientProofDto
             let newVerifier: PasswordVerifierDto
             let newPasswordEnvelope: Envelope
+            let newRecoveryEnvelope: Envelope
         }
         return try await client.post("/account/password/change", body: Body(
-            currentProof: currentProof, newVerifier: newVerifier, newPasswordEnvelope: newPasswordEnvelope))
+            currentProof: currentProof, newVerifier: newVerifier, newPasswordEnvelope: newPasswordEnvelope,
+            newRecoveryEnvelope: newRecoveryEnvelope))
     }
 
     /// Best effort: the server may be unreachable.
@@ -146,9 +149,10 @@ public struct RecoveryApi: Sendable {
         return try await client.postPublic("/recovery/session/\(sessionId)/material", body: Body(replacementDevice: replacementDevice))
     }
 
-    public func regenerateCodes(rotatedRecovery: RecoveryDto) async throws {
-        struct Body: Encodable, Sendable { let rotatedRecovery: RecoveryDto }
-        let _: EmptyResponse = try await client.post("/recovery/codes/regenerate", body: Body(rotatedRecovery: rotatedRecovery))
+    public func regenerateCodes(rotatedRecovery: RecoveryDto, currentProof: ClientProofDto) async throws {
+        struct Body: Encodable, Sendable { let rotatedRecovery: RecoveryDto; let currentProof: ClientProofDto }
+        let _: EmptyResponse = try await client.post(
+            "/recovery/codes/regenerate", body: Body(rotatedRecovery: rotatedRecovery, currentProof: currentProof))
     }
 
     public func completeRecovery(
