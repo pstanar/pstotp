@@ -37,13 +37,17 @@ public static class AuthConstants
             return defaults;
 
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var origin in defaults.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var origin in SplitOrigins(defaults))
             set.Add(origin);
         foreach (var origin in listenOrigins)
             set.Add(origin);
 
         return string.Join(';', set);
     }
+
+    /// <summary>Splits a semicolon-separated origin list such as <c>AllowedOrigins</c>.</summary>
+    public static string[] SplitOrigins(string origins) =>
+        origins.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>
     /// Resolve the origins (scheme://host:port) the application is configured to

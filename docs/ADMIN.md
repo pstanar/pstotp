@@ -92,6 +92,43 @@ rewrap path; you don't need to be involved after flipping the flag.
 Use this after a credential-compromise suspicion, or when you've just
 restored from a backup and want everyone to rotate their passwords.
 
+### Password reset without email
+
+When SMTP isn't configured, the server can't mail reset codes and
+doesn't show them to the browser. The user starts **Forgot password?**
+as usual and keeps the page open. You then print the code on the
+server. The command needs the same configuration, user account and
+working directory as the server:
+
+```bash
+# docker compose
+docker compose exec app dotnet PsTotp.Server.Api.dll --show-reset-code user@example.com
+
+# systemd: repeat the Environment= lines of the unit (these match docs/DEPLOY.md)
+cd /opt/pstotp
+sudo -u pstotp env ASPNETCORE_ENVIRONMENT=Production PSTOTP_DATA=/var/lib/pstotp \
+  ConfigFile=/etc/pstotp/appsettings.Production.json \
+  ./PsTotp.Server.Api --show-reset-code user@example.com
+```
+
+```powershell
+# Windows service: machine-scope variables already apply. Use an elevated prompt.
+cd "C:\Program Files\PsTotp"
+.\PsTotp.Server.Api.exe --show-reset-code user@example.com
+```
+
+A `no such table` error means the command looked at a different
+database, so check the configuration it was given.
+
+The server can keep running. Codes are valid for 15 minutes, and the
+newest is listed first. When there are several, use the one whose
+reference matches the one on the user's page. Exit code is 0 when a
+code was printed, 1 when there is none.
+
+Anyone holding the code can take over the account, and anyone can start
+a reset for any email address. Check that the request really comes from
+the account's owner before you hand a code over.
+
 ### Delete user
 
 Hard-deletes the user and every associated record:

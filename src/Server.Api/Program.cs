@@ -17,11 +17,29 @@ Serilog.Debugging.SelfLog.Enable(Console.Error);
 var migrateAndExit = args.Contains("--migrate");
 var hostArgs = args.Where(a => a != "--migrate").ToArray();
 
+// --show-reset-code EMAIL: print the active password-reset codes and exit.
+var showResetCode = ShowResetCodeCommand.TryParse(hostArgs, out var resetEmail, out hostArgs);
+
 try
 {
     var builder = AppBuilder.CreateBuilder(hostArgs);
 
     var app = builder.Build();
+
+    if (showResetCode)
+    {
+        using var scope = app.Services.CreateScope();
+        try
+        {
+            return await ShowResetCodeCommand.RunAsync(
+                scope.ServiceProvider.GetRequiredService<AppDbContext>(), resetEmail, Console.Out);
+        }
+        catch (Exception ex)
+        {
+            await Console.Error.WriteLineAsync($"Could not read the reset codes: {ex.Message}");
+            return 1;
+        }
+    }
 
     // Startup banner — sanitize connection string to avoid leaking credentials
     var dataDir = DataDirectory.Resolve(app.Configuration);

@@ -8,30 +8,62 @@ namespace PsTotp.Tests.Api;
 [TestClass]
 public class PasswordResetEndpointTests : IntegrationTestBase
 {
+    // Pinned: optional local settings files on the machine could set it.
+    protected override Dictionary<string, string?> GetAdditionalConfig() =>
+        new() { ["AllowedOrigins"] = "http://localhost:5000" };
+
     [TestMethod]
-    public async Task BeginPasswordReset_Returns_Session_And_Code()
+    [DataRow("http://0.0.0.0:5000")]
+    [DataRow(null)]
+    public async Task BeginPasswordReset_Without_Email_Service_Does_Not_Return_The_Code(string? listenAddress)
     {
-        var email = $"reset-{Guid.NewGuid():N}@example.com";
-        await RegisterTestUserAsync(email);
+        if (listenAddress is not null) SetListenAddresses(listenAddress);
 
-        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var json = await BeginPasswordResetAsync(NewEmail());
 
-        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.IsTrue(json.TryGetProperty("resetSessionId", out _));
-        Assert.IsTrue(json.TryGetProperty("verificationCode", out var code));
-        Assert.IsFalse(string.IsNullOrEmpty(code.GetString()));
+        Assert.IsFalse(json.GetProperty("codeSent").GetBoolean());
+        Assert.IsFalse(json.TryGetProperty("verificationCode", out _));
+    }
+
+    [TestMethod]
+    public async Task BeginPasswordReset_Returns_The_Code_To_A_Local_User_Of_A_Loopback_Server()
+    {
+        SetListenAddresses("http://localhost:5000");
+
+        var json = await BeginPasswordResetAsync(NewEmail());
+
+        Assert.AreEqual(await GetResetCodeAsync(json.GetProperty("resetSessionId").GetString()),
+            json.GetProperty("verificationCode").GetString());
+    }
+
+    [TestMethod]
+    public async Task BeginPasswordReset_Through_A_Local_Proxy_Does_Not_Return_The_Code()
+    {
+        SetListenAddresses("http://localhost:5000");
+        Client.DefaultRequestHeaders.Add("X-Forwarded-For", "127.0.0.1");
+
+        var json = await BeginPasswordResetAsync(NewEmail());
+
+        Assert.IsFalse(json.TryGetProperty("verificationCode", out _));
+    }
+
+    [TestMethod]
+    public async Task BeginPasswordReset_For_Another_Host_Name_Does_Not_Return_The_Code()
+    {
+        SetListenAddresses("http://localhost:5000");
+        Client.DefaultRequestHeaders.Host = "evil.example:5000";
+
+        var json = await BeginPasswordResetAsync(NewEmail());
+
+        Assert.IsFalse(json.TryGetProperty("verificationCode", out _));
     }
 
     [TestMethod]
     public async Task BeginPasswordReset_Enumeration_Resistant()
     {
         // Unknown email should still return success shape
-        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/begin",
-            new { email = "nonexistent@example.com" });
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
-
-        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var json = await BeginPasswordResetAsync("nonexistent@example.com");
         Assert.IsTrue(json.TryGetProperty("resetSessionId", out _));
     }
 
@@ -41,10 +73,9 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
 
-        var beginResp = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
-        var beginJson = await beginResp.Content.ReadFromJsonAsync<JsonElement>();
+        var beginJson = await BeginPasswordResetAsync(email);
         var sessionId = beginJson.GetProperty("resetSessionId").GetString();
-        var code = beginJson.GetProperty("verificationCode").GetString();
+        var code = await GetResetCodeAsync(sessionId);
 
         var verifyResp = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
             new { resetSessionId = sessionId, verificationCode = code });
@@ -61,8 +92,7 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
 
-        var beginResp = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
-        var beginJson = await beginResp.Content.ReadFromJsonAsync<JsonElement>();
+        var beginJson = await BeginPasswordResetAsync(email);
         var sessionId = beginJson.GetProperty("resetSessionId").GetString();
 
         var verifyResp = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
@@ -77,10 +107,9 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         await RegisterTestUserAsync(email);
 
         // Begin + verify
-        var beginResp = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
-        var beginJson = await beginResp.Content.ReadFromJsonAsync<JsonElement>();
+        var beginJson = await BeginPasswordResetAsync(email);
         var sessionId = beginJson.GetProperty("resetSessionId").GetString();
-        var code = beginJson.GetProperty("verificationCode").GetString();
+        var code = await GetResetCodeAsync(sessionId);
 
         await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
             new { resetSessionId = sessionId, verificationCode = code });
@@ -110,8 +139,7 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
 
-        var beginResp = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
-        var beginJson = await beginResp.Content.ReadFromJsonAsync<JsonElement>();
+        var beginJson = await BeginPasswordResetAsync(email);
         var sessionId = beginJson.GetProperty("resetSessionId").GetString();
 
         // Try to complete without verifying code

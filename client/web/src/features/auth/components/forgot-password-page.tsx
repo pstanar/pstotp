@@ -38,7 +38,8 @@ export function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<Step>("email");
   const [resetSessionId, setResetSessionId] = useState<string | null>(null);
-  const [devCode, setDevCode] = useState<string | null>(null);
+  const [codeSent, setCodeSent] = useState(false);
+  const [localCode, setLocalCode] = useState<string | null>(null);
   const [vaultKey, setVaultKeyLocal] = useState<Uint8Array | null>(null);
 
   const loginStore = useAuthStore((s) => s.login);
@@ -54,7 +55,8 @@ export function ForgotPasswordPage() {
       const { device } = await getDeviceInfoWithKeyPair();
       const result = await beginPasswordReset(email, device);
       setResetSessionId(result.resetSessionId);
-      if (result.verificationCode) setDevCode(result.verificationCode);
+      setCodeSent(result.codeSent);
+      setLocalCode(result.verificationCode ?? null);
       setStep("code");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to start password reset.");
@@ -183,12 +185,29 @@ export function ForgotPasswordPage() {
 
       {step === "code" && (
         <form onSubmit={handleVerifyCode} className="space-y-4">
-          <p className="text-muted-foreground text-sm">
-            Enter the verification code sent to {email}.
-          </p>
-          {devCode && (
+          {codeSent && (
+            <p className="text-muted-foreground text-sm">
+              Enter the verification code sent to {email}.
+            </p>
+          )}
+          {localCode && (
             <div className="bg-accent rounded-md px-3 py-2 text-xs">
-              Dev mode — code: <span className="font-mono font-bold">{devCode}</span>
+              Your code: <span className="font-mono font-bold">{localCode}</span>
+            </div>
+          )}
+          {!codeSent && !localCode && (
+            <div className="text-muted-foreground space-y-2 text-sm">
+              <p>
+                This server doesn't send email. Ask whoever runs this server for your code. They can
+                get it by starting the PsTotp server program with:
+              </p>
+              <code className="bg-accent block rounded-md px-3 py-2 text-xs break-all">
+                {`--show-reset-code ${email}`}
+              </code>
+              <p>
+                Your reference: <span className="font-mono font-bold">{resetSessionId?.slice(0, 8)}</span>
+              </p>
+              <p>The code is valid for 15 minutes. Keep this page open.</p>
             </div>
           )}
           <Input id="reset-code" type="text" required label="Verification Code" value={code}

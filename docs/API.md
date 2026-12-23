@@ -136,6 +136,9 @@ Password reset:
   POST /api/auth/password/reset/verify     (code)
   POST /api/auth/password/reset/complete   (new verifier + rewrapped envelopes)
 
+  `begin` answers codeSent=false when the server has no SMTP. The code then comes from the server's
+  operator (--show-reset-code); verificationCode is returned only to a local user of a loopback-only server.
+
 Recovery:
   POST /api/recovery/codes/redeem          (email + code)
   POST /api/recovery/session/{id}/material (fetches recovery envelope once the hold has elapsed)

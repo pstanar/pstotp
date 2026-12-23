@@ -13,8 +13,8 @@ namespace PsTotp.Server.Api.Filters;
 /// </summary>
 public class OriginValidationFilter(IConfiguration configuration, IHostEnvironment env) : IEndpointFilter
 {
-    private readonly string[] _allowedOrigins = AuthConstants.ResolveAllowedOrigins(configuration, env.IsDevelopment())
-        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private readonly string[] _allowedOrigins = AuthConstants.SplitOrigins(
+        AuthConstants.ResolveAllowedOrigins(configuration, env.IsDevelopment()));
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {

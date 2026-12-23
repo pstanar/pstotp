@@ -320,8 +320,16 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 ## Email
 
 Leaving `Email:SmtpHost` empty selects the `NullEmailService` fallback,
-which returns verification codes inline in the API response so the
-flow works without a real mail server. Useful for dev / single-user.
+so the server can't mail verification codes:
+
+- **Registration** returns the code inline in the API response.
+- **Password reset** keeps the code on the server. Whoever runs the
+  server prints it with `--show-reset-code EMAIL` (see
+  `docs/ADMIN.md` → *Password reset without email*). The code is
+  returned inline only when the request comes from the server machine
+  itself, not through a proxy, and the address in the browser, every
+  listen address and every `AllowedOrigins` entry are loopback. The default listen address
+  (`http://0.0.0.0:5000`) is not loopback.
 
 ### `Email:SmtpHost`
 

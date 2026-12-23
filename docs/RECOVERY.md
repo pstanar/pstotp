@@ -88,10 +88,11 @@ round-trip.
 Prerequisites for this flow to finish:
 
 - **Email delivery has to work.** On a production deployment, the
-  admin configures SMTP. On a single-user zero-config deployment, the
-  verification code is returned inline in the server response rather
-  than emailed (the single-user has no one to email — they *are* the
-  server).
+  admin configures SMTP. Without SMTP, whoever runs the server gets the
+  code with `--show-reset-code EMAIL` (see `docs/ADMIN.md` →
+  *Password reset without email*). Only a server that listens on
+  loopback alone shows the code on the page, to a browser on the same
+  machine.
 - **At least one approved device** must still be online with the
   vault wrapped for password login. If you've lost every device, this
   path can't re-derive your vault key — go to recovery codes instead.

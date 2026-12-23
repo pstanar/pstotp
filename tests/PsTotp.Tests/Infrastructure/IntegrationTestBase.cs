@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -125,6 +126,30 @@ public abstract class IntegrationTestBase
         var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return (scope, db);
+    }
+
+    /// <summary>Starts a password reset and returns the server's answer.</summary>
+    protected async Task<JsonElement> BeginPasswordResetAsync(string email)
+    {
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    /// <summary>The code of a password reset, which the server doesn't put in the response.</summary>
+    protected async Task<string> GetResetCodeAsync(string? resetSessionId)
+    {
+        var (scope, db) = GetDbContext();
+        using (scope)
+            return (await db.PasswordResetSessions.SingleAsync(s => s.Id == Guid.Parse(resetSessionId!))).VerificationCode;
+    }
+
+    /// <summary>Makes the in-memory server report these listen addresses; it has none of its own.</summary>
+    protected void SetListenAddresses(params string[] addresses)
+    {
+        var feature = new ServerAddressesFeature();
+        foreach (var address in addresses) feature.Addresses.Add(address);
+        _factory.Server.Features.Set<IServerAddressesFeature>(feature);
     }
 
     protected HttpClient CreateAuthenticatedClient(Guid userId, string email, Guid deviceId, string? role = null)

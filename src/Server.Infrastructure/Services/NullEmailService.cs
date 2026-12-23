@@ -4,7 +4,8 @@ namespace PsTotp.Server.Infrastructure.Services;
 
 /// <summary>
 /// No-op email service used when no email provider is configured.
-/// Returns IsConfigured = false so callers can fall back to returning codes inline.
+/// Returns IsConfigured = false so callers can deliver codes some other way: registration returns them inline,
+/// password reset leaves them for the server's operator.
 /// </summary>
 public class NullEmailService : IEmailService
 {

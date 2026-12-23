@@ -188,9 +188,7 @@ public static partial class App
         var listenOrigins = AuthConstants.ResolveListenOrigins(app.Configuration);
         if (listenOrigins.Count == 0) return;
 
-        var allowed = configured
-            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
+        var allowed = AuthConstants.SplitOrigins(configured);
 
         var intersects = allowed.Any(a => listenOrigins.Any(l =>
             string.Equals(a, l, StringComparison.OrdinalIgnoreCase)));

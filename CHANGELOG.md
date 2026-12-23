@@ -18,6 +18,10 @@ Web and Android are updated in the same release; an older client gets an error o
 
 ### Security
 
+- **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
+  page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
+  `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server
+  that listens only on loopback. Servers with SMTP are unaffected. Servers without it should update soon.
 - Regenerating recovery codes can no longer be done with a stolen access token, and a typo can no longer produce
   recovery codes that can never be redeemed.
 - Failed password proofs (password change, recovery-code regeneration, recovery redemption) are throttled and

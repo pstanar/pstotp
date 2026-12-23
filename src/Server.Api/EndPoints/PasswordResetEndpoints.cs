@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
@@ -13,6 +14,7 @@ namespace PsTotp.Server.Api.EndPoints;
 public static class PasswordResetEndpoints
 {
     private const int MaxResetSessionsPerEmail = 3;
+    internal const int MaxFailedVerifyAttempts = 5;
 
     public static async Task<IResult> BeginPasswordReset(
         BeginPasswordResetRequest request,
@@ -20,6 +22,9 @@ public static class PasswordResetEndpoints
         IEmailService emailService,
         IAuditService audit,
         IRateLimiter rateLimiter,
+        IServer server,
+        IConfiguration configuration,
+        IHostEnvironment environment,
         HttpContext httpContext)
     {
         // IP-keyed rate limit — backstops the per-email session limit
@@ -72,7 +77,8 @@ public static class PasswordResetEndpoints
 
         await db.SaveChangesAsync();
 
-        // Send code or return inline — enumeration resistant (always returns success shape)
+        // Enumeration resistant: the response has the same shape whether or not the account exists. Without email
+        // the code stays on the server (see --show-reset-code), except for a user of the server machine itself.
         string? returnCode = null;
         if (emailService.IsConfigured)
         {
@@ -85,7 +91,7 @@ public static class PasswordResetEndpoints
                 return Results.StatusCode(502);
             }
         }
-        else
+        else if (ResetCodeDelivery.IsLocalOnly(httpContext, server, configuration, environment.IsDevelopment()))
         {
             returnCode = code;
         }
@@ -103,8 +109,7 @@ public static class PasswordResetEndpoints
         if (session is null)
             return Results.BadRequest(new { Error = "Invalid or expired reset session" });
 
-        // Rate limit: lock after 5 failed attempts
-        if (session.FailedVerifyAttempts >= 5)
+        if (session.FailedVerifyAttempts >= MaxFailedVerifyAttempts)
             return Results.StatusCode(429);
 
         if (session.VerificationCode != request.VerificationCode)

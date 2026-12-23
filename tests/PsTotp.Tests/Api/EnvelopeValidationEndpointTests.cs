@@ -130,13 +130,12 @@ public class EnvelopeValidationEndpointTests : IntegrationTestBase
     {
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
-        var beginResponse = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email }, TestContext.CancellationToken);
-        var begin = await beginResponse.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
+        var begin = await BeginPasswordResetAsync(email);
         var sessionId = begin.GetProperty("resetSessionId").GetString();
         await Client.PostAsJsonAsync("/api/auth/password/reset/verify", new
         {
             resetSessionId = sessionId,
-            verificationCode = begin.GetProperty("verificationCode").GetString(),
+            verificationCode = await GetResetCodeAsync(sessionId),
         }, TestContext.CancellationToken);
 
         object Complete(object envelope) => new
