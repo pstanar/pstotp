@@ -117,11 +117,11 @@ public static class RecoveryFlowEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
-        var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
+        var active = db.RecoverySessions.Where(s =>
             s.Id == sessionId
-            && s.Status != RecoverySessionStatus.Completed
-            && s.Status != RecoverySessionStatus.Cancelled
+            && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready)
             && s.ExpiresAt > DateTime.UtcNow);
+        var session = await active.AsNoTracking().FirstOrDefaultAsync();
 
         if (session is null)
             return Results.NotFound();
@@ -132,33 +132,51 @@ public static class RecoveryFlowEndpoints
         if (DateTime.UtcNow < session.ReleaseEarliestAt)
             return Results.Ok(new RecoveryMaterialResponse("pending", null, null, session.ReleaseEarliestAt));
 
+        // Claim the session with an update that only an active one matches, so a cancellation that arrives at the same
+        // time can't be overwritten. The row then stays locked until the commit.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        if (await active.ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, RecoverySessionStatus.Ready)) == 0)
+            return Results.NotFound();
+
         // Idempotent: reuse existing replacement device if already created (repeated polling)
-        Device? replacementDevice = null;
-        if (session.ReplacementDeviceId.HasValue)
+        var replacementDeviceId = await db.RecoverySessions
+            .Where(s => s.Id == sessionId).Select(s => s.ReplacementDeviceId).FirstAsync();
+        Device? replacementDevice;
+        if (replacementDeviceId.HasValue)
         {
-            replacementDevice = await db.Devices.FirstOrDefaultAsync(d =>
-                d.Id == session.ReplacementDeviceId.Value);
+            replacementDevice = await db.Devices.FirstOrDefaultAsync(d => d.Id == replacementDeviceId.Value);
+            // The owner turned the device down, which stops the recovery too.
+            if (replacementDevice is null or { Status: DeviceStatus.Revoked })
+                return Results.NotFound();
         }
-
-        if (replacementDevice is null)
+        else
         {
-            replacementDevice = new Device
+            // It stays pending until Complete, so an abandoned or cancelled recovery leaves no approved device. A
+            // sign-in attempt from the same device may have left a pending row; two rows with one key would make
+            // later sign-ins ambiguous.
+            replacementDevice = string.IsNullOrEmpty(request.ReplacementDevice.DevicePublicKey)
+                ? null
+                : await db.Devices.FirstOrDefaultAsync(d => d.UserId == session.UserId
+                    && d.DevicePublicKey == request.ReplacementDevice.DevicePublicKey && d.Status == DeviceStatus.Pending);
+            if (replacementDevice is null)
             {
-                Id = Guid.NewGuid(),
-                UserId = session.UserId,
-                DeviceName = request.ReplacementDevice.DeviceName,
-                Platform = request.ReplacementDevice.Platform,
-                ClientType = request.ReplacementDevice.ClientType,
-                DevicePublicKey = request.ReplacementDevice.DevicePublicKey,
-                Status = DeviceStatus.Approved,
-                CreatedAt = DateTime.UtcNow,
-                ApprovedAt = DateTime.UtcNow,
-            };
-            db.Devices.Add(replacementDevice);
-            session.ReplacementDeviceId = replacementDevice.Id;
+                replacementDevice = new Device
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = session.UserId,
+                    DeviceName = request.ReplacementDevice.DeviceName,
+                    Platform = request.ReplacementDevice.Platform,
+                    ClientType = request.ReplacementDevice.ClientType,
+                    DevicePublicKey = request.ReplacementDevice.DevicePublicKey,
+                    Status = DeviceStatus.Pending,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                db.Devices.Add(replacementDevice);
+            }
+            var newDeviceId = replacementDevice.Id;
+            await db.RecoverySessions.Where(s => s.Id == sessionId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.ReplacementDeviceId, newDeviceId));
         }
-
-        session.Status = RecoverySessionStatus.Ready;
 
         var recoveryEnvelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
             e.UserId == session.UserId && e.EnvelopeType == EnvelopeType.Recovery && e.RevokedAt == null);
@@ -168,6 +186,7 @@ public static class RecoveryFlowEndpoints
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         EnvelopeDto? envelopeDto = recoveryEnvelope != null
             ? EnvelopeHelper.FromBytes(recoveryEnvelope.WrappedKeyPayload) : null;
@@ -186,17 +205,33 @@ public static class RecoveryFlowEndpoints
         if (EnvelopeGuard.Check(request.RotatedRecovery) is { } badEnvelope)
             return badEnvelope;
 
-        var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
-            s.Id == sessionId && s.Status == RecoverySessionStatus.Ready);
-
-        if (session is null)
+        // Completes at most once, and not after a cancellation or the expiry (see GetMaterial). Returning before the
+        // commit undoes it.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var claimed = await db.RecoverySessions
+            .Where(s => s.Id == sessionId && s.Status == RecoverySessionStatus.Ready && s.ExpiresAt > DateTime.UtcNow)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, RecoverySessionStatus.Completed)
+                .SetProperty(x => x.CompletedAt, DateTime.UtcNow));
+        if (claimed == 0)
             return Results.NotFound();
+        var session = await db.RecoverySessions.AsNoTracking().FirstAsync(s => s.Id == sessionId);
 
         // Use server-stored device ID, not client-supplied value
         var replacementDeviceId = session.ReplacementDeviceId
             ?? throw new InvalidOperationException("Recovery session has no replacement device");
 
-        await using var transaction = await db.Database.BeginTransactionAsync();
+        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == replacementDeviceId);
+        if (device is null or { Status: DeviceStatus.Revoked })
+            return Results.NotFound();
+
+        device.Status = DeviceStatus.Approved;
+        device.ApprovedAt ??= DateTime.UtcNow;
+
+        // There is one already if the owner approved the device from another one in the meantime.
+        await db.VaultKeyEnvelopes
+            .Where(e => e.DeviceId == replacementDeviceId && e.EnvelopeType == EnvelopeType.Device && e.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.RevokedAt, DateTime.UtcNow));
 
         db.VaultKeyEnvelopes.Add(new VaultKeyEnvelope
         {
@@ -239,20 +274,16 @@ public static class RecoveryFlowEndpoints
             request.RotatedRecovery.RecoveryEnvelopeNonce,
             request.RotatedRecovery.RecoveryEnvelopeVersion));
 
-        session.Status = RecoverySessionStatus.Completed;
-        session.CompletedAt = DateTime.UtcNow;
-
         audit.LogEvent(AuditEvents.RecoveryCompleted, session.UserId, replacementDeviceId,
             eventData: new { RecoverySessionId = session.Id },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         // Issue auth tokens within the same transaction so recovery + tokens are atomic
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == session.UserId);
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == replacementDeviceId);
 
         string? accessToken = null;
         string? refreshToken = null;
-        if (user != null && device != null)
+        if (user != null)
         {
             accessToken = tokenService.GenerateAccessToken(user.Id, user.Email, device.Id);
             (refreshToken, _) = await tokenService.GenerateRefreshTokenAsync(user.Id, device.Id);
@@ -262,7 +293,7 @@ public static class RecoveryFlowEndpoints
         await transaction.CommitAsync();
 
         // Set cookies after commit so a rollback doesn't leave invalid cookies
-        if (user != null && device != null && accessToken != null)
+        if (accessToken != null)
         {
             var isWeb = LoginHelper.IsWebClient(device.ClientType);
             if (isWeb)

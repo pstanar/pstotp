@@ -104,6 +104,8 @@ public static class DeviceEndpoints
             eventData: new { pendingDevice.DeviceName },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
+        await RecoveryManagementEndpoints.CancelForDeviceAsync(
+            db, audit, httpContext, userId, deviceId, DeviceAuthHelper.GetDeviceId(user));
         await tokenService.RevokeAllDeviceTokensAsync(userId, deviceId);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
@@ -139,6 +141,8 @@ public static class DeviceEndpoints
             eventData: new { device.DeviceName },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
+        await RecoveryManagementEndpoints.CancelForDeviceAsync(
+            db, audit, httpContext, userId, deviceId, DeviceAuthHelper.GetDeviceId(user));
         await tokenService.RevokeAllDeviceTokensAsync(userId, deviceId);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();

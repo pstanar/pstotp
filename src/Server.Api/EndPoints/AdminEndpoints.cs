@@ -223,21 +223,16 @@ public static class AdminEndpoints
     {
         var adminId = DeviceAuthHelper.GetUserId(principal);
 
-        var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
-            s.Id == sessionId && s.UserId == userId
-            && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready));
-
-        if (session is null)
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        if (!await RecoveryManagementEndpoints.TryCancelAsync(db, userId, sessionId))
             return Results.NotFound();
-
-        session.Status = RecoverySessionStatus.Cancelled;
-        session.CancelledAt = DateTime.UtcNow;
 
         audit.LogEvent(AuditEvents.RecoverySessionCancelled, userId,
             eventData: new { RecoverySessionId = sessionId, CancelledBy = adminId },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
         return Results.Ok();
     }
 }

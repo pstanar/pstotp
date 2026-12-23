@@ -28,6 +28,9 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 ### Security
 
 - A device that isn't approved is refused by every endpoint that needs a sign-in.
+- The device set up by an account recovery is approved when the recovery completes. Cancelling the recovery, or letting
+  it expire, revokes the device, and an expired recovery can't be completed any more. Rejecting or revoking the device
+  in the device list cancels the recovery too.
 - **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
   page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
   `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server

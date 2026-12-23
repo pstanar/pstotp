@@ -5,6 +5,7 @@ using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
+using PsTotp.Server.Infrastructure.Services;
 
 namespace PsTotp.Server.Api.EndPoints;
 
@@ -89,21 +90,58 @@ public static class RecoveryManagementEndpoints
         var userId = DeviceAuthHelper.GetUserId(user);
         var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
-        var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
-            s.Id == sessionId && s.UserId == userId
-            && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready));
-
-        if (session is null)
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        if (!await TryCancelAsync(db, userId, sessionId))
             return Results.NotFound();
 
-        session.Status = RecoverySessionStatus.Cancelled;
-        session.CancelledAt = DateTime.UtcNow;
-
         audit.LogEvent(AuditEvents.RecoverySessionCancelled, userId, callerDeviceId,
-            eventData: new { RecoverySessionId = session.Id },
+            eventData: new { RecoverySessionId = sessionId },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
         return Results.Ok();
+    }
+
+    /// <summary>
+    /// Cancels a recovery that is still running, along with the device it was setting up. Call it in a transaction.
+    /// </summary>
+    /// <returns>False when there is no such recovery.</returns>
+    internal static async Task<bool> TryCancelAsync(AppDbContext db, Guid userId, Guid sessionId)
+    {
+        var cancelled = await db.RecoverySessions
+            .Where(s => s.Id == sessionId && s.UserId == userId
+                && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, RecoverySessionStatus.Cancelled)
+                .SetProperty(x => x.CancelledAt, DateTime.UtcNow));
+        if (cancelled == 0)
+            return false;
+
+        await RecoveryDevices.RevokeUnfinishedAsync(db, db.RecoverySessions
+            .Where(s => s.Id == sessionId && s.ReplacementDeviceId != null)
+            .Select(s => s.ReplacementDeviceId!.Value));
+        return true;
+    }
+
+    /// <summary>
+    /// Cancels the recoveries that are setting up a device the owner turned down; left running, they would block a
+    /// new one until they expire. Call it in a transaction, and save afterwards.
+    /// </summary>
+    internal static async Task CancelForDeviceAsync(
+        AppDbContext db, IAuditService audit, HttpContext httpContext, Guid userId, Guid deviceId, Guid callerDeviceId)
+    {
+        var sessionIds = await db.RecoverySessions
+            .Where(s => s.UserId == userId && s.ReplacementDeviceId == deviceId)
+            .Select(s => s.Id)
+            .ToListAsync();
+        foreach (var sessionId in sessionIds)
+        {
+            if (!await TryCancelAsync(db, userId, sessionId))
+                continue;
+            audit.LogEvent(AuditEvents.RecoverySessionCancelled, userId, callerDeviceId,
+                eventData: new { RecoverySessionId = sessionId },
+                ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        }
     }
 }

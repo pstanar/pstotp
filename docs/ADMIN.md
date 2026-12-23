@@ -265,7 +265,8 @@ logging me out".
 A background `SessionCleanupService` runs **every hour** and prunes:
 
 - expired `LoginSession`s, `PasswordResetSession`s, `WebAuthnCeremony`s
-- pending `RecoverySession`s whose `ExpiresAt` has passed
+- unfinished `RecoverySession`s whose `ExpiresAt` has passed (marked
+  expired, and the device they were setting up is revoked)
 - completed/expired sessions older than **30 days** (`CompletedRetention`)
 - revoked / expired `RefreshToken`s older than 30 days
 - soft-deleted vault entries older than 30 days (after they've
