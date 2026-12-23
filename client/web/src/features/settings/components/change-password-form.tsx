@@ -5,18 +5,9 @@ import { ApiError } from "@/lib/api-client";
 import { validatePassword } from "@/lib/password-validation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  derivePasswordAuthKey,
-  derivePasswordVerifier,
-  derivePasswordEnvelopeKey,
-  aesGcmEncrypt,
-  generateSalt,
-  toBase64,
-} from "@/lib/crypto";
 import { changePassword } from "@/features/auth/api/auth-api";
 import { requestStepUpProof } from "@/features/auth/utils/step-up";
-import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelope";
-import type { KdfConfig } from "@/types/api-types";
+import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
 
 type Status = "idle" | "verifying" | "deriving-old" | "deriving-new" | "submitting" | "success";
 
@@ -27,6 +18,7 @@ export function ChangePasswordForm() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const email = useAuthStore((s) => s.email);
+  const recoveryRenewed = useAuthStore((s) => s.recoveryRenewed);
   const vaultKey = useVaultStore((s) => s.vaultKey);
 
   const loading = status !== "idle" && status !== "success";
@@ -54,34 +46,15 @@ export function ChangePasswordForm() {
       setStatus("verifying");
       const { proof } = await requestStepUpProof(email, currentPassword, () => setStatus("deriving-old"));
 
-      // Step 3: Derive NEW password verifier + envelope key
+      // Step 3: Derive everything the server stores for the NEW password
       setStatus("deriving-new");
-      const newSalt = generateSalt();
-      const newKdfConfig: KdfConfig = {
-        algorithm: "argon2id",
-        memoryMb: 64,
-        iterations: 3,
-        parallelism: 4,
-        salt: toBase64(newSalt),
-      };
-      const newAuthKey = await derivePasswordAuthKey(newPassword, newSalt, newKdfConfig);
-      const newVerifier = await derivePasswordVerifier(newAuthKey);
-      const newEnvelopeKey = await derivePasswordEnvelopeKey(newAuthKey);
+      const next = await buildNewPasswordMaterial(newPassword, vaultKey);
 
-      // Step 4: Wrap VaultKey with the new envelope keys. The recovery envelope is derived from the
-      // password too, so it travels in the same request and changes atomically with it.
-      const { ciphertext, nonce: envNonce } = await aesGcmEncrypt(newEnvelopeKey, vaultKey);
-      const newRecoveryEnvelope = await buildRecoveryEnvelope(newAuthKey, vaultKey);
-
-      // Step 5: Call password change endpoint
+      // Step 4: Call password change endpoint
       setStatus("submitting");
-      await changePassword(
-        proof,
-        { verifier: toBase64(newVerifier), kdf: newKdfConfig },
-        { ciphertext: toBase64(ciphertext), nonce: toBase64(envNonce), version: 1 },
-        newRecoveryEnvelope,
-      );
+      await changePassword(proof, next.verifier, next.passwordEnvelope, next.recoveryEnvelope);
 
+      recoveryRenewed();
       setStatus("success");
       setCurrentPassword("");
       setNewPassword("");

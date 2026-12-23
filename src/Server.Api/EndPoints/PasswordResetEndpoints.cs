@@ -154,7 +154,10 @@ public static class PasswordResetEndpoints
     {
         if (KdfGuard.Check(request.NewVerifier.Kdf) is { } badKdf)
             return badKdf;
-        if (EnvelopeGuard.Check(request.NewPasswordEnvelope, "Password envelope") is { } badEnvelope)
+        if (request.NewRecoveryEnvelope is not { } recoveryEnvelope)
+            return Results.BadRequest(new { Error = "New recovery envelope is required" });
+        if ((EnvelopeGuard.Check(request.NewPasswordEnvelope, "Password envelope")
+            ?? EnvelopeGuard.Check(recoveryEnvelope, "Recovery envelope")) is { } badEnvelope)
             return badEnvelope;
 
         var session = await db.PasswordResetSessions.FirstOrDefaultAsync(s =>
@@ -172,7 +175,7 @@ public static class PasswordResetEndpoints
         user.PasswordVerifier = Convert.FromBase64String(request.NewVerifier.Verifier);
         user.PasswordKdfConfig = JsonSerializer.Serialize(request.NewVerifier.Kdf);
 
-        await EnvelopeHelper.ReplaceAsync(db, user.Id, EnvelopeType.Password, request.NewPasswordEnvelope);
+        await EnvelopeHelper.ReplaceForNewPasswordAsync(db, user.Id, request.NewPasswordEnvelope, recoveryEnvelope);
 
         session.IsCompleted = true;
 

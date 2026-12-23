@@ -24,6 +24,7 @@ import {
   rectSortingStrategy,
 } from "@dnd-kit/sortable";
 import { VaultHeader } from "./vault-header";
+import { RecoveryOutdatedNotice } from "@/features/recovery/components/recovery-outdated-notice";
 import { SortableCard } from "./sortable-card";
 import { SortableGridTile } from "./sortable-grid-tile";
 import { TotpGridDetail } from "./totp-grid-detail";
@@ -308,6 +309,8 @@ export function VaultPage() {
         onRefresh={() => void handleRefresh()}
         onRequestShutdown={systemInfo?.shutdownAvailable ? () => setShowShutdownDialog(true) : undefined}
       />
+
+      <RecoveryOutdatedNotice />
 
       {entries.length === 0 ? (
         <div className="text-center py-16 space-y-6">

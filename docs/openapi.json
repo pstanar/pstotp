@@ -1218,7 +1218,8 @@
         "required": [
           "resetSessionId",
           "newVerifier",
-          "newPasswordEnvelope"
+          "newPasswordEnvelope",
+          "newRecoveryEnvelope"
         ],
         "type": "object",
         "properties": {
@@ -1231,6 +1232,16 @@
           },
           "newPasswordEnvelope": {
             "$ref": "#/components/schemas/EnvelopeDto"
+          },
+          "newRecoveryEnvelope": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EnvelopeDto"
+              }
+            ]
           }
         }
       },

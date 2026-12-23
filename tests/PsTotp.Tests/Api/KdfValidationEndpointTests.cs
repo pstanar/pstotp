@@ -53,35 +53,12 @@ public class KdfValidationEndpointTests : IntegrationTestBase
     {
         var email = $"reset-{Guid.NewGuid():N}@example.com";
         await RegisterTestUserAsync(email);
+        var sessionId = await VerifiedPasswordResetAsync(email);
 
-        var begin = await BeginPasswordResetAsync(email);
-        var sessionId = begin.GetProperty("resetSessionId").GetString();
-        await Client.PostAsJsonAsync("/api/auth/password/reset/verify", new
-        {
-            resetSessionId = sessionId,
-            verificationCode = await GetResetCodeAsync(sessionId),
-        }, TestContext.CancellationToken);
-
-        object Complete(int memoryMb) => new
-        {
-            resetSessionId = sessionId,
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new
-            {
-                ciphertext = Convert.ToBase64String(new byte[48]),
-                nonce = Convert.ToBase64String(new byte[12]),
-                version = 1,
-            },
-        };
-
-        var weak = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", Complete(1), TestContext.CancellationToken);
+        var weak = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId, memoryMb: 1), TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.BadRequest, weak.StatusCode);
 
-        var ok = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", Complete(64), TestContext.CancellationToken);
+        var ok = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId), TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, ok.StatusCode);
     }
 

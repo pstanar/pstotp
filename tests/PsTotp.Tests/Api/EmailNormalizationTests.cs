@@ -62,20 +62,8 @@ public class EmailNormalizationTests : IntegrationTestBase
         var lookalike = email.Replace("example", "ex\u00E1mple", StringComparison.Ordinal);
         await RegisterTestUserAsync(email);
 
-        var sessionId = (await BeginPasswordResetAsync(lookalike)).GetProperty("resetSessionId").GetString();
-        var verify = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
-            new { resetSessionId = sessionId, verificationCode = await GetResetCodeAsync(sessionId) }, TestContext.CancellationToken);
-        Assert.AreEqual(HttpStatusCode.OK, verify.StatusCode);
-        var complete = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", new
-        {
-            resetSessionId = sessionId,
-            newVerifier = new
-            {
-                verifier = TestDataHelper.NewTestVerifierBase64,
-                kdf = new { algorithm = "argon2id", memoryMb = 64, iterations = 3, parallelism = 4, salt = TestDataHelper.TestSaltBase64 },
-            },
-            newPasswordEnvelope = new { ciphertext = Convert.ToBase64String(new byte[48]), nonce = Convert.ToBase64String(new byte[12]), version = 1 },
-        }, TestContext.CancellationToken);
+        var sessionId = await VerifiedPasswordResetAsync(lookalike);
+        var complete = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId), TestContext.CancellationToken);
 
         Assert.AreEqual(HttpStatusCode.BadRequest, complete.StatusCode);
         await LoginTestUserAsync(email); // the password is unchanged

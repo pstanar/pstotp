@@ -9,6 +9,7 @@ import { regenerateRecoveryCodesWithPassword } from "@/features/recovery/utils/r
 export function RecoveryManagement() {
   const vaultKey = useVaultStore((s) => s.vaultKey);
   const email = useAuthStore((s) => s.email);
+  const recoveryRenewed = useAuthStore((s) => s.recoveryRenewed);
   const [status, setStatus] = useState<"idle" | "confirm" | "generating" | "done" | "error">("idle");
   const [password, setPassword] = useState("");
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -29,6 +30,7 @@ export function RecoveryManagement() {
 
     try {
       setCodes(await regenerateRecoveryCodesWithPassword(email, password, vaultKey));
+      recoveryRenewed();
       setPassword("");
       setStatus("done");
     } catch (err) {

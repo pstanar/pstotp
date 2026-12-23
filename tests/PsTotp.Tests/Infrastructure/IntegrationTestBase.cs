@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -320,6 +321,42 @@ public abstract class IntegrationTestBase
             newPasswordEnvelope = envelope,
             newRecoveryEnvelope = envelope,
         };
+    }
+
+    /// <summary>Body of <c>POST /auth/password/reset/complete</c>.</summary>
+    protected static JsonObject PasswordResetBody(string? resetSessionId, int memoryMb = 64)
+    {
+        static JsonObject Envelope() => new()
+        {
+            ["ciphertext"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
+            ["nonce"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)),
+            ["version"] = 1,
+        };
+        return new JsonObject
+        {
+            ["resetSessionId"] = resetSessionId,
+            ["newVerifier"] = new JsonObject
+            {
+                ["verifier"] = TestDataHelper.NewTestVerifierBase64,
+                ["kdf"] = new JsonObject
+                {
+                    ["algorithm"] = "argon2id", ["memoryMb"] = memoryMb, ["iterations"] = 3, ["parallelism"] = 4,
+                    ["salt"] = TestDataHelper.TestSaltBase64,
+                },
+            },
+            ["newPasswordEnvelope"] = Envelope(),
+            ["newRecoveryEnvelope"] = Envelope(),
+        };
+    }
+
+    /// <summary>Starts a password reset and enters its code; returns the reset session's id.</summary>
+    protected async Task<string> VerifiedPasswordResetAsync(string email)
+    {
+        var sessionId = (await BeginPasswordResetAsync(email)).GetProperty("resetSessionId").GetString()!;
+        var verify = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
+            new { resetSessionId = sessionId, verificationCode = await GetResetCodeAsync(sessionId) });
+        verify.EnsureSuccessStatusCode();
+        return sessionId;
     }
 
     /// <summary>Body of <c>POST /recovery/codes/regenerate</c>; <paramref name="hashes"/> defaults to eight new ones.</summary>

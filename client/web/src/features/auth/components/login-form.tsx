@@ -92,6 +92,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
         deviceId: result.device.deviceId,
         deviceStatus: result.device.status,
         role: result.role ?? null,
+        recoveryOutdated: result.envelopes?.recoveryOutdated,
       });
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 
@@ -141,6 +142,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
         deviceId: result.device.deviceId,
         deviceStatus: result.device.status,
         role: result.role ?? null,
+        recoveryOutdated: result.envelopes?.recoveryOutdated,
       });
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 

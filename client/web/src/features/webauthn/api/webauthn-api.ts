@@ -5,7 +5,7 @@ import type {
   AuthenticationResponseJSON,
 } from "@simplewebauthn/browser";
 import { apiClient } from "@/lib/api-client";
-import type { WebAuthnCredentialInfo, Envelope } from "@/types/api-types";
+import type { WebAuthnCredentialInfo, LoginCompleteResponse } from "@/types/api-types";
 
 // Registration (authenticated)
 export function beginRegistration(): Promise<{
@@ -48,7 +48,7 @@ export function completeAssertion(
   accessToken?: string | null;
   refreshToken?: string | null;
   device?: { deviceId: string; status: string; persistentKeyAllowed: boolean };
-  envelopes?: { password?: Envelope; device?: Envelope };
+  envelopes?: LoginCompleteResponse["envelopes"];
   approvalRequestId?: string;
   role?: string;
   forcePasswordReset?: boolean;
