@@ -88,10 +88,12 @@ HMAC against its stored verifier and compares.
   the password-wrapped vault key and — when `devicePublicKey` is
   provided — the device-wrapped vault key. Client decrypts whichever
   it can use and is now unlocked.
-- **Device pending approval** → no tokens yet. Response includes
-  `approvalRequestId` and the client should poll / surface a
-  "waiting for approval" UI. An already-approved device on the same
-  account must approve via `POST /api/devices/{deviceId}/approve`.
+- **Device pending approval** → no `envelopes`. Response includes
+  `approvalRequestId` and the client should surface a "waiting for
+  approval" UI and sign in again later. An already-approved device on
+  the same account must approve via
+  `POST /api/devices/{deviceId}/approve`. Until then every endpoint
+  that needs a sign-in answers 403.
 
 ### Token refresh and logout
 

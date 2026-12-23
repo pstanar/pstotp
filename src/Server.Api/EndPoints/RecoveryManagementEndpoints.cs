@@ -22,8 +22,7 @@ public static class RecoveryManagementEndpoints
         HttpContext httpContext)
     {
         var userId = DeviceAuthHelper.GetUserId(user);
-        var (rejection, callerDevice) = await DeviceAuthHelper.AuthoriseCallerDevice(user, db);
-        if (rejection is not null) return rejection;
+        var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
         // A regeneration always brings new codes; the envelope-only rotation that follows a
         // password change travels in the password-change request instead.
@@ -73,7 +72,7 @@ public static class RecoveryManagementEndpoints
                 userEntity.RecoveryCodeSalt = request.RotatedRecovery.RecoveryCodeSalt;
         }
 
-        audit.LogEvent(AuditEvents.RecoveryCodesRegenerated, userId, callerDevice!.Id,
+        audit.LogEvent(AuditEvents.RecoveryCodesRegenerated, userId, callerDeviceId,
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
@@ -88,8 +87,7 @@ public static class RecoveryManagementEndpoints
         HttpContext httpContext)
     {
         var userId = DeviceAuthHelper.GetUserId(user);
-        var (rejection, callerDevice) = await DeviceAuthHelper.AuthoriseCallerDevice(user, db);
-        if (rejection is not null) return rejection;
+        var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
         var session = await db.RecoverySessions.FirstOrDefaultAsync(s =>
             s.Id == sessionId && s.UserId == userId
@@ -101,7 +99,7 @@ public static class RecoveryManagementEndpoints
         session.Status = RecoverySessionStatus.Cancelled;
         session.CancelledAt = DateTime.UtcNow;
 
-        audit.LogEvent(AuditEvents.RecoverySessionCancelled, userId, callerDevice!.Id,
+        audit.LogEvent(AuditEvents.RecoverySessionCancelled, userId, callerDeviceId,
             eventData: new { RecoverySessionId = session.Id },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 

@@ -23,11 +23,13 @@ public static class Routes
         var protectedApi = app.MapGroup(ApiPrefix)
             .RequireAuthorization(UserPolicy)
             .AddEndpointFilter<OriginValidationFilter>()
-            .AddEndpointFilter<AccountStatusFilter>();
+            .AddEndpointFilter<AccountStatusFilter>()
+            .AddEndpointFilter<ApprovedDeviceFilter>();
         var adminApi = app.MapGroup(ApiPrefix)
             .RequireAuthorization(AdminPolicy)
             .AddEndpointFilter<OriginValidationFilter>()
-            .AddEndpointFilter<AccountStatusFilter>();
+            .AddEndpointFilter<AccountStatusFilter>()
+            .AddEndpointFilter<ApprovedDeviceFilter>();
 
         MapPublicEndpoints(publicApi);
         MapProtectedEndpoints(protectedApi);

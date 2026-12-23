@@ -66,9 +66,8 @@ public static class DeviceAuthHelper
     ///     </description>
     ///   </item>
     /// </list>
-    /// Returns <c>null</c> when the caller is fully authorised — the
-    /// pattern in callers is
-    /// <c>if (await RejectIfDeviceNotApproved(...) is { } r) return r;</c>.
+    /// Returns <c>null</c> when the caller is fully authorised.
+    /// <c>ApprovedDeviceFilter</c> runs this for every protected endpoint.
     /// The device-belongs-to-user binding is checked at the DB query
     /// so a JWT carrying someone else's device_id can't pass this
     /// gate.
@@ -85,39 +84,17 @@ public static class DeviceAuthHelper
         if (!TryGetUserId(user, out var userId) || !TryGetDeviceId(user, out var deviceId))
             return Results.Unauthorized();
 
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId && d.UserId == userId);
-        if (device is null)
+        // Only the status is read, so the row isn't tracked: this runs in a filter ahead of the endpoint, on the
+        // same context, and a restore inserts that very device again.
+        var status = await db.Devices
+            .Where(d => d.Id == deviceId && d.UserId == userId)
+            .Select(d => (DeviceStatus?)d.Status)
+            .FirstOrDefaultAsync();
+        if (status is null)
             return Results.Unauthorized();
 
-        return device.Status == DeviceStatus.Approved
+        return status == DeviceStatus.Approved
             ? null
             : Results.Forbid();
-    }
-
-    /// <summary>
-    /// Same 401/403 distinction as
-    /// <see cref="RejectIfDeviceNotApproved(ClaimsPrincipal, AppDbContext)"/>,
-    /// but returns the resolved <see cref="Device"/> on success so callers
-    /// that need the row (envelope updates, passkey registration, recovery
-    /// session metadata, etc.) don't re-query.
-    /// <code>
-    /// var (rejection, device) = await DeviceAuthHelper.AuthoriseCallerDevice(user, db);
-    /// if (rejection is not null) return rejection;
-    /// // device is non-null here.
-    /// </code>
-    /// </summary>
-    public static async Task<(IResult? Rejection, Device? Device)> AuthoriseCallerDevice(
-        ClaimsPrincipal user, AppDbContext db)
-    {
-        if (!TryGetUserId(user, out var userId) || !TryGetDeviceId(user, out var deviceId))
-            return (Results.Unauthorized(), null);
-
-        var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId && d.UserId == userId);
-        if (device is null)
-            return (Results.Unauthorized(), null);
-
-        return device.Status == DeviceStatus.Approved
-            ? (null, device)
-            : (Results.Forbid(), null);
     }
 }
