@@ -5,14 +5,8 @@
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PsTotp</title>
-    <script>
-      // Injected at serve time by ASP.NET. If the placeholder is still here
-      // (dev mode, static preview, etc.) default to root.
-      (function () {
-        var raw = "__BASE_PATH__";
-        window.__PSTOTP_BASE__ = raw.indexOf("__") === 0 ? "" : raw;
-      })();
-    </script>
+    <!-- Filled in at serve time by ASP.NET. A meta tag, not a script: the Content-Security-Policy allows no inline script. -->
+    <meta name="pstotp-base" content="__BASE_PATH__" />
   </head>
   <body>
     <div id="root"></div>

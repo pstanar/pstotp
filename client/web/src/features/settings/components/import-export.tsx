@@ -82,7 +82,7 @@ async function resolveIcons(
       const fetched = await downloadIconAsDataUrl(original);
       if (fetched) {
         normalised = fetched.dataUrl;
-        if (fetched.sourceBytes) sourceBytes.set(normalised, fetched.sourceBytes);
+        sourceBytes.set(normalised, fetched.sourceBytes);
       }
     } else {
       const parsed = parseDataUrl(original);

@@ -84,7 +84,7 @@ would hit this.
 **Fix.** Remove whatever is serving `index.html` ahead of the
 MapFallback handler. Keep `UseStaticFiles` (it serves everything else
 in `wwwroot`); let the SPA fallback handle `/` so it can substitute
-`window.__PSTOTP_BASE__`.
+the `<meta name="pstotp-base">` tag.
 
 ### Login succeeds in browser but API calls get CORS errors
 

@@ -38,6 +38,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   same way for every email, and limit the length of emails and device details. This comes with a migration
   (`LoginSessionDevice`); a sign-in that is under way during the upgrade has to be started again.
 - The icon proxy refuses more special-purpose address ranges.
+- The server sends a Content-Security-Policy and other security headers, and the app can't be shown in a frame. Icons
+  given as a URL are downloaded by the server only, so the server has to be able to reach them.
 - **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
   page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
   `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server

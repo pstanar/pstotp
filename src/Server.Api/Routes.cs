@@ -1,3 +1,4 @@
+using System.Net;
 using PsTotp.Server.Api.EndPoints;
 using PsTotp.Server.Api.Filters;
 
@@ -37,7 +38,7 @@ public static class Routes
         MapWellKnownEndpoints(app);
 
         // SPA fallback: serve index.html for non-API routes in production.
-        // The base path is injected into a window global so the React bundle
+        // The base path is injected into a meta tag so the React bundle
         // can route and call the API under the proxy prefix without a rebuild.
         if (!app.Environment.IsDevelopment())
         {
@@ -62,7 +63,7 @@ public static class Routes
                     return;
                 }
                 var html = await File.ReadAllTextAsync(indexPath, context.RequestAborted);
-                html = html.Replace("__BASE_PATH__", basePath);
+                html = html.Replace("__BASE_PATH__", WebUtility.HtmlEncode(basePath));
                 context.Response.ContentType = "text/html; charset=utf-8";
                 await context.Response.WriteAsync(html, context.RequestAborted);
             });
