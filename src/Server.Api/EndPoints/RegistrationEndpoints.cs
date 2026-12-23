@@ -44,6 +44,8 @@ public static class RegistrationEndpoints
             rateLimiter.RecordAttempt(clientIp, Application.SharedConstants.RateLimitRegistrationIp);
         }
 
+        if (SignInGuard.CheckEmail(request.Email) is { } badEmail)
+            return badEmail;
         request = request with { Email = EmailAddress.Normalize(request.Email) };
 
         // Rate limit: max active sessions per email to prevent email spam
@@ -140,6 +142,8 @@ public static class RegistrationEndpoints
         if ((EnvelopeGuard.Check(request.PasswordEnvelope, "Password envelope")
             ?? EnvelopeGuard.Check(request.Recovery)) is { } badEnvelope)
             return badEnvelope;
+        if ((SignInGuard.CheckEmail(request.Email) ?? SignInGuard.CheckDevice(request.Device)) is { } badRequest)
+            return badRequest;
 
         request = request with { Email = EmailAddress.Normalize(request.Email) };
 

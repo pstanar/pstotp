@@ -16,7 +16,7 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.7")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 64);
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.AuditEvent", b =>
@@ -113,8 +113,8 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
-                    b.Property<Guid?>("DeviceId")
-                        .HasColumnType("char(36)");
+                    b.Property<string>("DeviceJson")
+                        .HasColumnType("longtext");
 
                     b.Property<string>("Email")
                         .IsRequired()

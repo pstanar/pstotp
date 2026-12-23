@@ -190,9 +190,11 @@ public static partial class WebAuthnAssertionEndpoints
 
         if (request.Device is null)
             return Results.BadRequest(new { Error = "Device information required for login" });
+        if (SignInGuard.CheckDevice(request.Device) is { } badDevice)
+            return badDevice;
 
         var device = await LoginHelper.MatchOrCreateDevice(db, user.Id, request.Device);
-        device!.LastSeenAt = DateTime.UtcNow;
+        device.LastSeenAt = DateTime.UtcNow;
         user.LastLoginAt = DateTime.UtcNow;
 
         var roleStr = user.Role == UserRole.Admin ? Application.SharedConstants.AdminRole : null;

@@ -26,16 +26,16 @@ public static class RecoveryFlowEndpoints
             return Results.StatusCode(429);
 
         var user = await db.Users.FindByEmailAsync(request.Email);
-        if (user is null)
-            return Results.Unauthorized();
 
         // A wrong password proof is a guess too, but it is throttled per client and apart from the recovery-code
         // budget below (see RateLimitRecoveryProof): this endpoint is public, so a shared per-email budget
         // would let anyone who knows an email lock its owner out of recovery.
         var client = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user, request.VerifierProof,
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, request.Email, user, request.VerifierProof,
                 Application.SharedConstants.RateLimitRecoveryProof, $"{request.Email}|{client}") is { } stepUpFailure)
             return stepUpFailure;
+        if (user is null)
+            return Results.Unauthorized();
 
         // Serializable transaction prevents concurrent creation of multiple active sessions
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
@@ -117,6 +117,9 @@ public static class RecoveryFlowEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
+        if (SignInGuard.CheckDevice(request.ReplacementDevice) is { } badDevice)
+            return badDevice;
+
         var active = db.RecoverySessions.Where(s =>
             s.Id == sessionId
             && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready)

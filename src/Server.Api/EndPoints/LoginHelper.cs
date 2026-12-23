@@ -17,7 +17,7 @@ public static class LoginHelper
     /// <summary>
     /// Match an existing device by ECDH public key, or create a new pending device.
     /// </summary>
-    public static async Task<Device?> MatchOrCreateDevice(
+    public static async Task<Device> MatchOrCreateDevice(
         AppDbContext db, Guid userId, DeviceDto deviceDto)
     {
         Device? device = null;

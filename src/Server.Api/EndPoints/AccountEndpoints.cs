@@ -36,7 +36,7 @@ public static class AccountEndpoints
             return Results.Unauthorized();
 
         // Step-up: verify the current password via a login-session proof
-        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user, request.CurrentProof) is { } stepUpFailure)
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user.Email, user, request.CurrentProof) is { } stepUpFailure)
             return stepUpFailure;
 
         await using var transaction = await db.Database.BeginTransactionAsync();

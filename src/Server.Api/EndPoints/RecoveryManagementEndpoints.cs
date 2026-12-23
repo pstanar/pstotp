@@ -39,7 +39,7 @@ public static class RecoveryManagementEndpoints
         if (account is null)
             return Results.Unauthorized();
 
-        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, account, request.CurrentProof) is { } stepUpFailure)
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, account.Email, account, request.CurrentProof) is { } stepUpFailure)
             return stepUpFailure;
 
         var oldCodes = await db.RecoveryCodes
