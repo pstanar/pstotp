@@ -282,9 +282,13 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 - Env var: `EnableShutdown`
 - Purpose: When `true`, exposes a **Shut Down** action in the web UI
   that an authenticated user can trigger to stop the service cleanly.
+  It also stops the server a few seconds after the last tab closes, but
+  only for a browser on the server machine that opened the app as
+  `localhost` (or `127.0.0.1` / `[::1]`).
 - Notes: Intended for the desktop / double-click-the-EXE use case.
   **Do not enable in multi-user or server deployments** — it would
-  let any authenticated user shut the service down.
+  let any authenticated user shut the service down. The Docker image
+  sets it to `false`.
 
 ### `OpenBrowser`
 

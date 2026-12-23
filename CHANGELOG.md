@@ -32,6 +32,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   it expire, revokes the device, and an expired recovery can't be completed any more. Rejecting or revoking the device
   in the device list cancels the recovery too.
 - A change to the `Admins` setting reaches a signed-in session at its next token refresh, within 15 minutes.
+- Closing the last tab stops the server only for a browser on the server machine that opened the app as `localhost`
+  (or `127.0.0.1` / `[::1]`). The Docker image turns the shutdown feature off.
 - **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
   page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
   `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Claims;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Infrastructure.Data;
@@ -48,11 +49,16 @@ public static class SystemEndpoints
     /// <summary>
     /// Called by the browser via sendBeacon on pagehide. Starts a deferred shutdown
     /// that is cancelled if any subsequent request arrives (e.g. page refresh).
+    /// It needs no sign-in, so only the app's own page on this machine may send it.
     /// </summary>
-    public static IResult BrowserClosing(IHostApplicationLifetime lifetime, IConfiguration configuration)
+    public static IResult BrowserClosing(
+        IHostApplicationLifetime lifetime, IConfiguration configuration, HttpContext httpContext)
     {
         if (!configuration.GetValue<bool>("_Resolved:ShutdownEnabled"))
             return Results.NotFound();
+
+        if (!IsFromLocalPage(httpContext))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         CancelPendingShutdown();
         var cts = new CancellationTokenSource();
@@ -70,6 +76,24 @@ public static class SystemEndpoints
 
         return Results.Ok();
     }
+
+    /// <summary>
+    /// Whether the request is from a page this server served to a browser on this machine. The client address alone
+    /// isn't enough: any website open in that browser can post here, and a reverse proxy on this machine that
+    /// doesn't report its clients makes all of them look local.
+    /// </summary>
+    private static bool IsFromLocalPage(HttpContext httpContext)
+    {
+        var request = httpContext.Request;
+        return httpContext.Connection.RemoteIpAddress is { } client && IPAddress.IsLoopback(client)
+               && IsLoopbackName(request.Host.Host)
+               && string.Equals(request.Headers.Origin, $"{request.Scheme}://{request.Host.Value}",
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLoopbackName(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address));
 
     /// <summary>
     /// Cancels a pending deferred shutdown (called from middleware on every non-closing request).
