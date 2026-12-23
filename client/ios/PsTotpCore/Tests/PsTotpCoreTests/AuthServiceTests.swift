@@ -318,6 +318,10 @@ struct AuthServiceTests {
         let env = try #require(body["newPasswordEnvelope"] as? [String: Any])
         let sent = Envelope(ciphertext: try #require(env["ciphertext"] as? String), nonce: try #require(env["nonce"] as? String))
         #expect(try EnvelopeHelper.decrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: newAK), envelope: sent) == vaultKey)
+        // The recovery envelope moves to the new password in the same request.
+        let rec = try #require(body["newRecoveryEnvelope"] as? [String: Any])
+        let sentRecovery = Envelope(ciphertext: try #require(rec["ciphertext"] as? String), nonce: try #require(rec["nonce"] as? String))
+        #expect(try EnvelopeHelper.decrypt(key: KeyDerivation.deriveRecoveryUnlockKey(recoverySeed: newAK), envelope: sentRecovery) == vaultKey)
 
         // Device: the new password opens the same vault key; the old one no longer does.
         #expect(try await repo.unlockVault(password: "NewPassw0rd!") == vaultKey)
@@ -368,6 +372,11 @@ struct AuthServiceTests {
 
         #expect(stub.requests[1].url?.path == "/api/recovery/codes/regenerate")
         let body = try json(stub.requests[1])
+        // Step-up: the server wants proof of the password before it replaces the codes.
+        let proof = try #require(body["currentProof"] as? [String: Any])
+        let expected = try ClientProof.compute(verifier: KeyDerivation.deriveVerifier(authKey: try authKey("OldPassw0rd!")),
+                                               nonce: nonce, loginSessionId: guid)
+        #expect(proof["clientProof"] as? String == expected.base64EncodedString() && proof["loginSessionId"] as? String == guid)
         let rotated = try #require(body["rotatedRecovery"] as? [String: Any])
         // The envelope opens with the key recovery re-derives: the password under the SERVER's KDF.
         let ak = try authKey("OldPassw0rd!")
@@ -382,11 +391,28 @@ struct AuthServiceTests {
         #expect(hashes[3] == (try Argon2.hashRecoveryCode(codes[3], salt: salt)).base64EncodedString())
     }
 
-    @Test func aWrongPasswordSendsNothingBecauseTheServerCouldNotTell() async throws {
-        let (service, stub, _, vaultKey) = try await connectedService([])
+    @Test func aWrongPasswordIsRefusedByTheServer() async throws {
+        // 401 to the bad proof; the client refreshes its tokens once and retries.
+        let (service, stub, _, vaultKey) = try await connectedService([
+            challengeReply, .init(status: 401), .init(body: #"{"accessToken":"AT2","refreshToken":"RT2"}"#), .init(status: 401)])
         let result = try await service.regenerateRecoveryCodes(email: "a@b.c", password: "wrong", vaultKey: vaultKey)
         #expect(result == .incorrectPassword)
-        #expect(stub.requests.isEmpty)
+        #expect(stub.requests.count == 4)
+        #expect(try await service.isConnected())
+    }
+
+    @Test func theServersPasswordCountsEvenWhenThisVaultHasAnOlderOne() async throws {
+        // The password was changed on another device: the server accepts it, this vault doesn't know it yet.
+        let (service, _, _, vaultKey) = try await connectedService([challengeReply, .init()])
+        let result = try await service.regenerateRecoveryCodes(email: "a@b.c", password: "Elsewhere-Passw0rd!", vaultKey: vaultKey)
+        guard case .codes = result else { Issue.record("expected codes, got \(result)"); return }
+    }
+
+    @Test func tooManyAttemptsIsExplained() async throws {
+        let (service, _, _, vaultKey) = try await connectedService([challengeReply, .init(status: 429)])
+        await #expect(throws: ApiError.http(status: 429, message: "Too many attempts. Try again later.")) {
+            _ = try await service.regenerateRecoveryCodes(email: "a@b.c", password: "OldPassw0rd!", vaultKey: vaultKey)
+        }
     }
 
     @Test func aServerFailureWhileRegeneratingPropagates() async throws {

@@ -33,6 +33,17 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
 
     init(_ replies: [Reply]) { self.replies = replies }
 
+    private static let requiredFields = [
+        "/api/account/password/change": ["currentProof", "newVerifier", "newPasswordEnvelope", "newRecoveryEnvelope"],
+        "/api/recovery/codes/regenerate": ["currentProof", "rotatedRecovery"],
+    ]
+
+    private static func isMissingRequiredFields(_ request: URLRequest) -> Bool {
+        guard let required = requiredFields[request.url?.path ?? ""] else { return false }
+        let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+        return !required.allSatisfy { body[$0] != nil }
+    }
+
     /// Everything the test script isn't about: the requests a sync makes.
     var vaultPaths: [String] { lock.withLock { paths.filter { $0.hasPrefix("/api/vault") && $0 != Self.iconPath } } }
     var authPaths: [String] { lock.withLock { paths.filter { !$0.hasPrefix("/api/vault") } } }
@@ -77,7 +88,9 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
             }
             return replies.isEmpty ? Reply(status: 500) : replies.removeFirst()
         }
-        let http = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil,
+        // Like the server, refuse a request without its required fields, whatever the script says.
+        let status = Self.isMissingRequiredFields(request) ? 400 : reply.status
+        let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                    headerFields: ["Content-Type": "application/json"])!
         return (Data(reply.body.utf8), http)
     }
@@ -522,12 +535,12 @@ struct AppModelConnectionTests {
         #expect(transport.authPaths.last == "/api/recovery/codes/regenerate")
     }
 
-    @Test func aWrongPasswordIsRefusedBeforeAnythingIsSent() async throws {
-        let (model, transport) = try await connectedModel(extra: [])
-        let before = transport.paths.count
+    @Test func aWrongPasswordIsRefusedByTheServer() async throws {
+        let challenge = try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey())[0]
+        let (model, _) = try await connectedModel(extra: [challenge, .init(status: 401), .init(body: #"{"accessToken":"A","refreshToken":"R"}"#), .init(status: 401)])
         guard case .failure(let failure) = await model.regenerateRecoveryCodes(password: "nope") else { Issue.record("expected a failure"); return }
         #expect(failure.message == "Incorrect password")
-        #expect(transport.paths.count == before)
+        #expect(model.connection != .standalone)
     }
 
     @Test func regeneratingNeedsAConnection() async {

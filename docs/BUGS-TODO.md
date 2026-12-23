@@ -53,11 +53,11 @@ apply. What is left open is listed first.
   locally) and **recovery-code regeneration needed no proof of the password** (server): `POST
   /recovery/codes/regenerate` now requires a step-up `VerifierProof`, verified and consumed like a password
   change; web and Android send it. Failed proofs are throttled (429), audited, and burn their login session.
-  iOS still has to follow: `client/ios/SERVER-HARDENING-FOLLOWUP.md`.
+  iOS sends the proof too (2026-12-22).
 - [x] **Changing the password left the recovery envelope under the old password's key** (Android, and iOS has the
   same gap; web rotated it in a second best-effort call). The password-change request now carries
   `newRecoveryEnvelope` (required) and the server replaces it in the same transaction. Fixed for web and
-  Android; iOS in the follow-up document.
+  Android, and for iOS on 2026-12-22.
 - [x] **Server KDF parameters and envelopes were not validated** — registration, password change, password reset
   and admin restore now bounds-check the KDF; the password and recovery envelopes are shape-checked. A restore
   refuses a backup holding out-of-range KDF parameters.

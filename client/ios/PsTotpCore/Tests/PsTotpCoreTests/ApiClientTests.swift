@@ -14,6 +14,18 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
 
     init(_ replies: [Reply]) { self.replies = replies }
 
+    private static let requiredFields = [
+        "/account/password/change": ["currentProof", "newVerifier", "newPasswordEnvelope", "newRecoveryEnvelope"],
+        "/recovery/codes/regenerate": ["currentProof", "rotatedRecovery"],
+    ]
+
+    private static func isMissingRequiredFields(_ request: URLRequest) -> Bool {
+        let path = request.url?.path ?? ""
+        guard let required = requiredFields.first(where: { path.hasSuffix($0.key) })?.value else { return false }
+        let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+        return !required.allSatisfy { body[$0] != nil }
+    }
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let reply: Reply = lock.withLock {
             _requests.append(request)
@@ -21,7 +33,9 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         }
         if delayNanos > 0 { try? await Task.sleep(nanoseconds: delayNanos) }
         if let error = reply.error { throw error }
-        let http = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil,
+        // Like the server, refuse a request without its required fields, whatever the script says.
+        let status = Self.isMissingRequiredFields(request) ? 400 : reply.status
+        let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                    headerFields: ["Content-Type": reply.contentType])!
         return (Data(reply.body.utf8), http)
     }

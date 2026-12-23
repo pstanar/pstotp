@@ -245,14 +245,17 @@ public final class AuthService: Sendable {
     ) async throws -> ChangePasswordResult {
         let challenge = try await serverChallenge(email: email, password: currentPassword)
         let new = try await Self.newPasswordMaterial(password: newPassword, vaultKey: vaultKey)
+        // Recovery opens the vault key with the password, so its envelope changes along with it.
+        let newRecoveryEnvelope = try Self.recoveryEnvelope(authKey: new.authKey, vaultKey: vaultKey)
 
         let response: RefreshResponse
         do {
             response = try await authApi.changePassword(
-                currentProof: try challenge.proof(), newVerifier: new.verifierDto, newPasswordEnvelope: new.envelope)
+                currentProof: try challenge.proof(), newVerifier: new.verifierDto, newPasswordEnvelope: new.envelope,
+                newRecoveryEnvelope: newRecoveryEnvelope)
         } catch ApiError.http(401, _) {
             // The session is fresh and the token was just refreshed if needed, so a 401 here means the
-            // proof was wrong. (The server leaves the login session unused in that case.)
+            // proof was wrong. (That used up the login session; the next attempt gets a new challenge.)
             return .incorrectCurrentPassword
         }
 
@@ -269,15 +272,17 @@ public final class AuthService: Sendable {
     /// Replaces the account's recovery codes with a fresh set. The old ones stop working. The vault
     /// key is unchanged.
     ///
-    /// The password is needed to derive the key that wraps the vault key for recovery; the server can't
-    /// check it, so it is checked here against this vault's own password first.
+    /// The password derives the key that wraps the vault key for recovery, and proves to the server that
+    /// it's really the account owner asking. The server decides whether it's right.
     public func regenerateRecoveryCodes(email: String, password: String, vaultKey: Data) async throws -> RegenerateCodesResult {
-        guard try await repository.unlockVault(password: password) != nil else { return .incorrectPassword }
-
         // Recovery derives its key from the password with the server's parameters, so does this.
         let challenge = try await serverChallenge(email: email, password: password)
         let (recovery, codes) = try await Self.makeRecovery(authKey: challenge.authKey, vaultKey: vaultKey)
-        try await recoveryApi.regenerateCodes(rotatedRecovery: recovery)
+        do {
+            try await recoveryApi.regenerateCodes(rotatedRecovery: recovery, currentProof: try challenge.proof())
+        } catch ApiError.http(401, _) {
+            return .incorrectPassword
+        }
         return .codes(codes)
     }
 
@@ -290,10 +295,13 @@ public final class AuthService: Sendable {
         let hashes = try await offMainThread {
             try codes.map { try Argon2.hashRecoveryCode($0, salt: salt).base64EncodedString() }
         }
-        let envelope = try EnvelopeHelper.encrypt(
-            key: KeyDerivation.deriveRecoveryUnlockKey(recoverySeed: authKey), plaintext: vaultKey)
+        let envelope = try recoveryEnvelope(authKey: authKey, vaultKey: vaultKey)
         return (RecoveryDto(recoveryEnvelopeCiphertext: envelope.ciphertext, recoveryEnvelopeNonce: envelope.nonce,
                             recoveryCodeHashes: hashes, recoveryCodeSalt: salt.base64EncodedString()), codes)
+    }
+
+    private static func recoveryEnvelope(authKey: Data, vaultKey: Data) throws -> Envelope {
+        try EnvelopeHelper.encrypt(key: KeyDerivation.deriveRecoveryUnlockKey(recoverySeed: authKey), plaintext: vaultKey)
     }
 
     // MARK: Account recovery
