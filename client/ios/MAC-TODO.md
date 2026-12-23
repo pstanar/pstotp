@@ -33,7 +33,7 @@ The server now **requires** a password proof to regenerate recovery codes and a 
 change (a hard break, no grace period). Until iOS is updated it cannot regenerate codes or change the password
 against the new server.
 
-**Done 2026-12-22** (local password pre-check dropped). Full details, code snippets and test changes: **[`SERVER-HARDENING-FOLLOWUP.md`](SERVER-HARDENING-FOLLOWUP.md)**. In short:
+**Done 2026-12-22** (local password pre-check dropped).
 
 - [x] **1a.** `RecoveryApi.regenerateCodes` sends `{ rotatedRecovery, currentProof }`; `AuthService.regenerateRecoveryCodes`
   passes `challenge.proof()` and maps 401 to `.incorrectPassword`. Decide whether to drop the local password pre-check
@@ -153,5 +153,4 @@ emulator on 2026-11-28; do the equivalents on iOS:
 ## 5. Docs to update when done
 
 - [ ] `docs/BUGS-TODO.md`: the "iOS:" items under **Open → Android** (non-numeric digits/period, KDF ceiling, sync/connect port).
-- [ ] `DIFFERENCES.md`: row 46 and the "Status of the decisions" intro (see `SERVER-HARDENING-FOLLOWUP.md` §2).
-- [ ] Delete `SERVER-HARDENING-FOLLOWUP.md` once section 1 is done, then this file.
+- [ ] Delete this file once everything above is done.
