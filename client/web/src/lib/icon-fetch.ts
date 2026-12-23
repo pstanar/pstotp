@@ -9,11 +9,9 @@ export interface FetchedIcon {
   dataUrl: string;
   /**
    * Raw bytes as downloaded, before resizing. Used for a stable,
-   * cross-device `sourceHash`. Null when the bytes couldn't be obtained
-   * (e.g. a CORS-restricted origin that renders via <img> but blocks
-   * fetch reads) — callers then fall back to hashing the resized data.
+   * cross-device `sourceHash`.
    */
-  sourceBytes: Uint8Array | null;
+  sourceBytes: Uint8Array;
 }
 
 export function isIconUrl(value: string | undefined | null): boolean {
@@ -23,14 +21,13 @@ export function isIconUrl(value: string | undefined | null): boolean {
 
 /**
  * Downloads an icon from a URL and returns it as a 64×64 PNG data URL
- * plus the original bytes. Tries a direct browser fetch first (fast path —
- * works only when the remote origin sends CORS headers); on failure, falls
- * back to the authenticated server-side proxy at /icon-proxy which bypasses
- * browser CORS. Returns null on any error so callers can fall back to a
- * generated letter icon.
+ * plus the original bytes. Goes through the authenticated server-side proxy
+ * at /icon-proxy, because the Content-Security-Policy only lets the page
+ * connect to its own server. Returns null on any error so callers can fall
+ * back to a generated letter icon.
  */
 export async function downloadIconAsDataUrl(url: string): Promise<FetchedIcon | null> {
-  const fetched = (await tryFetchBytes(url)) ?? (await tryProxyBytes(url));
+  const fetched = await fetchThroughProxy(url);
   if (!fetched) return null;
   // Carry the response MIME through — resizeImageBytesToDataUrl needs it for
   // formats the browser sniffs by type (notably SVG); a typeless blob won't
@@ -50,23 +47,7 @@ function contentTypeOf(response: Response): string | undefined {
   return ct ? ct.split(";")[0].trim() || undefined : undefined;
 }
 
-async function tryFetchBytes(url: string): Promise<FetchedBytes | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) return null;
-      return { bytes: new Uint8Array(await response.arrayBuffer()), mime: contentTypeOf(response) };
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    return null;
-  }
-}
-
-async function tryProxyBytes(url: string): Promise<FetchedBytes | null> {
+async function fetchThroughProxy(url: string): Promise<FetchedBytes | null> {
   try {
     const proxyUrl = `${API_BASE_URL}/icon-proxy?url=${encodeURIComponent(url)}`;
     const response = await fetch(proxyUrl, { credentials: "include" });

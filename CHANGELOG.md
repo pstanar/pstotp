@@ -16,8 +16,30 @@ Web and Android are updated in the same release; an older client gets an error o
   envelope is wrapped under a key derived from the password, so it now changes in the same transaction as the
   password. A request without it is a 400, so a client that does not send it cannot change the password.
 
+### Upgrading: one account per email address
+
+Emails are now trimmed, stored in lower case, and compared that way, so users can sign in with any spelling. The upgrade
+converts existing accounts. On SQLite that happens at startup; elsewhere **run `--migrate`** as for any upgrade, or
+accounts stored with capital letters can't sign in.
+
+If two accounts differ only by case or spaces, the upgrade changes nothing, lists them, and exits. Resolve them with the
+new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLESHOOTING.md`.
+
 ### Security
 
+- A device that isn't approved is refused by every endpoint that needs a sign-in.
+- The device set up by an account recovery is approved when the recovery completes. Cancelling the recovery, or letting
+  it expire, revokes the device, and an expired recovery can't be completed any more. Rejecting or revoking the device
+  in the device list cancels the recovery too.
+- A change to the `Admins` setting reaches a signed-in session at its next token refresh, within 15 minutes.
+- Closing the last tab stops the server only for a browser on the server machine that opened the app as `localhost`
+  (or `127.0.0.1` / `[::1]`). The Docker image turns the shutdown feature off.
+- A new device is registered when its password sign-in succeeds, not when it starts. Sign-in and recovery answer the
+  same way for every email, and limit the length of emails and device details. This comes with a migration
+  (`LoginSessionDevice`); a sign-in that is under way during the upgrade has to be started again.
+- The icon proxy refuses more special-purpose address ranges.
+- The server sends a Content-Security-Policy and other security headers, and the app can't be shown in a frame. Icons
+  given as a URL are downloaded by the server only, so the server has to be able to reach them.
 - **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
   page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
   `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server

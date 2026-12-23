@@ -79,6 +79,8 @@ EXPOSE 5000
 ENV ASPNETCORE_ENVIRONMENT=Production
 ENV PSTOTP_DATA=/data
 ENV OpenBrowser=false
+# Zero-config SQLite would otherwise turn on stopping the server from the web UI.
+ENV EnableShutdown=false
 
 USER pstotp
 ENTRYPOINT ["dotnet", "PsTotp.Server.Api.dll"]

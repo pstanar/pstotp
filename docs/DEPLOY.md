@@ -229,8 +229,11 @@ killall Finder                              # clear Finder's icon cache
   `ASPNETCORE_URLS=http://127.0.0.1:5000`.
 - The server shuts itself down when the last browser tab/window showing
   the app closes (the SPA calls `POST /api/system/closing` on
-  `beforeunload`). This is by design, not a crash — expected if you see
+  `pagehide`). This is by design, not a crash — expected if you see
   "Application is shutting down..." in the log right after closing tabs.
+  This only happens for a browser on the same machine that opened the app
+  as `localhost` (or `127.0.0.1` / `[::1]`). Closing a tab on another
+  device, or one opened by host name, leaves the server running.
 - **Safari (macOS/iOS) will not stay logged in over plain `http://`**,
   including `http://localhost` — unlike Chrome, Safari has no
   localhost/127.0.0.1 exception for `Secure`-flagged cookies. Login

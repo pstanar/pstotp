@@ -113,7 +113,7 @@ public static partial class App
             var applyOnStartup = app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", false);
             if ((app.Environment.IsDevelopment() || isSqlite || applyOnStartup)
                 && app.Environment.EnvironmentName != "Testing")
-                db.Database.Migrate();
+                DatabaseUpgrade.RunAsync(db).GetAwaiter().GetResult();
         }
 
         if (!app.Environment.IsDevelopment() && app.Environment.EnvironmentName != "Testing")
@@ -144,14 +144,15 @@ public static partial class App
             };
         });
 
-        // Serve SPA static files in production (from wwwroot/).
+        // Development serves the SPA from Vite, and its API reference page needs inline script.
         // UseDefaultFiles is intentionally NOT used — we want requests for "/"
         // to fall through to the SPA fallback handler in Routes.cs, which
         // reads index.html and substitutes the __BASE_PATH__ placeholder
         // before serving. UseStaticFiles still handles assets, favicon, etc.
         if (!app.Environment.IsDevelopment())
         {
-            app.UseStaticFiles();
+            app.UseMiddleware<SecurityHeadersMiddleware>();
+            app.UseStaticFiles(); // the SPA in wwwroot/
         }
 
         app.UseCors();

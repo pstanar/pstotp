@@ -22,12 +22,6 @@ public static class AccountEndpoints
         var userId = DeviceAuthHelper.GetUserId(principal);
         var deviceId = DeviceAuthHelper.GetDeviceId(principal);
 
-        // Verify caller's device is approved
-        var callerDevice = await db.Devices.FirstOrDefaultAsync(d =>
-            d.Id == deviceId && d.UserId == userId && d.Status == DeviceStatus.Approved);
-        if (callerDevice is null)
-            return Results.Forbid();
-
         if (KdfGuard.Check(request.NewVerifier.Kdf) is { } badKdf)
             return badKdf;
 
@@ -42,7 +36,7 @@ public static class AccountEndpoints
             return Results.Unauthorized();
 
         // Step-up: verify the current password via a login-session proof
-        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user, request.CurrentProof) is { } stepUpFailure)
+        if (await StepUpProof.ConsumeAsync(db, rateLimiter, audit, httpContext, user.Email, user, request.CurrentProof) is { } stepUpFailure)
             return stepUpFailure;
 
         await using var transaction = await db.Database.BeginTransactionAsync();
@@ -66,11 +60,13 @@ public static class AccountEndpoints
         var accessToken = tokenService.GenerateAccessToken(userId, email, deviceId);
         var (refreshToken, _) = await tokenService.GenerateRefreshTokenAsync(userId, deviceId);
 
+        var clientType = await db.Devices.Where(d => d.Id == deviceId).Select(d => d.ClientType).FirstAsync();
+
         // Single save: password change + revocation + new token + audit
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
 
-        var isWeb = LoginHelper.IsWebClient(callerDevice.ClientType);
+        var isWeb = LoginHelper.IsWebClient(clientType);
         if (isWeb)
             LoginHelper.SetTokenCookies(httpContext, accessToken, refreshToken);
 

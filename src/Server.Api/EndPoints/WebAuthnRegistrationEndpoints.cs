@@ -23,8 +23,6 @@ public static partial class WebAuthnRegistrationEndpoints
         IFido2 fido2)
     {
         var userId = DeviceAuthHelper.GetUserId(principal);
-        if (await DeviceAuthHelper.RejectIfDeviceNotApproved(principal, db) is { } reject)
-            return reject;
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId);
         if (user is null)
@@ -83,8 +81,7 @@ public static partial class WebAuthnRegistrationEndpoints
         HttpContext httpContext)
     {
         var userId = DeviceAuthHelper.GetUserId(principal);
-        var (rejection, callerDevice) = await DeviceAuthHelper.AuthoriseCallerDevice(principal, db);
-        if (rejection is not null) return rejection;
+        var callerDeviceId = DeviceAuthHelper.GetDeviceId(principal);
 
         var ceremony = await db.WebAuthnCeremonies.FirstOrDefaultAsync(c =>
             c.Id == request.CeremonyId && c.UserId == userId
@@ -132,7 +129,7 @@ public static partial class WebAuthnRegistrationEndpoints
 
         ceremony.IsCompleted = true;
 
-        audit.LogEvent(AuditEvents.WebAuthnCredentialRegistered, userId, callerDevice!.Id,
+        audit.LogEvent(AuditEvents.WebAuthnCredentialRegistered, userId, callerDeviceId,
             eventData: new { CredentialId = webAuthnCred.Id, webAuthnCred.FriendlyName },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 

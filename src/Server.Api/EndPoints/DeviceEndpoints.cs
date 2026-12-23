@@ -50,12 +50,6 @@ public static class DeviceEndpoints
         var userId = DeviceAuthHelper.GetUserId(user);
         var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
-        // Verify the caller is on an approved device
-        var callerDevice = await db.Devices.FirstOrDefaultAsync(d =>
-            d.Id == callerDeviceId && d.UserId == userId && d.Status == DeviceStatus.Approved);
-        if (callerDevice is null)
-            return Results.Forbid();
-
         var pendingDevice = await db.Devices.FirstOrDefaultAsync(d =>
             d.Id == deviceId && d.UserId == userId && d.Status == DeviceStatus.Pending);
         if (pendingDevice is null)
@@ -76,8 +70,9 @@ public static class DeviceEndpoints
         };
         db.VaultKeyEnvelopes.Add(envelope);
 
+        var approvedBy = await db.Devices.Where(d => d.Id == callerDeviceId).Select(d => d.DeviceName).FirstAsync();
         audit.LogEvent(AuditEvents.DeviceApproved, userId, deviceId,
-            new { pendingDevice.DeviceName, ApprovedBy = callerDevice.DeviceName },
+            new { pendingDevice.DeviceName, ApprovedBy = approvedBy },
             httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
@@ -94,13 +89,6 @@ public static class DeviceEndpoints
     {
         var userId = DeviceAuthHelper.GetUserId(user);
 
-        // Caller must be on an approved device (same check as ApproveDevice)
-        var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
-        var callerDevice = await db.Devices.FirstOrDefaultAsync(d =>
-            d.Id == callerDeviceId && d.UserId == userId && d.Status == DeviceStatus.Approved);
-        if (callerDevice is null)
-            return Results.Forbid();
-
         var pendingDevice = await db.Devices.FirstOrDefaultAsync(d =>
             d.Id == deviceId && d.UserId == userId && d.Status == DeviceStatus.Pending);
 
@@ -116,6 +104,8 @@ public static class DeviceEndpoints
             eventData: new { pendingDevice.DeviceName },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
+        await RecoveryManagementEndpoints.CancelForDeviceAsync(
+            db, audit, httpContext, userId, deviceId, DeviceAuthHelper.GetDeviceId(user));
         await tokenService.RevokeAllDeviceTokensAsync(userId, deviceId);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
@@ -132,13 +122,6 @@ public static class DeviceEndpoints
         HttpContext httpContext)
     {
         var userId = DeviceAuthHelper.GetUserId(user);
-
-        // Verify caller is on an approved device
-        var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
-        var callerDevice = await db.Devices.FirstOrDefaultAsync(d =>
-            d.Id == callerDeviceId && d.UserId == userId && d.Status == DeviceStatus.Approved);
-        if (callerDevice is null)
-            return Results.Forbid();
 
         var device = await db.Devices.FirstOrDefaultAsync(d =>
             d.Id == deviceId && d.UserId == userId && d.Status == DeviceStatus.Approved);
@@ -158,6 +141,8 @@ public static class DeviceEndpoints
             eventData: new { device.DeviceName },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
+        await RecoveryManagementEndpoints.CancelForDeviceAsync(
+            db, audit, httpContext, userId, deviceId, DeviceAuthHelper.GetDeviceId(user));
         await tokenService.RevokeAllDeviceTokensAsync(userId, deviceId);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
@@ -170,11 +155,8 @@ public static class DeviceEndpoints
         ClaimsPrincipal user,
         AppDbContext db)
     {
-        var (rejection, callerDevice) = await DeviceAuthHelper.AuthoriseCallerDevice(user, db);
-        if (rejection is not null) return rejection;
-
         var userId = DeviceAuthHelper.GetUserId(user);
-        var deviceId = callerDevice!.Id;
+        var deviceId = DeviceAuthHelper.GetDeviceId(user);
 
         await using var transaction = await db.Database.BeginTransactionAsync();
 

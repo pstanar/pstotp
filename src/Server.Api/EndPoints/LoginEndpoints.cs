@@ -1,10 +1,14 @@
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
+using PsTotp.Server.Infrastructure.Services;
 
 namespace PsTotp.Server.Api.EndPoints;
 
@@ -13,62 +17,30 @@ public static class LoginEndpoints
     public static async Task<IResult> Login(
         LoginRequest request,
         AppDbContext db,
-        IAuditService audit,
-        HttpContext httpContext)
+        IConfiguration configuration)
     {
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
+        if ((SignInGuard.CheckEmail(request.Email) ?? SignInGuard.CheckDevice(request.Device)) is { } badRequest)
+            return badRequest;
+
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
+        var user = await db.Users.FindByEmailAsync(request.Email);
         var nonce = PasswordVerifier.GenerateNonce();
         var sessionId = Guid.NewGuid();
 
         var kdfConfig = user != null
-            ? System.Text.Json.JsonSerializer.Deserialize<KdfConfigDto>(user.PasswordKdfConfig)!
-            : new KdfConfigDto("argon2id", 64, 3, 4, Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)));
+            ? JsonSerializer.Deserialize<KdfConfigDto>(user.PasswordKdfConfig)!
+            : DecoyKdfConfig(configuration, request.Email);
 
-        Guid? deviceId = null;
-        if (user != null)
-        {
-            Device? existingDevice = null;
-
-            if (!string.IsNullOrEmpty(request.Device.DevicePublicKey))
-            {
-                existingDevice = await db.Devices.FirstOrDefaultAsync(d =>
-                    d.UserId == user.Id && d.DevicePublicKey == request.Device.DevicePublicKey && d.Status != DeviceStatus.Revoked);
-
-                existingDevice?.DeviceName = request.Device.DeviceName;
-            }
-
-            if (existingDevice != null)
-            {
-                deviceId = existingDevice.Id;
-            }
-            else
-            {
-                var device = new Device
-                {
-                    Id = Guid.NewGuid(),
-                    UserId = user.Id,
-                    DeviceName = request.Device.DeviceName,
-                    Platform = request.Device.Platform,
-                    ClientType = request.Device.ClientType,
-                    Status = DeviceStatus.Pending,
-                    DevicePublicKey = request.Device.DevicePublicKey,
-                    CreatedAt = DateTime.UtcNow,
-                };
-                db.Devices.Add(device);
-                deviceId = device.Id;
-            }
-        }
-
-        var session = new LoginSession
+        // Nothing but the session: no password has been proven yet
+        db.LoginSessions.Add(new LoginSession
         {
             Id = sessionId,
             Email = request.Email,
             Nonce = nonce,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5),
-            DeviceId = deviceId,
-        };
-        db.LoginSessions.Add(session);
+            DeviceJson = JsonSerializer.Serialize(request.Device),
+        });
         await db.SaveChangesAsync();
 
         return Results.Ok(new LoginChallengeResponse(
@@ -94,18 +66,18 @@ public static class LoginEndpoints
         if (rateLimiter.IsRateLimited(session.Email, Application.SharedConstants.RateLimitLogin))
             return Results.StatusCode(429);
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == session.Email);
-        if (user is null)
-            return Results.Unauthorized();
-
-        var clientProofBytes = Convert.FromBase64String(request.ClientProof);
-        if (!PasswordVerifier.VerifyClientProof(user.PasswordVerifier, session.Nonce, session.Id, clientProofBytes))
+        var user = await db.Users.FindByEmailAsync(session.Email);
+        if (user is null || !StepUpProof.IsValid(user, session, request.ClientProof))
         {
+            // An unknown email is throttled and answered like a wrong proof
             rateLimiter.RecordAttempt(session.Email, Application.SharedConstants.RateLimitLogin);
-            audit.LogEvent(AuditEvents.LoginFailed, user.Id,
-                eventData: new { user.Email },
-                ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
-            await db.SaveChangesAsync();
+            if (user is not null)
+            {
+                audit.LogEvent(AuditEvents.LoginFailed, user.Id,
+                    eventData: new { user.Email },
+                    ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+                await db.SaveChangesAsync();
+            }
             return Results.Unauthorized();
         }
 
@@ -114,19 +86,16 @@ public static class LoginEndpoints
         if (user.DisabledAt.HasValue)
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
-        var adminEmails = configuration.GetSection("Admins").Get<string[]>() ?? [];
-        var shouldBeAdmin = adminEmails.Contains(user.Email, StringComparer.OrdinalIgnoreCase);
-        user.Role = shouldBeAdmin ? UserRole.Admin : UserRole.User;
+        user.Role = AdminList.RoleFor(configuration, user.Email);
 
         user.LastLoginAt = DateTime.UtcNow;
 
-        var device = session.DeviceId.HasValue
-            ? await db.Devices.FirstOrDefaultAsync(d => d.Id == session.DeviceId.Value)
-            : null;
-
-        if (device is null)
+        // A session from before an upgrade has no device; the client asks for a new challenge
+        if (session.DeviceJson is null
+            || JsonSerializer.Deserialize<DeviceDto>(session.DeviceJson) is not { } requested)
             return Results.Unauthorized();
 
+        var device = await LoginHelper.MatchOrCreateDevice(db, user.Id, requested);
         device.LastSeenAt = DateTime.UtcNow;
 
         var roleStr = user.Role == UserRole.Admin ? Application.SharedConstants.AdminRole : null;
@@ -150,5 +119,17 @@ public static class LoginEndpoints
         return Results.Ok(LoginHelper.BuildLoginResponse(
             httpContext, user.Id, device, accessToken, refreshToken, envelopes, approvalRequestId,
             roleStr, user.ForcePasswordReset));
+    }
+
+    /// <summary>
+    /// KDF settings for an email with no account: the clients' defaults, and a salt that is the same every time it is
+    /// asked for, as a real account's is.
+    /// </summary>
+    private static KdfConfigDto DecoyKdfConfig(IConfiguration configuration, string email)
+    {
+        var secret = Convert.FromBase64String(configuration["Jwt:Secret"]
+            ?? throw new InvalidOperationException("JWT secret not configured."));
+        var salt = HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes($"login-decoy-salt:{email}"))[..16];
+        return new KdfConfigDto("argon2id", 64, 3, 4, Convert.ToBase64String(salt));
     }
 }

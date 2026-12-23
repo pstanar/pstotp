@@ -111,7 +111,7 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
-                    b.Property<Guid?>("DeviceId")
+                    b.Property<string>("DeviceJson")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Email")

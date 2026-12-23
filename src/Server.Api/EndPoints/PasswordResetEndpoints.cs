@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -38,6 +39,8 @@ public static class PasswordResetEndpoints
             rateLimiter.RecordAttempt(clientIp, Application.SharedConstants.RateLimitPasswordResetIp);
         }
 
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
+
         // Rate limit: max active sessions per email to prevent brute-force across sessions
         var recentCutoff = DateTime.UtcNow.AddMinutes(-15);
         var activeSessions = await db.PasswordResetSessions.CountAsync(s =>
@@ -58,7 +61,7 @@ public static class PasswordResetEndpoints
         };
 
         // Match device if provided (for device envelope on verify)
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
+        var user = await db.Users.FindByEmailAsync(request.Email);
         if (user != null && request.Device != null && !string.IsNullOrEmpty(request.Device.DevicePublicKey))
         {
             var device = await db.Devices.FirstOrDefaultAsync(d =>
@@ -123,7 +126,7 @@ public static class PasswordResetEndpoints
         await db.SaveChangesAsync();
 
         // Return KDF config and device envelope if available
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == session.Email);
+        var user = await db.Users.FindByEmailAsync(session.Email);
         if (user is null)
             return Results.Ok(new VerifyPasswordResetCodeResponse(true, null, null));
 
@@ -160,7 +163,7 @@ public static class PasswordResetEndpoints
         if (session is null)
             return Results.BadRequest(new { Error = "Invalid or expired reset session" });
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == session.Email);
+        var user = await db.Users.FindByEmailAsync(session.Email);
         if (user is null)
             return Results.BadRequest(new { Error = "Account not found" });
 

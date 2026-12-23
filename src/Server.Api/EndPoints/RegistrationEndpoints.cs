@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -42,6 +43,10 @@ public static class RegistrationEndpoints
                 return Results.StatusCode(429);
             rateLimiter.RecordAttempt(clientIp, Application.SharedConstants.RateLimitRegistrationIp);
         }
+
+        if (SignInGuard.CheckEmail(request.Email) is { } badEmail)
+            return badEmail;
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
 
         // Rate limit: max active sessions per email to prevent email spam
         var recentCutoff = DateTime.UtcNow.AddMinutes(-15);
@@ -137,6 +142,10 @@ public static class RegistrationEndpoints
         if ((EnvelopeGuard.Check(request.PasswordEnvelope, "Password envelope")
             ?? EnvelopeGuard.Check(request.Recovery)) is { } badEnvelope)
             return badEnvelope;
+        if ((SignInGuard.CheckEmail(request.Email) ?? SignInGuard.CheckDevice(request.Device)) is { } badRequest)
+            return badRequest;
+
+        request = request with { Email = EmailAddress.Normalize(request.Email) };
 
         var requireVerification = configuration.GetValue<bool>("Registration:RequireEmailVerification");
         if (requireVerification)
@@ -150,7 +159,7 @@ public static class RegistrationEndpoints
             if (regSession is null)
                 return Results.BadRequest(new { Error = "Invalid or unverified registration session" });
 
-            if (!string.Equals(regSession.Email, request.Email, StringComparison.OrdinalIgnoreCase))
+            if (regSession.Email != request.Email)
                 return Results.BadRequest(new { Error = "Email does not match registration session" });
         }
 

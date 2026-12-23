@@ -58,12 +58,24 @@ public partial class SessionCleanupService(
             .Where(s => s.ExpiresAt < now)
             .ExecuteDeleteAsync(ct);
 
-        // Expired pending recovery sessions
-        var expiredRecovery = await db.RecoverySessions
-            .Where(s => s.ExpiresAt < now && s.Status == RecoverySessionStatus.Pending)
+        // Expired recovery sessions that weren't completed, with the devices they were setting up. A newer recovery
+        // may be setting up the same device.
+        var unfinishedRecovery = db.RecoverySessions.Where(s => s.ExpiresAt < now
+            && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready));
+
+        await using var recoveryTx = await db.Database.BeginTransactionAsync(ct);
+
+        await RecoveryDevices.RevokeUnfinishedAsync(db, unfinishedRecovery
+            .Where(s => s.ReplacementDeviceId != null && !db.RecoverySessions.Any(newer =>
+                newer.ReplacementDeviceId == s.ReplacementDeviceId && newer.ExpiresAt >= now))
+            .Select(s => s.ReplacementDeviceId!.Value), ct);
+
+        var expiredRecovery = await unfinishedRecovery
             .ExecuteUpdateAsync(s => s
                 .SetProperty(e => e.Status, RecoverySessionStatus.Expired),
             ct);
+
+        await recoveryTx.CommitAsync(ct);
 
         // Old completed/cancelled recovery sessions
         var oldRecovery = await db.RecoverySessions

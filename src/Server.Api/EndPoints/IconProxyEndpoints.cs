@@ -130,46 +130,39 @@ public static class IconProxyEndpoints
     }
 
     /// <summary>Returns true if the IP is a publicly routable unicast address.</summary>
-    private static bool IsPublicIp(IPAddress ip)
+    internal static bool IsPublicIp(IPAddress ip)
     {
-        if (IPAddress.IsLoopback(ip)) return false;
-        if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
 
-        var bytes = ip.GetAddressBytes();
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork && bytes.Length == 4)
+        return ip.AddressFamily switch
         {
-            // 0.0.0.0/8         "this network"
-            if (bytes[0] == 0) return false;
-            // 10.0.0.0/8        private
-            if (bytes[0] == 10) return false;
-            // 100.64.0.0/10     CGNAT
-            if (bytes[0] == 100 && (bytes[1] & 0xC0) == 64) return false;
-            // 127.0.0.0/8       loopback
-            if (bytes[0] == 127) return false;
-            // 169.254.0.0/16    link-local (includes cloud metadata 169.254.169.254)
-            if (bytes[0] == 169 && bytes[1] == 254) return false;
-            // 172.16.0.0/12     private
-            if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] < 32) return false;
-            // 192.0.0.0/24      IETF protocol assignments
-            if (bytes[0] == 192 && bytes[1] == 0 && bytes[2] == 0) return false;
-            // 192.168.0.0/16    private
-            if (bytes[0] == 192 && bytes[1] == 168) return false;
-            // 198.18.0.0/15     benchmarking
-            if (bytes[0] == 198 && (bytes[1] & 0xFE) == 18) return false;
-            // 224.0.0.0/4       multicast
-            if (bytes[0] >= 224 && bytes[0] < 240) return false;
-            // 240.0.0.0/4       reserved
-            if (bytes[0] >= 240) return false;
-        }
-        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            // IPv6 unique local fc00::/7
-            if ((bytes[0] & 0xFE) == 0xFC) return false;
-            // IPv4-mapped IPv6: recurse on the embedded IPv4 address
-            if (ip.IsIPv4MappedToIPv6) return IsPublicIp(ip.MapToIPv4());
-        }
-
-        return true;
+            AddressFamily.InterNetwork => IsPublicIpv4(ip.GetAddressBytes()),
+            AddressFamily.InterNetworkV6 => IsPublicIpv6(ip.GetAddressBytes()),
+            _ => false,
+        };
     }
+
+    private static bool IsPublicIpv4(byte[] b) => !(
+        b[0] is 0 or 10 or 127                          // "this network", private, loopback
+        || (b[0] == 100 && (b[1] & 0xC0) == 64)         // 100.64.0.0/10     CGNAT
+        || (b[0] == 169 && b[1] == 254)                 // 169.254.0.0/16    link-local, cloud metadata
+        || (b[0] == 172 && b[1] is >= 16 and < 32)      // 172.16.0.0/12     private
+        || (b[0] == 192 && b[1] == 0 && b[2] is 0 or 2) // 192.0.0.0/24 IETF, 192.0.2.0/24 documentation
+        || (b[0] == 192 && b[1] == 88 && b[2] == 99)    // 192.88.99.0/24    6to4 relay
+        || (b[0] == 192 && b[1] == 168)                 // 192.168.0.0/16    private
+        || (b[0] == 198 && (b[1] & 0xFE) == 18)         // 198.18.0.0/15     benchmarking
+        || (b[0] == 198 && b[1] == 51 && b[2] == 100)   // 198.51.100.0/24   documentation
+        || (b[0] == 203 && b[1] == 0 && b[2] == 113)    // 203.0.113.0/24    documentation
+        || b[0] >= 224);                                // multicast and reserved
+
+    /// <summary>
+    /// Only global unicast (2000::/3) without its special ranges. Listing what to allow leaves out the forms that
+    /// carry an IPv4 address inside them (compatible, NAT64, 6to4, Teredo), which would reach private hosts.
+    /// </summary>
+    private static bool IsPublicIpv6(byte[] b) =>
+        (b[0] & 0xE0) == 0x20
+        && !(b[0] == 0x20 && b[1] == 0x01 && (b[2] & 0xFE) == 0)    // 2001::/23      IETF, including Teredo
+        && !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) // 2001:db8::/32 documentation
+        && !(b[0] == 0x20 && b[1] == 0x02)                          // 2002::/16      6to4
+        && !(b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0);   // 3fff::/20      documentation
 }

@@ -282,9 +282,13 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 - Env var: `EnableShutdown`
 - Purpose: When `true`, exposes a **Shut Down** action in the web UI
   that an authenticated user can trigger to stop the service cleanly.
+  It also stops the server a few seconds after the last tab closes, but
+  only for a browser on the server machine that opened the app as
+  `localhost` (or `127.0.0.1` / `[::1]`).
 - Notes: Intended for the desktop / double-click-the-EXE use case.
   **Do not enable in multi-user or server deployments** — it would
-  let any authenticated user shut the service down.
+  let any authenticated user shut the service down. The Docker image
+  sets it to `false`.
 
 ### `OpenBrowser`
 
@@ -310,12 +314,11 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 - Default: `[]`
 - Env var: `Admins__0=you@example.com`
 - Purpose: Emails whose accounts are granted the `Admin` role on
-  login. The role is stamped into the JWT at login time.
-- Notes: Role is applied per-login. Adding someone to this list
-  doesn't affect an already-signed-in session — they have to sign
-  out and back in. Removing someone means their next-issued token
-  won't carry admin. See `docs/ADMIN.md` for the authorisation
-  semantics.
+  login. The role is stamped into the JWT at login and on each token
+  refresh. Upper and lower case don't matter.
+- Notes: A change to this list reaches a signed-in session at its next
+  token refresh, within 15 minutes (the access-token lifetime). See
+  `docs/ADMIN.md` for the authorisation semantics.
 
 ## Email
 

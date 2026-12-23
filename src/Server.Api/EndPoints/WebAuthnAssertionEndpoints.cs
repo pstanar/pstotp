@@ -5,8 +5,10 @@ using Fido2NetLib.Objects;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
+using PsTotp.Server.Domain;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
+using PsTotp.Server.Infrastructure.Services;
 
 namespace PsTotp.Server.Api.EndPoints;
 
@@ -26,7 +28,8 @@ public static partial class WebAuthnAssertionEndpoints
 
         if (!string.IsNullOrEmpty(request.Email))
         {
-            var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
+            var email = EmailAddress.Normalize(request.Email);
+            var user = await db.Users.FindByEmailAsync(email);
             if (user != null)
                 userId = user.Id;
         }
@@ -183,15 +186,15 @@ public static partial class WebAuthnAssertionEndpoints
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
         // Sync role from config
-        var adminEmails = configuration.GetSection("Admins").Get<string[]>() ?? [];
-        var shouldBeAdmin = adminEmails.Contains(user.Email, StringComparer.OrdinalIgnoreCase);
-        user.Role = shouldBeAdmin ? UserRole.Admin : UserRole.User;
+        user.Role = AdminList.RoleFor(configuration, user.Email);
 
         if (request.Device is null)
             return Results.BadRequest(new { Error = "Device information required for login" });
+        if (SignInGuard.CheckDevice(request.Device) is { } badDevice)
+            return badDevice;
 
         var device = await LoginHelper.MatchOrCreateDevice(db, user.Id, request.Device);
-        device!.LastSeenAt = DateTime.UtcNow;
+        device.LastSeenAt = DateTime.UtcNow;
         user.LastLoginAt = DateTime.UtcNow;
 
         var roleStr = user.Role == UserRole.Admin ? Application.SharedConstants.AdminRole : null;
