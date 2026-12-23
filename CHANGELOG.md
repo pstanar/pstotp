@@ -37,6 +37,7 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - A new device is registered when its password sign-in succeeds, not when it starts. Sign-in and recovery answer the
   same way for every email, and limit the length of emails and device details. This comes with a migration
   (`LoginSessionDevice`); a sign-in that is under way during the upgrade has to be started again.
+- The icon proxy refuses more special-purpose address ranges.
 - **Password reset without SMTP works differently.** The server no longer puts the reset code in the response, so the
   page can't show it. Whoever runs the server prints it with the new `--show-reset-code EMAIL` command (see
   `docs/ADMIN.md`). The one exception is a request from the server machine itself, not through a proxy, to a server
