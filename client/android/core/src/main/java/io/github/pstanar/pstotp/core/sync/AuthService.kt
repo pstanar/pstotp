@@ -32,7 +32,6 @@ import io.github.pstanar.pstotp.core.model.api.RecoveryDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
 import io.github.pstanar.pstotp.core.model.api.RecoveryRedeemResponse
 import java.security.KeyPair
-import java.security.PrivateKey
 import java.util.Base64
 
 /**
@@ -44,7 +43,7 @@ import java.util.Base64
  * 3. Derive password verifier via Argon2id + HKDF
  * 4. Compute client proof (HMAC-SHA256)
  * 5. Complete login → receive tokens + envelopes
- * 6. Decrypt vault key from envelope
+ * 6. Decrypt vault key from the password envelope
  */
 class AuthService(
     private val context: android.content.Context,
@@ -252,9 +251,12 @@ class AuthService(
             return LoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
         }
 
-        // Step 7: Decrypt vault key from envelopes
-        val serverVaultKey = decryptVaultKey(result.envelopes, authKey, ecdhKeyPair.private)
-            ?: return LoginResult.Error("No envelope available to decrypt vault key")
+        // Step 7: Decrypt the vault key
+        val serverVaultKey = openPasswordEnvelope(result.envelopes, authKey)
+        if (serverVaultKey == null) {
+            discardSession()
+            return LoginResult.Error("No envelope available to decrypt vault key")
+        }
 
         persistSession(serverUrl, result.userId, result.device.deviceId, email)
 
@@ -359,13 +361,8 @@ class AuthService(
         val salt = Base64.getDecoder().decode(kdf.salt)
 
         val authKey = Argon2.hash(password, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
-        val envelopeKey = KeyDerivation.deriveEnvelopeKey(authKey)
-
-        val vaultKey = try {
-            EnvelopeHelper.decrypt(envelopeKey, envelopes.password!!)
-        } catch (_: Exception) {
-            return PasskeyLoginResult.Error("Incorrect password")
-        }
+        val vaultKey = openPasswordEnvelope(envelopes, authKey)
+            ?: return PasskeyLoginResult.Error("Incorrect password")
 
         persistSession(serverUrl, userId, deviceId, email)
         // A device that already has local accounts keeps them: they move to the account's key (as in login).
@@ -696,15 +693,16 @@ class AuthService(
     suspend fun verifyEmail(registrationSessionId: String, code: String) =
         authApi.verifyEmail(registrationSessionId, code)
 
-    suspend fun logout() {
-        // Best-effort server logout — always clean up local state even if network fails
-        try {
-            authApi.logout()
-        } catch (_: Exception) { }
-
+    /** Ends the session on the server (best effort) and forgets its tokens. */
+    private suspend fun discardSession() {
+        authApi.logout()
         apiClient.clearTokens()
         SecureStore.remove(context, SecureStore.ACCESS_TOKEN)
         SecureStore.remove(context, SecureStore.REFRESH_TOKEN)
+    }
+
+    suspend fun logout() {
+        discardSession()
 
         db.withTransaction {
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
@@ -763,33 +761,19 @@ class AuthService(
         SecureStore.set(context, SecureStore.ECDH_PRIVATE_KEY, Base64.getEncoder().encodeToString(privBytes))
     }
 
-    private fun decryptVaultKey(
-        envelopes: io.github.pstanar.pstotp.core.model.api.LoginEnvelopes?,
-        authKey: ByteArray,
-        devicePrivateKey: PrivateKey,
-    ): ByteArray? {
-        if (envelopes == null) return null
-
-        // Try device envelope first (ECDH)
-        envelopes.device?.let { envelope ->
-            try {
-                return Ecdh.unpackDeviceEnvelope(envelope.ciphertext, envelope.nonce, devicePrivateKey)
-            } catch (_: Exception) {
-                // Fall through to password envelope
-            }
+    /**
+     * The vault key from the password envelope, or null when it is missing or doesn't open.
+     *
+     * Only the password proves where the key came from. A device envelope can be made by anyone who knows the
+     * device's public key, so its key must never replace the local one.
+     */
+    private fun openPasswordEnvelope(envelopes: LoginEnvelopes?, authKey: ByteArray): ByteArray? {
+        val envelope = envelopes?.password ?: return null
+        return try {
+            EnvelopeHelper.decrypt(KeyDerivation.deriveEnvelopeKey(authKey), envelope)
+        } catch (_: Exception) {
+            null
         }
-
-        // Fall back to password envelope
-        envelopes.password?.let { envelope ->
-            try {
-                val envelopeKey = KeyDerivation.deriveEnvelopeKey(authKey)
-                return EnvelopeHelper.decrypt(envelopeKey, envelope)
-            } catch (_: Exception) {
-                // Both envelopes failed
-            }
-        }
-
-        return null
     }
 
     private suspend fun rebuildDeviceEnvelope(vaultKey: ByteArray, keyPair: KeyPair) {

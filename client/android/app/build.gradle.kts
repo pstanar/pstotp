@@ -33,6 +33,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = gitVersionName(fallback = "1.0.0")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -185,4 +186,10 @@ dependencies {
 
     // Core Android
     implementation("androidx.core:core-ktx:1.19.0")
+
+    // Device tests (they need Argon2, which is a native library)
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver3:5.4.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.room:room-runtime:2.8.4")
 }

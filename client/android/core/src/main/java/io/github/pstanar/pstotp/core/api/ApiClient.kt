@@ -28,8 +28,15 @@ import javax.net.ssl.SSLException
  */
 class ApiClient(baseUrl: String) {
 
-    /** Base URL without trailing slash (e.g., "https://totp.example.com/api"). */
+    /**
+     * Base URL without trailing slash (e.g., "https://totp.example.com/api"). Changing it drops the tokens: they belong
+     * to the server that issued them, and must not be sent to another one.
+     */
     var baseUrl: String = baseUrl.trimEnd('/')
+        set(value) {
+            if (value != field) clearTokens()
+            field = value
+        }
 
     var accessToken: String? = null
     var refreshToken: String? = null

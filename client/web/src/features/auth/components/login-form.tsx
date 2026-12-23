@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiClient } from "@/lib/api-client";
 import {
   derivePasswordAuthKey,
   derivePasswordVerifier,
@@ -72,6 +72,20 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       const proof = await computeClientProof(verifier, nonce, challenge.loginSessionId);
       const result = await completeLogin(challenge.loginSessionId, toBase64(proof));
 
+      // Only the password envelope proves where the vault key came from: a device envelope can be made by anyone
+      // who knows the device's public key.
+      let vaultKey: Uint8Array | null = null;
+      if (result.envelopes?.password) {
+        const envelopeKey = await derivePasswordEnvelopeKey(passwordAuthKey);
+        vaultKey = await decryptPasswordEnvelope(envelopeKey, result.envelopes.password).catch(() => null);
+      }
+      if (!vaultKey && result.device.status !== "pending") {
+        await apiClient.logout();
+        setStatus("idle");
+        setError("The server did not send a key that opens your vault.");
+        return;
+      }
+
       loginStore({
         userId: result.userId!,
         email,
@@ -81,23 +95,11 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       });
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 
-      let vaultKey: Uint8Array | null = null;
-      let usedPasswordEnvelope = false;
-      if (result.envelopes?.password) {
-        const envelopeKey = await derivePasswordEnvelopeKey(passwordAuthKey);
-        vaultKey = await decryptPasswordEnvelope(envelopeKey, result.envelopes.password);
-        usedPasswordEnvelope = true;
-      } else if (result.envelopes?.device) {
-        vaultKey = await tryDecryptDeviceEnvelope(result.device.deviceId, result.envelopes.device);
-      }
-
       if (vaultKey) {
         setVaultKey(vaultKey);
         const entries = await fetchAndDecryptVault(vaultKey);
         unlock(entries);
-        if (usedPasswordEnvelope) {
-          rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);
-        }
+        rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);
       }
 
       setStatus("idle");

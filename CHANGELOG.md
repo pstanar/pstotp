@@ -37,6 +37,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - A new device is registered when its password sign-in succeeds, not when it starts. Sign-in and recovery answer the
   same way for every email, and limit the length of emails and device details. This comes with a migration
   (`LoginSessionDevice`); a sign-in that is under way during the upgrade has to be started again.
+- Signing in with a password takes the vault key from the password envelope only (web and Android). A sign-in
+  that can't open it ends the session, and Android drops its tokens when the server address changes.
 - The icon proxy refuses more special-purpose address ranges.
 - The server sends a Content-Security-Policy and other security headers, and the app can't be shown in a frame. Icons
   given as a URL are downloaded by the server only, so the server has to be able to reach them.
