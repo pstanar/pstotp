@@ -20,9 +20,12 @@ Admin is a role attached to user accounts, set via configuration:
 ```
 
 Add the email addresses of every admin to this array. The role is
-applied to a user record **on login**, not on each request: if someone
-is added to the list while they are signed in, they won't see the admin
-UI until they sign out and back in.
+applied to a user record **on login and on every token refresh**, not on
+each request: a change to the list reaches a signed-in session at its
+next refresh. Access tokens last 15 minutes, so that is how long a
+removed admin can keep the role. The web UI only learns the role at
+sign-in, so the Admin tab appears or disappears after signing out and
+back in.
 
 There is no "first run" bootstrap flow — you make yourself admin by
 putting your own email in the config before (or after) registering the
@@ -40,9 +43,9 @@ non-admin accounts.
 not a security boundary. Every admin endpoint is mapped under a route
 group with `.RequireAuthorization(AdminPolicy)`, where `AdminPolicy` is
 `RequireRole("Admin")`. The role claim is stamped into the JWT by the
-server at login from the `Admins` config array — the client can't forge
-it, and removing a user from `Admins` means their next-issued token
-won't carry the role. A non-admin who unhides the Admin tab in DevTools
+server at login and refresh from the `Admins` config array — the client
+can't forge it, and removing a user from `Admins` means their next-issued
+token won't carry the role. A non-admin who unhides the Admin tab in DevTools
 can see the components, but every action they trigger returns 403 from
 the server without running the handler.
 

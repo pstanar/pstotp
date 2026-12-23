@@ -89,6 +89,8 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
         // Revoke old token
         stored.RevokedAt = DateTime.UtcNow;
 
+        // Re-read on every refresh: a session can outlive a change to the Admins setting by weeks
+        stored.User.Role = AdminList.RoleFor(configuration, stored.User.Email);
         var roleStr = stored.User.Role == UserRole.Admin ? Application.SharedConstants.AdminRole : null;
         var accessToken = GenerateAccessToken(stored.UserId, stored.User.Email, stored.DeviceId, roleStr);
         var (newRefreshToken, newTokenId) = await GenerateRefreshTokenAsync(stored.UserId, stored.DeviceId);

@@ -117,7 +117,7 @@ public static class LoginEndpoints
         if (user.DisabledAt.HasValue)
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
-        user.Role = AdminList.Contains(configuration, user.Email) ? UserRole.Admin : UserRole.User;
+        user.Role = AdminList.RoleFor(configuration, user.Email);
 
         user.LastLoginAt = DateTime.UtcNow;
 

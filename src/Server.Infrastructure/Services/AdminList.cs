@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using PsTotp.Server.Domain;
+using PsTotp.Server.Domain.Entities;
 
 namespace PsTotp.Server.Infrastructure.Services;
 
@@ -13,4 +14,8 @@ public static class AdminList
     public static bool Contains(IConfiguration configuration, string storedEmail) =>
         (configuration.GetSection("Admins").Get<string[]>() ?? [])
             .Any(admin => string.Equals(EmailAddress.Normalize(admin), storedEmail, StringComparison.Ordinal));
+
+    /// <summary>The role the account with this stored email has under the current setting.</summary>
+    public static UserRole RoleFor(IConfiguration configuration, string storedEmail) =>
+        Contains(configuration, storedEmail) ? UserRole.Admin : UserRole.User;
 }

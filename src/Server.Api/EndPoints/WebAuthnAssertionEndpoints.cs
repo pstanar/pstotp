@@ -186,7 +186,7 @@ public static partial class WebAuthnAssertionEndpoints
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
         // Sync role from config
-        user.Role = AdminList.Contains(configuration, user.Email) ? UserRole.Admin : UserRole.User;
+        user.Role = AdminList.RoleFor(configuration, user.Email);
 
         if (request.Device is null)
             return Results.BadRequest(new { Error = "Device information required for login" });
