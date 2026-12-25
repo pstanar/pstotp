@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -24,6 +25,8 @@ import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
 import io.github.pstanar.pstotp.ui.theme.PsTotpTheme
 import io.github.pstanar.pstotp.util.AppLifecycleObserver
+import io.github.pstanar.pstotp.util.LocalServerAccessGate
+import io.github.pstanar.pstotp.util.rememberLocalNetworkGate
 
 class MainActivity : FragmentActivity() {
 
@@ -111,12 +114,16 @@ class MainActivity : FragmentActivity() {
 
                         PasswordResetPrompt(navController, authViewModel, isUnlocked)
 
-                        AppNavGraph(
-                            navController = navController,
-                            startDestination = startDestination,
-                            viewModel = viewModel,
-                            authViewModel = authViewModel,
-                        )
+                        CompositionLocalProvider(
+                            LocalServerAccessGate provides rememberLocalNetworkGate(this@MainActivity),
+                        ) {
+                            AppNavGraph(
+                                navController = navController,
+                                startDestination = startDestination,
+                                viewModel = viewModel,
+                                authViewModel = authViewModel,
+                            )
+                        }
                     }
                 }
             }

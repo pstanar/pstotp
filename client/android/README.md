@@ -135,6 +135,10 @@ specific gotchas:
   alias for the host" address) as the server URL host. On a physical
   device connected over Wi-Fi, use the host machine's LAN IP instead
   (`ipconfig` / `ifconfig`).
+- **Local network permission (Android 17+).** The app asks for "Nearby
+  devices" before it contacts a local address, `10.0.2.2` included. To
+  test without it, use loopback: `adb reverse tcp:5000 tcp:5000` and
+  `http://127.0.0.1:5000/api`.
 - **Server URL format.** In the Connect Server screen, enter the URL
   with `/api` on the end — e.g. `http://10.0.2.2:5000/api`. The Android
   `ApiClient` appends endpoint paths to that base.

@@ -44,6 +44,7 @@ import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.util.CredentialManagerHelper
+import io.github.pstanar.pstotp.util.LocalServerAccessGate
 import io.github.pstanar.pstotp.util.PasskeyCancelledException
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +59,7 @@ fun ConnectServerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val networkGate = LocalServerAccessGate.current
 
     var serverUrl by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -85,6 +87,43 @@ fun ConnectServerScreen(
     // Passkey ceremony in progress
     var passkeyLoading by remember { mutableStateOf(false) }
     var passkeyError by remember { mutableStateOf<String?>(null) }
+
+    fun signInWithPasskey() {
+        passkeyLoading = true
+        authViewModel.clearError()
+        scope.launch {
+            try {
+                val webAuthnApi = authViewModel.webAuthnApi
+                authViewModel.apiClient.baseUrl = serverUrl.trim().trimEnd('/')
+                val begin = webAuthnApi.beginAssertion(email = email.trim())
+                val helper = CredentialManagerHelper(context as Activity)
+                val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
+                passkeyLoading = false
+                authViewModel.passkeyLogin(
+                    serverUrl = serverUrl.trim(),
+                    email = email.trim(),
+                    ceremonyId = begin.ceremonyId,
+                    assertionResponseJson = assertionJson,
+                    unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
+                    onSuccess = {
+                        authViewModel.syncNow()
+                        onConnected()
+                    },
+                    onNeedPassword = { envelopes, userId, deviceId ->
+                        needPasswordEnvelopes = envelopes
+                        needPasswordUserId = userId
+                        needPasswordDeviceId = deviceId
+                        password = ""
+                    },
+                )
+            } catch (e: PasskeyCancelledException) {
+                passkeyLoading = false
+            } catch (e: Exception) {
+                passkeyLoading = false
+                passkeyError = e.message ?: "Passkey login failed"
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -246,22 +285,24 @@ fun ConnectServerScreen(
                             authViewModel.setError("Vault is locked. Unlock it first.")
                             return@Button
                         }
-                        authViewModel.connect(
-                            serverUrl = serverUrl.trim(),
-                            email = email.trim(),
-                            password = password,
-                            vaultKey = vaultKey,
-                            // When joining an existing account the server's
-                            // key differs from the local setup key; adopt it
-                            // so decryption of synced entries succeeds. Gating
-                            // onSuccess on this lets AuthViewModel refuse to
-                            // flip to Connected if the key doesn't decrypt.
-                            unlockVault = { serverVaultKey -> vaultViewModel.unlockWithKey(serverVaultKey) },
-                            onSuccess = {
-                                authViewModel.syncNow()
-                                onConnected()
-                            },
-                        )
+                        networkGate.run(serverUrl) {
+                            authViewModel.connect(
+                                serverUrl = serverUrl.trim(),
+                                email = email.trim(),
+                                password = password,
+                                vaultKey = vaultKey,
+                                // When joining an existing account the server's
+                                // key differs from the local setup key; adopt it
+                                // so decryption of synced entries succeeds. Gating
+                                // onSuccess on this lets AuthViewModel refuse to
+                                // flip to Connected if the key doesn't decrypt.
+                                unlockVault = { serverVaultKey -> vaultViewModel.unlockWithKey(serverVaultKey) },
+                                onSuccess = {
+                                    authViewModel.syncNow()
+                                    onConnected()
+                                },
+                            )
+                        }
                     },
                     enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank() && email.isNotBlank() && password.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
@@ -281,40 +322,7 @@ fun ConnectServerScreen(
 
                 OutlinedButton(
                     onClick = {
-                        passkeyLoading = true
-                        authViewModel.clearError()
-                        scope.launch {
-                            try {
-                                val webAuthnApi = authViewModel.webAuthnApi
-                                authViewModel.apiClient.baseUrl = serverUrl.trim().trimEnd('/')
-                                val begin = webAuthnApi.beginAssertion(email = email.trim())
-                                val helper = CredentialManagerHelper(context as Activity)
-                                val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
-                                passkeyLoading = false
-                                authViewModel.passkeyLogin(
-                                    serverUrl = serverUrl.trim(),
-                                    email = email.trim(),
-                                    ceremonyId = begin.ceremonyId,
-                                    assertionResponseJson = assertionJson,
-                                    unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
-                                    onSuccess = {
-                                        authViewModel.syncNow()
-                                        onConnected()
-                                    },
-                                    onNeedPassword = { envelopes, userId, deviceId ->
-                                        needPasswordEnvelopes = envelopes
-                                        needPasswordUserId = userId
-                                        needPasswordDeviceId = deviceId
-                                        password = ""
-                                    },
-                                )
-                            } catch (e: PasskeyCancelledException) {
-                                passkeyLoading = false
-                            } catch (e: Exception) {
-                                passkeyLoading = false
-                                passkeyError = e.message ?: "Passkey login failed"
-                            }
-                        }
+                        networkGate.run(serverUrl) { signInWithPasskey() }
                     },
                     enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank() && email.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
@@ -330,7 +338,7 @@ fun ConnectServerScreen(
                 }
 
                 TextButton(
-                    onClick = { if (serverUrl.isNotBlank()) onRegister(serverUrl.trim()) },
+                    onClick = { networkGate.run(serverUrl) { onRegister(serverUrl.trim()) } },
                     enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -338,7 +346,7 @@ fun ConnectServerScreen(
                 }
 
                 TextButton(
-                    onClick = { if (serverUrl.isNotBlank()) onRecover(serverUrl.trim()) },
+                    onClick = { networkGate.run(serverUrl) { onRecover(serverUrl.trim()) } },
                     enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

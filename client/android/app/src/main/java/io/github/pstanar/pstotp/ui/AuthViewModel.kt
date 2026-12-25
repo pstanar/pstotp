@@ -23,6 +23,7 @@ import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
 import io.github.pstanar.pstotp.core.sync.SyncResult
 import io.github.pstanar.pstotp.core.sync.SyncService
+import io.github.pstanar.pstotp.util.LocalNetworkPermission
 
 /**
  * ViewModel for server authentication and sync state.
@@ -42,6 +43,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 ),
             )
         }
+        unreachableHint = { url -> LocalNetworkPermission.blockedMessage(application, url) }
     }
     private val authApi = AuthApi(apiClient)
     private val vaultApi = VaultApi(apiClient)
