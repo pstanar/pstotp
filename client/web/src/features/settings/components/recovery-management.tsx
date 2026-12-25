@@ -36,6 +36,7 @@ export function RecoveryManagement() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) setError("Incorrect password.");
       else if (err instanceof ApiError && err.status === 429) setError("Too many attempts. Please try again later.");
+      else if (err instanceof ApiError) setError(err.message);
       else setError("Failed to regenerate recovery codes.");
       setStatus("confirm");
     }
