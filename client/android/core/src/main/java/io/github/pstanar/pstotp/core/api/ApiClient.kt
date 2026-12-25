@@ -50,6 +50,9 @@ class ApiClient(baseUrl: String) {
     /** Called after token refresh so callers can persist new tokens to SecureStore. */
     var onTokensRefreshed: ((access: String, refresh: String) -> Unit)? = null
 
+    /** Explains why the server at this URL can't be reached, when the app knows. Called on a background thread. */
+    var unreachableHint: ((baseUrl: String) -> String?)? = null
+
     private val refreshMutex = Mutex()
 
     private val _passwordResetRequired = MutableStateFlow(false)
@@ -191,7 +194,7 @@ class ApiClient(baseUrl: String) {
         val response = try {
             client.newCall(request).execute()
         } catch (e: IOException) {
-            throw NetworkException(friendlyNetworkMessage(e), e)
+            throw NetworkException(networkMessage(e), e)
         }
         val responseBody = response.body.string()
 
@@ -214,6 +217,10 @@ class ApiClient(baseUrl: String) {
 
     private fun errorMessage(response: Response, body: String?): String =
         buildErrorMessage(response.code, response.body.contentType()?.subtype, body)
+
+    /** A TLS failure means the server was reached, so the hint doesn't apply to it. */
+    internal fun networkMessage(e: IOException): String =
+        (if (e is SSLException) null else unreachableHint?.invoke(baseUrl)) ?: friendlyNetworkMessage(e)
 
     private fun friendlyNetworkMessage(e: IOException): String = when (e) {
         is UnknownHostException -> "Server not found. Check the URL and your connection."
