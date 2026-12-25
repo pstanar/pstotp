@@ -56,21 +56,14 @@ public static class RecoveryFlowEndpoints
             salt = Convert.FromBase64String(kdfConfig.Salt);
         }
 
-        var candidates = await db.RecoveryCodes.Where(c =>
-            c.UserId == user.Id && c.UsedAt == null && c.ReplacedAt == null).ToListAsync();
+        var codes = await db.RecoveryCodes.Where(c => c.UserId == user.Id && c.ReplacedAt == null).ToListAsync();
+        var candidates = codes.Where(c => c.UsedAt == null).ToList();
 
         // The code that started the active recovery resumes it, for a client that lost the session ID. That is the
         // code used last, since there is one recovery at a time.
-        RecoveryCode? startingCode = null;
-        if (activeSession is not null)
-        {
-            startingCode = await db.RecoveryCodes
-                .Where(c => c.UserId == user.Id && c.UsedAt != null && c.ReplacedAt == null)
-                .OrderByDescending(c => c.UsedAt)
-                .FirstOrDefaultAsync();
-            if (startingCode is not null)
-                candidates.Insert(0, startingCode);
-        }
+        var startingCode = activeSession is null ? null : codes.Where(c => c.UsedAt != null).MaxBy(c => c.UsedAt);
+        if (startingCode is not null)
+            candidates.Insert(0, startingCode);
 
         RecoveryCode? matchingCode = null;
         foreach (var code in candidates)
@@ -95,10 +88,13 @@ public static class RecoveryFlowEndpoints
         if (activeSession is not null)
         {
             // The password alone must not lead to the session: it opens the recovery envelope.
-            if (matchingCode != startingCode)
+            if (matchingCode.UsedAt is null)
                 return Results.Conflict(new
                 {
-                    Error = "A recovery is already in progress. To continue it, enter the recovery code it was started with.",
+                    Error = startingCode is not null
+                        ? "A recovery is already in progress. To continue it, enter the recovery code it was started with."
+                        : "A recovery is already in progress, but the recovery codes have been replaced since it started. "
+                          + "Ask the administrator to cancel it, or wait until it expires.",
                 });
 
             return await ResumeAsync(db, audit, httpContext, transaction, activeSession);

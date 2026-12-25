@@ -314,9 +314,9 @@ Lifecycle:
 
 1. User submits a recovery code → server hashes it (Argon2id) against
    the user's stored slots. On match, a `RecoverySession` is created.
-   Entering the same code again (with the password) resumes it: the
-   session is listed as cancelled and a new one takes over its hold
-   and expiry.
+   Entering the same code again (with the password) resumes it: a
+   new session takes over the hold and expiry, and the old one is
+   cancelled, so it no longer shows in the user's detail panel.
 2. The session enters a **hold period** before material is released —
    24 hours by default, configurable via `Recovery:HoldPeriodHours`.
    The hold exists so that a legitimate owner who didn't initiate the

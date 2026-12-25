@@ -21,10 +21,10 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task The_Same_Code_Resumes_Without_Restarting_The_Hold()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
         var before = await GetSessionAsync(first);
 
-        var resumed = await StartAsync(email);
+        var resumed = await StartRecoveryAsync(email);
 
         var after = await GetSessionAsync(resumed);
         Assert.AreEqual(before.ReleaseEarliestAt, after.ReleaseEarliestAt);
@@ -45,22 +45,22 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task Resuming_Retires_The_Earlier_Session_Id()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
 
-        var resumed = await StartAsync(email);
+        var resumed = await StartRecoveryAsync(email);
 
         Assert.AreNotEqual(first, resumed);
-        Assert.AreEqual(HttpStatusCode.NotFound, (await GetMaterialAsync(first)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await GetRecoveryMaterialAsync(first)).StatusCode);
     }
 
     [TestMethod]
     public async Task Resuming_Asks_For_The_Passkey_Again()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
         await UpdateSessionAsync(first, s => { s.RequiresWebAuthn = true; s.WebAuthnCompleted = true; });
 
-        var resumed = await StartAsync(email);
+        var resumed = await StartRecoveryAsync(email);
 
         Assert.AreEqual("webauthn_required", await GetMaterialStatusAsync(resumed));
     }
@@ -69,12 +69,12 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task Resuming_On_Another_Device_After_The_Release_Sets_Up_That_Device()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
         await UpdateSessionAsync(first, s => s.ReleaseEarliestAt = DateTime.UtcNow.AddMinutes(-1));
         Assert.AreEqual("ready", await GetMaterialStatusAsync(first, NewDeviceKey()));
         var abandoned = (await GetSessionAsync(first)).ReplacementDeviceId;
 
-        var resumed = await StartAsync(email);
+        var resumed = await StartRecoveryAsync(email);
         var key = NewDeviceKey();
         Assert.AreEqual("ready", await GetMaterialStatusAsync(resumed, key));
 
@@ -91,9 +91,9 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task A_Different_Unused_Code_Is_Refused_And_Not_Spent()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
 
-        var response = await RedeemAsync(email, TestDataHelper.TestRecoveryCodes[1]);
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[1]);
 
         Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
         Assert.DoesNotContain(first.ToString(), await response.Content.ReadAsStringAsync(TestContext.CancellationToken));
@@ -104,14 +104,42 @@ public class RecoveryResumeTests : IntegrationTestBase
                 c => c.User.Email == email && c.UsedAt != null, TestContext.CancellationToken));
     }
 
+    /// <summary>The code it was started with is gone then, so the answer must not ask for it.</summary>
+    [TestMethod]
+    public async Task After_New_Codes_Were_Generated_The_Refusal_Does_Not_Ask_For_The_Old_One()
+    {
+        var email = NewEmail();
+        var (result, _) = await RegisterTestUserAsync(email);
+        await StartRecoveryAsync(email);
+        var userId = Guid.Parse(result.UserId);
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            await db.RecoveryCodes.Where(c => c.UserId == userId).ExecuteUpdateAsync(
+                s => s.SetProperty(c => c.ReplacedAt, DateTime.UtcNow), TestContext.CancellationToken);
+            db.RecoveryCodes.Add(new RecoveryCode
+            {
+                Id = Guid.NewGuid(), UserId = userId, CodeHash = TestDataHelper.TestRecoveryCodeHashes[2], CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(TestContext.CancellationToken);
+        }
+
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[2]);
+
+        Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(TestContext.CancellationToken);
+        Assert.Contains("have been replaced", body);
+        Assert.DoesNotContain("started with", body);
+    }
+
     [TestMethod]
     public async Task A_Code_Spent_On_An_Earlier_Recovery_Does_Not_Resume()
     {
         var email = await RegisterAsync();
-        await UpdateSessionAsync(await StartAsync(email), s => s.Status = RecoverySessionStatus.Cancelled);
-        var second = await StartAsync(email, 1);
+        await UpdateSessionAsync(await StartRecoveryAsync(email), s => s.Status = RecoverySessionStatus.Cancelled);
+        var second = await StartRecoveryAsync(email, 1);
 
-        var response = await RedeemAsync(email, TestDataHelper.TestRecoveryCodes[0]);
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0]);
 
         Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.AreEqual("pending", await GetMaterialStatusAsync(second));
@@ -121,19 +149,19 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task A_Spent_Code_Does_Not_Start_A_New_Recovery()
     {
         var email = await RegisterAsync();
-        await UpdateSessionAsync(await StartAsync(email), s => s.Status = RecoverySessionStatus.Cancelled);
+        await UpdateSessionAsync(await StartRecoveryAsync(email), s => s.Status = RecoverySessionStatus.Cancelled);
 
         Assert.AreEqual(HttpStatusCode.BadRequest,
-            (await RedeemAsync(email, TestDataHelper.TestRecoveryCodes[0])).StatusCode);
+            (await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0])).StatusCode);
     }
 
     [TestMethod]
     public async Task The_Password_Is_Still_Needed_To_Resume()
     {
         var email = await RegisterAsync();
-        var first = await StartAsync(email);
+        var first = await StartRecoveryAsync(email);
 
-        var response = await RedeemAsync(email, TestDataHelper.TestRecoveryCodes[0], wrongPassword: true);
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0], wrongPassword: true);
 
         Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.AreEqual("pending", await GetMaterialStatusAsync(first));
@@ -144,18 +172,16 @@ public class RecoveryResumeTests : IntegrationTestBase
     public async Task Guessing_The_Code_Of_A_Running_Recovery_Is_Rate_Limited()
     {
         var email = await RegisterAsync();
-        await StartAsync(email);
+        await StartRecoveryAsync(email);
 
         HttpStatusCode last = default;
         for (var i = 0; i < 4; i++)
-            last = (await RedeemAsync(email, "WRONGCODE" + i)).StatusCode;
+            last = (await RedeemRecoveryCodeAsync(email, "WRONGCODE" + i)).StatusCode;
 
         Assert.AreEqual(HttpStatusCode.TooManyRequests, last);
     }
 
     // --- Helpers ---
-
-    private static string NewDeviceKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(65));
 
     private async Task<string> RegisterAsync()
     {
@@ -164,32 +190,9 @@ public class RecoveryResumeTests : IntegrationTestBase
         return email;
     }
 
-    private async Task<HttpResponseMessage> RedeemAsync(string email, string code, bool wrongPassword = false) =>
-        await Client.PostAsJsonAsync("/api/recovery/codes/redeem", new
-        {
-            email,
-            recoveryCode = code,
-            verifierProof = await GetStepUpProofAsync(email, wrongPassword),
-        }, TestContext.CancellationToken);
-
-    /// <summary>Redeems a code, which has to work, and returns the session ID.</summary>
-    private async Task<Guid> StartAsync(string email, int codeIndex = 0)
-    {
-        var response = await RedeemAsync(email, TestDataHelper.TestRecoveryCodes[codeIndex]);
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken))
-            .GetProperty("recoverySessionId").GetGuid();
-    }
-
-    private Task<HttpResponseMessage> GetMaterialAsync(Guid sessionId, string deviceKey = "") =>
-        Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
-        {
-            replacementDevice = new { deviceName = "Phone", platform = "test", clientType = "mobile", devicePublicKey = deviceKey },
-        }, TestContext.CancellationToken);
-
     private async Task<string?> GetMaterialStatusAsync(Guid sessionId, string deviceKey = "")
     {
-        var response = await GetMaterialAsync(sessionId, deviceKey);
+        var response = await GetRecoveryMaterialAsync(sessionId, deviceKey);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken)).GetProperty("status").GetString();
     }

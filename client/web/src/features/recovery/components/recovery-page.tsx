@@ -49,13 +49,8 @@ export function RecoveryPage() {
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
   const navigate = useNavigate();
 
-  const keepPending = (recovery: PendingRecovery) => {
-    savePendingRecovery(recovery);
-    setPending(recovery);
-  };
-
-  const forgetPending = () => {
-    clearPendingRecovery();
+  const forgetPending = (recovery: PendingRecovery) => {
+    clearPendingRecovery(recovery.sessionId);
     setPending(null);
   };
 
@@ -63,16 +58,17 @@ export function RecoveryPage() {
     e.preventDefault();
     setError(null);
     setStep("processing");
+    let recovery: PendingRecovery | undefined;
     try {
       const { proof, authKey } = await requestStepUpProof(email, password);
       const { recoverySessionId, releaseEarliestAt } = await redeemRecoveryCode(email, recoveryCode, proof);
 
       // The code is spent now, so nothing that goes wrong from here on may lose the session
-      const recovery = { sessionId: recoverySessionId, email, releaseAt: releaseEarliestAt };
-      keepPending(recovery);
+      recovery = { sessionId: recoverySessionId, email, releaseAt: releaseEarliestAt };
+      savePendingRecovery(recovery);
       await continueRecovery(recovery, authKey);
     } catch (err) {
-      showFailure(err);
+      showFailure(err, recovery);
     }
   };
 
@@ -84,19 +80,23 @@ export function RecoveryPage() {
     try {
       if (!(await continueRecovery(pending))) setError("The hold period is not over yet.");
     } catch (err) {
-      showFailure(err);
+      showFailure(err, pending);
     }
   };
 
-  const showFailure = (err: unknown) => {
+  /** @param recovery the recovery that failed, unless it had not started */
+  const showFailure = (err: unknown, recovery?: PendingRecovery) => {
     setStep("input");
-    if (err instanceof ApiError && err.status === 404) {
-      forgetPending();
+    if (recovery && err instanceof ApiError && err.status === 404) {
+      forgetPending(recovery);
       setError(
-        "This recovery is no longer active. If it was continued elsewhere, enter the recovery code it was started with. " +
-        "Otherwise start again with an unused one.",
+        "This recovery is no longer active. If it was completed, sign in with your password. If it was continued " +
+        "elsewhere, enter the recovery code it was started with. Otherwise start again with an unused one.",
       );
-    } else if (err instanceof ApiError && err.status === 401) setError("Invalid email or password.");
+      return;
+    }
+    if (recovery) setPending(recovery);
+    if (err instanceof ApiError && err.status === 401) setError("Invalid email or password.");
     else if (err instanceof ApiError && err.status === 429) setError("Too many attempts. Please try again later.");
     else setError(err instanceof Error ? err.message : "Recovery failed.");
   };
@@ -119,7 +119,9 @@ export function RecoveryPage() {
     }
 
     if (material.status === "pending") {
-      keepPending({ ...recovery, releaseAt: material.releaseEarliestAt ?? recovery.releaseAt });
+      const updated = { ...recovery, releaseAt: material.releaseEarliestAt ?? recovery.releaseAt };
+      savePendingRecovery(updated);
+      setPending(updated);
       setStep("input");
       return false;
     }
@@ -153,7 +155,7 @@ export function RecoveryPage() {
       { ciphertext: devEnvelope.ciphertext, nonce: devEnvelope.nonce, version: 1 },
       toRecoveryDto(newRecoveryEnvelope, codeSet),
     );
-    clearPendingRecovery();
+    clearPendingRecovery(recovery.sessionId);
 
     loginStore({
       userId: completeResult.userId, email: recovery.email, deviceId: replacementDeviceId,
@@ -223,56 +225,52 @@ export function RecoveryPage() {
         <h1 className="text-xl font-bold">Account Recovery</h1>
       </div>
 
-      {pending ? (
-        <form onSubmit={handleContinue} className="space-y-4">
-          <div className="bg-accent rounded-lg p-4 text-center">
-            <p className="text-sm font-medium">Recovery Hold Period</p>
-            <p className="text-muted-foreground mt-1 text-sm">
-              For security, {pending.email} can be recovered after:
+      <form onSubmit={pending ? handleContinue : handleStart} className="space-y-4">
+        {pending ? (
+          <>
+            <div className="bg-accent rounded-lg p-4 text-center">
+              <p className="text-sm font-medium">Recovery Hold Period</p>
+              <p className="text-muted-foreground mt-1 text-sm">
+                For security, {pending.email} can be recovered after:
+              </p>
+              <p className="mt-2 font-mono text-sm font-bold">{new Date(pending.releaseAt).toLocaleString()}</p>
+            </div>
+            <p className="text-muted-foreground text-sm">
+              You can close this page and come back to it in this browser. Elsewhere, enter the same recovery code
+              again, so keep it until you are done.
             </p>
-            <p className="mt-2 font-mono text-sm font-bold">
-              {pending.releaseAt ? new Date(pending.releaseAt).toLocaleString() : "Unknown"}
+          </>
+        ) : (
+          <>
+            <p className="text-muted-foreground text-sm">
+              Enter your email, password, and one of your recovery codes to regain access.
             </p>
-          </div>
-          <p className="text-muted-foreground text-sm">
-            You can close this page and come back to it in this browser. Elsewhere, enter the same recovery code again.
-          </p>
+            <Input id="recovery-email" type="email" required label="Email" value={email}
+              onChange={(e) => setEmail(e.target.value)} disabled={step !== "input"}
+              placeholder="alice@example.com" autoComplete="email" />
+          </>
+        )}
 
-          <Input id="recovery-password" type="password" required label="Password" value={password}
-            onChange={(e) => setPassword(e.target.value)} disabled={step !== "input"} autoComplete="current-password" />
-
-          {error && <p className="text-destructive text-sm">{error}</p>}
-
-          <Button type="submit" disabled={step !== "input"} className="w-full">
-            {STEP_LABELS[step] ?? "Continue Recovery"}
-          </Button>
-          <Button type="button" variant="secondary" disabled={step !== "input"} className="w-full"
-            onClick={() => { forgetPending(); setError(null); }}>
-            Use a recovery code instead
-          </Button>
-        </form>
-      ) : (
-        <form onSubmit={handleStart} className="space-y-4">
-          <p className="text-muted-foreground text-sm">
-            Enter your email, password, and one of your recovery codes to regain access.
-          </p>
-
-          <Input id="recovery-email" type="email" required label="Email" value={email}
-            onChange={(e) => setEmail(e.target.value)} disabled={step !== "input"}
-            placeholder="alice@example.com" autoComplete="email" />
-          <Input id="recovery-password" type="password" required label="Password" value={password}
-            onChange={(e) => setPassword(e.target.value)} disabled={step !== "input"} autoComplete="current-password" />
+        <Input id="recovery-password" type="password" required label="Password" value={password}
+          onChange={(e) => setPassword(e.target.value)} disabled={step !== "input"} autoComplete="current-password" />
+        {!pending && (
           <Input id="recovery-code" type="text" required label="Recovery Code" value={recoveryCode}
             onChange={(e) => setRecoveryCode(e.target.value)} disabled={step !== "input"}
             className="font-mono" placeholder="ABCD1234XY" />
+        )}
 
-          {error && <p className="text-destructive text-sm">{error}</p>}
+        {error && <p className="text-destructive text-sm">{error}</p>}
 
-          <Button type="submit" disabled={step !== "input"} className="w-full">
-            {STEP_LABELS[step] ?? "Recover Account"}
+        <Button type="submit" disabled={step !== "input"} className="w-full">
+          {STEP_LABELS[step] ?? (pending ? "Continue Recovery" : "Recover Account")}
+        </Button>
+        {pending && (
+          <Button type="button" variant="secondary" disabled={step !== "input"} className="w-full"
+            onClick={() => { forgetPending(pending); setError(null); }}>
+            Use a recovery code instead
           </Button>
-        </form>
-      )}
+        )}
+      </form>
     </div>
   );
 }

@@ -41,9 +41,13 @@ R4CB6PMWVY
 - 10 characters each, drawn from a 32-character alphabet that
   deliberately excludes I, O, 0, and 1 so there's no ambiguity when
   you read them back off a sticky note.
-- Each is one-time use. Redeem it once and it's burnt — even if the
-  recovery flow fails mid-way, consider it spent and use a fresh one
-  on retry.
+- Each starts one recovery. **Keep the one you used until that recovery
+  is finished**: until then the same code (with your password) is what
+  continues it, and a different one is refused. Keep it secret too:
+  someone who has both the code and your password could take over the
+  recovery, without waiting if the hold has already passed, unless you
+  have a passkey. After that it's burnt; if the recovery expired or was
+  cancelled, start again with a fresh one.
 - Stored on the server only as **Argon2id hashes**. The server never
   holds the plaintext.
 - Regenerable at any time from **Settings → Recovery Management** on

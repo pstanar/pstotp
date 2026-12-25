@@ -37,6 +37,7 @@ vi.mock("@/features/recovery/api/recovery-api", () => ({
 }));
 
 import { RecoveryPage } from "@/features/recovery/components/recovery-page";
+import { loadPendingRecovery, savePendingRecovery } from "@/features/recovery/utils/pending-recovery";
 import { ApiError } from "@/lib/api-client";
 import { aesGcmEncrypt, derivePasswordAuthKey, deriveRecoveryUnlockKey, fromBase64, generateEcdhKeyPair, generateVaultKey, toBase64 } from "@/lib/crypto";
 import { useAuthStore } from "@/stores/useAuthStore";
@@ -148,10 +149,21 @@ describe("a recovery that waits out the hold", { timeout: 60_000 }, () => {
     mocks.material.mockRejectedValue(new ApiError(404, "Not found"));
     await continueWith(PASSWORD);
 
-    expect(await screen.findByText(/no longer active/)).toBeInTheDocument();
+    expect(await screen.findByText(/no longer active/)).toHaveTextContent(/sign in with your password/);
     expect(screen.getByLabelText("Email")).toHaveValue(EMAIL);
     expect(screen.getByLabelText("Recovery Code")).toBeInTheDocument();
     expect(stored()).not.toContain(SESSION_ID);
+  });
+
+  it("does not take along the one that another tab continued under a new ID", async () => {
+    await startAndReopen();
+    const newer = { sessionId: "newer", email: EMAIL, releaseAt: RELEASE };
+    savePendingRecovery(newer);
+    mocks.material.mockRejectedValue(new ApiError(404, "Not found"));
+    await continueWith(PASSWORD);
+
+    expect(await screen.findByText(/no longer active/)).toBeInTheDocument();
+    expect(loadPendingRecovery()).toEqual(newer);
   });
 
   it("is kept when the server can't be reached", async () => {
@@ -185,6 +197,19 @@ describe("a recovery that waits out the hold", { timeout: 60_000 }, () => {
 });
 
 describe("a recovery without a hold", { timeout: 60_000 }, () => {
+  it("does not mention a hold period", async () => {
+    let release!: (material: unknown) => void;
+    mocks.material.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    await start();
+    await waitFor(() => expect(mocks.material).toHaveBeenCalled(), SLOW);
+
+    expect(screen.queryByText("Recovery Hold Period")).not.toBeInTheDocument();
+    expect(loadPendingRecovery()?.sessionId).toBe(SESSION_ID);
+
+    release(await ready());
+    expect(await screen.findByText("Account Recovered", {}, SLOW)).toBeInTheDocument();
+  });
+
   it("is completed for the session just started", async () => {
     mocks.material.mockResolvedValue(await ready());
     await start();

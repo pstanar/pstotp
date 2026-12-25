@@ -8,14 +8,14 @@ export interface PendingRecovery {
   sessionId: string;
   email: string;
   /** When the server will release the recovery material (ISO 8601). */
-  releaseAt: string | null;
+  releaseAt: string;
 }
 
 export function loadPendingRecovery(): PendingRecovery | null {
   try {
     const { sessionId, email, releaseAt } = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
-    if (typeof sessionId !== "string" || typeof email !== "string") return null;
-    return { sessionId, email, releaseAt: typeof releaseAt === "string" ? releaseAt : null };
+    if (typeof sessionId !== "string" || typeof email !== "string" || typeof releaseAt !== "string") return null;
+    return { sessionId, email, releaseAt };
   } catch {
     return null;
   }
@@ -29,7 +29,9 @@ export function savePendingRecovery(recovery: PendingRecovery) {
   }
 }
 
-export function clearPendingRecovery() {
+/** Forgets the given recovery. Another tab may have continued it under a new ID; that one stays. */
+export function clearPendingRecovery(sessionId: string) {
+  if (loadPendingRecovery()?.sessionId !== sessionId) return;
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {

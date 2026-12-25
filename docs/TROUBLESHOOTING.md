@@ -510,7 +510,9 @@ slot), or the code was already used, or the rate limit hit.
 
 **Fix.** Double-check the code. Audit the `recovery_code_failed` vs
 `recovery_code_redeemed` events — if a redeemed event happened for the
-same code, it was used successfully on a different attempt. If 3
+same code, it was used successfully on a different attempt. A used code
+works again only to continue the recovery it started, while that is
+active; a different code is refused until then without being spent. If 3
 failures already happened in the hour, wait it out.
 
 ### After recovery, other devices can't decrypt the vault

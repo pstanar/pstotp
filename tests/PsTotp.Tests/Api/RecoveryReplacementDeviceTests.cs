@@ -82,7 +82,7 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         Assert.AreEqual(DeviceStatus.Revoked, await GetDeviceStatusAsync(recovery));
         Assert.AreEqual(HttpStatusCode.NotFound, (await CompleteAsync(recovery)).StatusCode);
-        Assert.AreEqual(HttpStatusCode.NotFound, (await GetMaterialAsync(recovery.SessionId, recovery.DeviceKey)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await GetRecoveryMaterialAsync(recovery.SessionId, recovery.DeviceKey)).StatusCode);
         var login = await LoginTestUserAsync(recovery.Email, "Phone", recovery.DeviceKey);
         Assert.AreEqual("pending", login.Device.Status);
         Assert.IsNull(login.Envelopes);
@@ -134,7 +134,7 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
         var response = await recovery.Owner.PostAsync($"/api/devices/{recovery.DeviceId}/{action}", null, TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
 
-        Assert.AreEqual(HttpStatusCode.NotFound, (await GetMaterialAsync(recovery.SessionId, recovery.DeviceKey)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await GetRecoveryMaterialAsync(recovery.SessionId, recovery.DeviceKey)).StatusCode);
         Assert.AreEqual(HttpStatusCode.NotFound, (await CompleteAsync(recovery)).StatusCode);
         Assert.AreEqual(DeviceStatus.Revoked, await GetDeviceStatusAsync(recovery));
         Assert.AreEqual(RecoverySessionStatus.Cancelled, await GetSessionStatusAsync(recovery));
@@ -185,8 +185,6 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
 
     private readonly Dictionary<string, (Guid UserId, HttpClient Owner)> _accounts = [];
 
-    private static string NewDeviceKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(65));
-
     /// <summary>Redeems a code and fetches the material: a recovery that only has to be completed.</summary>
     private async Task<Recovery> StartAsync(string? email = null, string? deviceKey = null, int codeIndex = 0)
     {
@@ -211,28 +209,14 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
             _accounts[email] = account;
         }
 
-        var redeem = await Client.PostAsJsonAsync("/api/recovery/codes/redeem", new
-        {
-            email,
-            recoveryCode = TestDataHelper.TestRecoveryCodes[codeIndex],
-            verifierProof = await GetStepUpProofAsync(email),
-        }, TestContext.CancellationToken);
-        Assert.AreEqual(HttpStatusCode.OK, redeem.StatusCode);
-        var sessionId = (await redeem.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken))
-            .GetProperty("recoverySessionId").GetGuid();
+        var sessionId = await StartRecoveryAsync(email, codeIndex);
 
-        var material = await GetMaterialAsync(sessionId, deviceKey);
+        var material = await GetRecoveryMaterialAsync(sessionId, deviceKey);
         Assert.AreEqual(HttpStatusCode.OK, material.StatusCode);
         var body = await material.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
         Assert.AreEqual("ready", body.GetProperty("status").GetString());
         return new Recovery(email, account.UserId, account.Owner, sessionId, body.GetProperty("replacementDeviceId").GetGuid(), deviceKey);
     }
-
-    private Task<HttpResponseMessage> GetMaterialAsync(Guid sessionId, string deviceKey) =>
-        Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
-        {
-            replacementDevice = new { deviceName = "Phone", platform = "test", clientType = "mobile", devicePublicKey = deviceKey },
-        }, TestContext.CancellationToken);
 
     private Task<HttpResponseMessage> CompleteAsync(Recovery recovery) =>
         Client.PostAsJsonAsync($"/api/recovery/session/{recovery.SessionId}/complete", new
