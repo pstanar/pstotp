@@ -43,6 +43,7 @@ public static class AccountEndpoints
         user.PasswordVerifier = Convert.FromBase64String(request.NewVerifier.Verifier);
         user.PasswordKdfConfig = System.Text.Json.JsonSerializer.Serialize(request.NewVerifier.Kdf);
         user.UpdatedAt = DateTime.UtcNow;
+        user.ForcePasswordReset = false;
 
         await EnvelopeHelper.ReplaceForNewPasswordAsync(db, userId, request.NewPasswordEnvelope, recoveryEnvelope);
 

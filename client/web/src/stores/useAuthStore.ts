@@ -11,11 +11,18 @@ interface AuthState {
   isAdmin: boolean;
   /** Account recovery would fail until the recovery codes are regenerated or the password is changed. */
   recoveryOutdated: boolean;
+  /** An administrator requires a new password; the server refuses the vault until there is one. */
+  passwordResetRequired: boolean;
 }
 
 interface AuthActions {
-  login: (state: Omit<AuthState, "isAuthenticated" | "isAdmin" | "recoveryOutdated"> & { recoveryOutdated?: boolean }) => void;
+  login: (
+    state: Omit<AuthState, "isAuthenticated" | "isAdmin" | "recoveryOutdated" | "passwordResetRequired">
+      & Partial<Pick<AuthState, "recoveryOutdated" | "passwordResetRequired">>,
+  ) => void;
   recoveryRenewed: () => void;
+  requirePasswordReset: () => void;
+  passwordResetDone: () => void;
   logout: () => void;
 }
 
@@ -30,6 +37,7 @@ const initialState: AuthState = {
   role: null,
   isAdmin: false,
   recoveryOutdated: false,
+  passwordResetRequired: false,
 };
 
 export const useAuthStore = create<AuthStore>()(
@@ -42,8 +50,11 @@ export const useAuthStore = create<AuthStore>()(
           isAdmin: state.role === "Admin",
           ...state,
           recoveryOutdated: state.recoveryOutdated ?? false,
+          passwordResetRequired: state.passwordResetRequired ?? false,
         }),
       recoveryRenewed: () => set({ recoveryOutdated: false }),
+      requirePasswordReset: () => set({ passwordResetRequired: true }),
+      passwordResetDone: () => set({ passwordResetRequired: false }),
       logout: () => set(initialState),
     }),
     {

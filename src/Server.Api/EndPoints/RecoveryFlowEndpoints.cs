@@ -296,15 +296,22 @@ public static class RecoveryFlowEndpoints
         await transaction.CommitAsync();
 
         // Set cookies after commit so a rollback doesn't leave invalid cookies
-        if (accessToken != null)
+        if (user is not null && accessToken is not null)
         {
             var isWeb = LoginHelper.IsWebClient(device.ClientType);
             if (isWeb)
                 LoginHelper.SetTokenCookies(httpContext, accessToken, refreshToken!);
 
-            return Results.Ok(new { userId = session.UserId, accessToken = isWeb ? null : accessToken, refreshToken = isWeb ? null : refreshToken });
+            // The password survives a recovery, and so does a forced reset of it.
+            return Results.Ok(new
+            {
+                userId = session.UserId,
+                accessToken = isWeb ? null : accessToken,
+                refreshToken = isWeb ? null : refreshToken,
+                forcePasswordReset = user.ForcePasswordReset,
+            });
         }
 
-        return Results.Ok(new { userId = session.UserId, accessToken = (string?)null, refreshToken = (string?)null });
+        return Results.Ok(new { userId = session.UserId, accessToken = (string?)null, refreshToken = (string?)null, forcePasswordReset = false });
     }
 }

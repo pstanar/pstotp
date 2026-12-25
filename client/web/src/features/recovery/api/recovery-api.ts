@@ -34,8 +34,8 @@ export function completeRecovery(
   replacementDeviceId: string,
   deviceEnvelope: Envelope,
   rotatedRecovery: RecoveryDto,
-): Promise<{ userId: string }> {
-  return apiClient.post<{ userId: string }>(`/recovery/session/${sessionId}/complete`, {
+): Promise<{ userId: string; forcePasswordReset?: boolean }> {
+  return apiClient.post(`/recovery/session/${sessionId}/complete`, {
     replacementDeviceId,
     deviceEnvelope,
     rotatedRecovery,

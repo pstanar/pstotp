@@ -1,4 +1,4 @@
-import { apiClient } from "@/lib/api-client";
+import { useSignOut } from "@/features/auth/hooks/use-sign-out";
 import { withBasePath } from "@/lib/base-path";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
@@ -50,7 +50,7 @@ export function VaultHeader({
   onRequestShutdown,
 }: VaultHeaderProps) {
   const email = useAuthStore((s) => s.email);
-  const logout = useAuthStore((s) => s.logout);
+  const signOut = useSignOut();
   const lock = useVaultStore((s) => s.lock);
   const navigate = useNavigate();
 
@@ -164,7 +164,7 @@ export function VaultHeader({
             <Lock className="h-5 w-5" />
           </button>
           <button
-            onClick={async () => { await apiClient.logout(); lock(); logout(); void navigate({ to: "/login" }); }}
+            onClick={() => void signOut()}
             className="text-muted-foreground hover:text-foreground rounded-md p-2.5"
             title="Sign Out"
           >

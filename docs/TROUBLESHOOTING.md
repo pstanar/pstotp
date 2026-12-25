@@ -217,8 +217,6 @@ the list of admins before going on.
 
 - They're typing a different password than the one stored (happens more
   than you'd think — they had multiple).
-- Their account has `ForcePasswordReset=true` and the client is
-  routing them into reset flow which they abandoned.
 - They're rate-limited (5 failed attempts in 15 minutes returns HTTP
   429) and every subsequent attempt silently 429s.
 - Server clock is drifting relative to the user's device and the JWT
@@ -226,8 +224,7 @@ the list of admins before going on.
 
 **Fix.** Check the audit log for `login_failed` (wrong password)
 vs a 429 pattern. If they're rate-limited, tell them to wait 15
-minutes or restart the server (the limiter is in-memory). If `ForcePasswordReset`
-is set unexpectedly, clear it via the admin UI. If server clock is off,
+minutes or restart the server (the limiter is in-memory). If server clock is off,
 `sudo timedatectl status` / Windows Time service.
 
 ### 429 Too Many Requests on /api/auth/login
@@ -237,16 +234,17 @@ is set unexpectedly, clear it via the admin UI. If server clock is off,
 **Fix.** Wait it out or restart the server (the in-memory limiter
 resets on restart). There's no admin "reset for this user" lever.
 
-### Stuck in "please set a new password" loop after password reset
+### "Password reset required" or "Access denied" on every request
 
-**Cause.** `ForcePasswordReset` didn't clear. Either the reset flow
-was abandoned mid-way, or the flag was manually set without a
-matching user-initiated reset.
+**Cause.** An administrator forced a password reset
+(`ForcePasswordReset`). The web app asks for a new password; the
+Android and iOS apps only show the refusal.
 
-**Fix.** In the admin UI, open the user's detail panel — there's no
-explicit "clear force reset" button because a successful reset clears
-it automatically. Easiest path: guide the user through
-**Forgot password** from the login screen (email + new password).
+**Fix.** The user changes the password (**Change Password** in the app,
+or **Forgot password** on the web sign-in page), which clears the flag.
+There is no "clear force reset" button. Servers up to and including 0.9.3
+never cleared the flag, so update the server if a changed password
+doesn't help.
 
 ### "This device is pending approval" on a brand-new, single-device account
 

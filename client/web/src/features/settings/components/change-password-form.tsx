@@ -11,7 +11,14 @@ import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
 
 type Status = "idle" | "verifying" | "deriving-old" | "deriving-new" | "submitting" | "success";
 
-export function ChangePasswordForm() {
+interface ChangePasswordFormProps {
+  /** Refuse the current password as the new one. The server can't tell, it only sees verifiers. */
+  mustDiffer?: boolean;
+  /** Runs after the server has accepted the new password. */
+  onChanged?: () => Promise<void>;
+}
+
+export function ChangePasswordForm({ mustDiffer, onChanged }: ChangePasswordFormProps) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -34,6 +41,10 @@ export function ChangePasswordForm() {
     const validation = validatePassword(newPassword);
     if (!validation.valid) {
       setError("Password requirements: " + validation.errors.join(", "));
+      return;
+    }
+    if (mustDiffer && newPassword === currentPassword) {
+      setError("The new password must be different from the current one.");
       return;
     }
     if (!email || !vaultKey) {
@@ -59,6 +70,7 @@ export function ChangePasswordForm() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      await onChanged?.();
     } catch (err) {
       setStatus("idle");
       if (err instanceof ApiError) {
