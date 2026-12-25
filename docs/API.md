@@ -145,9 +145,13 @@ Password reset:
   operator (--show-reset-code); verificationCode is returned only to a local user of a loopback-only server.
 
 Recovery:
-  POST /api/recovery/codes/redeem          (email + code)
+  POST /api/recovery/codes/redeem          (email + code + verifierProof)
   POST /api/recovery/session/{id}/material (fetches recovery envelope once the hold has elapsed)
   POST /api/recovery/session/{id}/complete (rotates recovery codes, installs new device envelope)
+
+  While a recovery is active, `redeem` with the code that started it resumes it: the answer has a new
+  recoverySessionId with the same release time, the earlier ID stops working, and a passkey step-up has to be
+  repeated. A different unused code gets a 409 and is not spent.
 ```
 
 See `docs/RECOVERY.md` for the operator-facing view and

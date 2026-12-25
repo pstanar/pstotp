@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
@@ -40,12 +41,10 @@ public static class RecoveryFlowEndpoints
         // Serializable transaction prevents concurrent creation of multiple active sessions
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
-        var hasActiveSession = await db.RecoverySessions.AnyAsync(s =>
+        var activeSession = await db.RecoverySessions.AsNoTracking().FirstOrDefaultAsync(s =>
             s.UserId == user.Id
             && (s.Status == RecoverySessionStatus.Pending || s.Status == RecoverySessionStatus.Ready)
             && s.ExpiresAt > DateTime.UtcNow);
-        if (hasActiveSession)
-            return Results.Conflict(new { Error = "An active recovery session already exists" });
 
         // Use dedicated recovery code salt if available, fall back to KDF salt for legacy accounts
         byte[] salt;
@@ -57,11 +56,24 @@ public static class RecoveryFlowEndpoints
             salt = Convert.FromBase64String(kdfConfig.Salt);
         }
 
-        var unusedCodes = await db.RecoveryCodes.Where(c =>
+        var candidates = await db.RecoveryCodes.Where(c =>
             c.UserId == user.Id && c.UsedAt == null && c.ReplacedAt == null).ToListAsync();
 
+        // The code that started the active recovery resumes it, for a client that lost the session ID. That is the
+        // code used last, since there is one recovery at a time.
+        RecoveryCode? startingCode = null;
+        if (activeSession is not null)
+        {
+            startingCode = await db.RecoveryCodes
+                .Where(c => c.UserId == user.Id && c.UsedAt != null && c.ReplacedAt == null)
+                .OrderByDescending(c => c.UsedAt)
+                .FirstOrDefaultAsync();
+            if (startingCode is not null)
+                candidates.Insert(0, startingCode);
+        }
+
         RecoveryCode? matchingCode = null;
-        foreach (var code in unusedCodes)
+        foreach (var code in candidates)
         {
             var expectedHash = Convert.FromBase64String(code.CodeHash);
             if (Argon2Kdf.VerifyRecoveryCode(request.RecoveryCode, salt, expectedHash))
@@ -78,6 +90,18 @@ public static class RecoveryFlowEndpoints
                 ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
             await db.SaveChangesAsync();
             return Results.BadRequest(new { Error = "Invalid recovery code" });
+        }
+
+        if (activeSession is not null)
+        {
+            // The password alone must not lead to the session: it opens the recovery envelope.
+            if (matchingCode != startingCode)
+                return Results.Conflict(new
+                {
+                    Error = "A recovery is already in progress. To continue it, enter the recovery code it was started with.",
+                });
+
+            return await ResumeAsync(db, audit, httpContext, transaction, activeSession);
         }
 
         matchingCode.UsedAt = DateTime.UtcNow;
@@ -108,6 +132,38 @@ public static class RecoveryFlowEndpoints
             recoverySession.Id,
             recoverySession.RequiresWebAuthn,
             recoverySession.ReleaseEarliestAt));
+    }
+
+    /// <summary>
+    /// Continues a recovery under a new session ID, with the same hold and expiry. The old ID stops working and the
+    /// passkey is asked for again: otherwise someone who started the recovery with a stolen password and code would
+    /// get the material once the owner resumes it and passes the passkey check.
+    /// </summary>
+    private static async Task<IResult> ResumeAsync(
+        AppDbContext db, IAuditService audit, HttpContext httpContext, IDbContextTransaction transaction, RecoverySession active)
+    {
+        if (!await RecoveryManagementEndpoints.TryCancelAsync(db, active.UserId, active.Id))
+            return Results.Conflict(new { Error = "The recovery has just ended. Please try again." });
+
+        var resumed = new RecoverySession
+        {
+            Id = Guid.NewGuid(),
+            UserId = active.UserId,
+            Status = RecoverySessionStatus.Pending,
+            RequiresWebAuthn = active.RequiresWebAuthn,
+            WebAuthnCompleted = false,
+            CreatedAt = active.CreatedAt,
+            ReleaseEarliestAt = active.ReleaseEarliestAt,
+            ExpiresAt = active.ExpiresAt,
+        };
+        db.RecoverySessions.Add(resumed);
+        audit.LogEvent(AuditEvents.RecoverySessionResumed, active.UserId,
+            eventData: new { RecoverySessionId = resumed.Id, PreviousSessionId = active.Id },
+            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Results.Ok(new RecoveryRedeemResponse(resumed.Id, resumed.RequiresWebAuthn, resumed.ReleaseEarliestAt));
     }
 
     public static async Task<IResult> GetMaterial(
