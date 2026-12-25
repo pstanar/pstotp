@@ -19,6 +19,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.isRejectedPasswordProof
 import io.github.pstanar.pstotp.core.api.isThrottled
+import io.github.pstanar.pstotp.core.model.passwordChangeProblem
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -51,6 +54,7 @@ fun ChangePasswordScreen(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resetRequired by authViewModel.passwordResetRequired.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -71,7 +75,11 @@ fun ChangePasswordScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Changes the password on both this device and the server.",
+                if (resetRequired) {
+                    "An administrator requires you to choose a new password. Sync is paused until you do."
+                } else {
+                    "Changes the password on both this device and the server."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -112,12 +120,10 @@ fun ChangePasswordScreen(
 
             Button(
                 onClick = {
-                    if (newPassword != confirmPassword) {
-                        error = "Passwords do not match"
-                        return@Button
-                    }
-                    if (newPassword.length < 8) {
-                        error = "Password must be at least 8 characters"
+                    val forced = resetRequired
+                    val problem = passwordChangeProblem(currentPassword, newPassword, confirmPassword, mustDiffer = forced)
+                    if (problem != null) {
+                        error = problem
                         return@Button
                     }
                     val email = authViewModel.email.value
@@ -137,6 +143,7 @@ fun ChangePasswordScreen(
                                 vaultKey = vaultKey,
                             )
                             Toast.makeText(context, "Password changed", Toast.LENGTH_SHORT).show()
+                            if (forced) authViewModel.syncNow()
                             onBack()
                         } catch (e: Exception) {
                             error = when {
@@ -158,6 +165,13 @@ fun ChangePasswordScreen(
                     Text("Changing...")
                 } else {
                     Text("Change Password")
+                }
+            }
+
+            // The local vault still works, so the codes must stay reachable.
+            if (resetRequired) {
+                TextButton(onClick = onBack, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Not now")
                 }
             }
         }

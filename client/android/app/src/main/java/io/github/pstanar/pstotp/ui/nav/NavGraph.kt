@@ -1,12 +1,20 @@
 package io.github.pstanar.pstotp.ui.nav
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.ui.AuthViewModel
+import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.screens.AddAccountScreen
 import io.github.pstanar.pstotp.ui.screens.AuditScreen
@@ -42,6 +50,29 @@ object Routes {
     fun editAccount(entryId: String) = "edit_account/$entryId"
     fun register(serverUrl: String) = "register/${java.net.URLEncoder.encode(serverUrl, "UTF-8")}"
     fun recovery(serverUrl: String) = "recovery/${java.net.URLEncoder.encode(serverUrl, "UTF-8")}"
+}
+
+/**
+ * Opens the password change when a reset is forced, once per unlock. It waits for the vault or settings screen, so it
+ * can't be popped by a screen that is finishing a connect, or cover new recovery codes.
+ */
+@Composable
+fun PasswordResetPrompt(navController: NavHostController, authViewModel: AuthViewModel, isUnlocked: Boolean) {
+    val required by authViewModel.passwordResetRequired.collectAsStateWithLifecycle()
+    val connection by authViewModel.connectionState.collectAsStateWithLifecycle()
+    val route = navController.currentBackStackEntryAsState().value?.destination?.route
+    var prompted by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(required, isUnlocked, connection, route) {
+        if (!required || !isUnlocked) {
+            prompted = false
+        } else if (!prompted && connection == ConnectionState.Connected &&
+            (route == Routes.VAULT || route == Routes.SETTINGS)
+        ) {
+            prompted = true
+            navController.navigate(Routes.CHANGE_PASSWORD)
+        }
+    }
 }
 
 @Composable

@@ -90,14 +90,15 @@ to delete if you're not absolutely sure.
 Sets `User.ForcePasswordReset`. Until the user changes or resets their
 password, the server refuses their account everything except the
 password change.
-The web app asks for the new password at the next sign-in, or at the
-next request of a session that is already open. The Android and iOS
-apps only report that access is denied; the user changes the password
-under **Change Password** in the app. **Forgot password** works too.
-Either way the flag clears itself; you don't need to be involved.
+The apps ask for the new password at the next sign-in, or at the next
+request of a session that is already open. On Android and iOS the user
+can put it off with **Not now**: the codes on the phone stay usable,
+and sync stays refused until the password is changed. **Forgot
+password** works too. Either way the flag clears itself; you don't need
+to be involved.
 The server only sees password verifiers, so it can't tell whether the
-new password differs from the old one. The web app's forced-change
-screen insists on a different one; the other screens don't. If the
+new password differs from the old one. The apps insist on a different
+one while a reset is forced; **Forgot password** doesn't. If the
 password may be known to someone else, tell the user to pick a new one.
 
 Use this after a credential-compromise suspicion, or when you've just

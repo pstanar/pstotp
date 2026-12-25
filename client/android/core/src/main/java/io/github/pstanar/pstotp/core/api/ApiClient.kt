@@ -2,6 +2,9 @@ package io.github.pstanar.pstotp.core.api
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -18,6 +21,9 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+
+/** The server's wording for the refusal of an account whose password reset is forced. */
+private const val PASSWORD_RESET_REQUIRED = "Password reset required"
 
 /**
  * HTTP client wrapping OkHttp with Bearer token management.
@@ -46,6 +52,19 @@ class ApiClient(baseUrl: String) {
 
     private val refreshMutex = Mutex()
 
+    private val _passwordResetRequired = MutableStateFlow(false)
+
+    /** An administrator requires a new password: until there is one, the server refuses the account's data. */
+    val passwordResetRequired: StateFlow<Boolean> = _passwordResetRequired.asStateFlow()
+
+    fun requirePasswordReset() {
+        _passwordResetRequired.value = true
+    }
+
+    fun passwordResetDone() {
+        _passwordResetRequired.value = false
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -62,6 +81,7 @@ class ApiClient(baseUrl: String) {
     fun clearTokens() {
         accessToken = null
         refreshToken = null
+        passwordResetDone()
     }
 
     fun hasTokens(): Boolean = accessToken != null && refreshToken != null
@@ -177,6 +197,7 @@ class ApiClient(baseUrl: String) {
 
         if (!response.isSuccessful) {
             val message = errorMessage(response, responseBody)
+            if (response.code == 403 && message == PASSWORD_RESET_REQUIRED) requirePasswordReset()
             when (response.code) {
                 401 -> throw ApiException(401, message)
                 409 -> throw ConflictException(message)
@@ -205,7 +226,7 @@ class ApiClient(baseUrl: String) {
 
 /**
  * Build a user-facing error message for a non-success response. Parses the
- * JSON `detail` field when the body is JSON; otherwise produces a status-
+ * JSON `detail` or `error` field when the body is JSON; otherwise produces a status-
  * code-based message. Never returns raw body text — prevents reverse-proxy
  * HTML error pages from leaking into the UI. Top-level so it's unit-testable
  * without spinning up OkHttp.
@@ -215,8 +236,11 @@ internal fun buildErrorMessage(statusCode: Int, contentTypeSubtype: String?, bod
         body?.trimStart()?.startsWith("{") == true
     if (looksLikeJson && !body.isNullOrBlank()) {
         runCatching {
-            val detail = JSONObject(body).optString("detail").takeIf { it.isNotBlank() }
-            if (detail != null) return detail
+            val json = JSONObject(body)
+            for (field in listOf("detail", "error")) {
+                val value = json.optString(field)
+                if (value.isNotBlank()) return value
+            }
         }
     }
     return when (statusCode) {

@@ -88,6 +88,13 @@ fun UnlockScreen(
         && connectionState == ConnectionState.Connected
         && serverUrl.isNotBlank() && email.isNotBlank()
 
+    // Sync after unlocking, so what changed on the server arrives, a forced password reset included.
+    // Does nothing when not connected.
+    val onLocalUnlock = {
+        authViewModel?.syncNow()
+        onUnlocked()
+    }
+
     // Refocus password field on error
     LaunchedEffect(error) {
         if (error != null) {
@@ -118,7 +125,7 @@ fun UnlockScreen(
                 activity = context,
                 cipher = cipher,
                 onSuccess = { authenticatedCipher ->
-                    viewModel.unlockWithBiometric(authenticatedCipher, onSuccess = onUnlocked)
+                    viewModel.unlockWithBiometric(authenticatedCipher, onSuccess = onLocalUnlock)
                 },
                 onError = { /* User chose password instead */ },
             )
@@ -194,7 +201,7 @@ fun UnlockScreen(
             } else {
                 viewModel.unlock(
                     password = password,
-                    onSuccess = onUnlocked,
+                    onSuccess = onLocalUnlock,
                     onComplete = { loading = false },
                 )
             }
@@ -255,7 +262,7 @@ fun UnlockScreen(
                                 activity = context,
                                 cipher = cipher,
                                 onSuccess = { authenticatedCipher ->
-                                    viewModel.unlockWithBiometric(authenticatedCipher, onSuccess = onUnlocked)
+                                    viewModel.unlockWithBiometric(authenticatedCipher, onSuccess = onLocalUnlock)
                                 },
                                 onError = { msg -> viewModel.clearError() },
                             )

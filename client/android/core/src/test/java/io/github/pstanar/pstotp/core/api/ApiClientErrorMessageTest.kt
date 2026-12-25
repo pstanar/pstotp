@@ -13,6 +13,12 @@ class ApiClientErrorMessageTest {
     }
 
     @Test
+    fun `JSON body with error surfaces it`() {
+        val msg = buildErrorMessage(403, "application/json", """{"error":"Password reset required"}""")
+        assertEquals("Password reset required", msg)
+    }
+
+    @Test
     fun `JSON body without detail falls back to status code message`() {
         val msg = buildErrorMessage(500, "application/json", """{"traceId":"abc"}""")
         assertEquals("Server error (HTTP 500)", msg)

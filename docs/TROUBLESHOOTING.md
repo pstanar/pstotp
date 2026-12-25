@@ -237,8 +237,8 @@ resets on restart). There's no admin "reset for this user" lever.
 ### "Password reset required" or "Access denied" on every request
 
 **Cause.** An administrator forced a password reset
-(`ForcePasswordReset`). The web app asks for a new password; the
-Android and iOS apps only show the refusal.
+(`ForcePasswordReset`). The apps ask for a new password; older
+versions of the Android and iOS apps only show the refusal.
 
 **Fix.** The user changes the password (**Change Password** in the app,
 or **Forgot password** on the web sign-in page), which clears the flag.

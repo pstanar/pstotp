@@ -11,6 +11,8 @@ import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.DevicesApi
 import io.github.pstanar.pstotp.core.api.VaultApi
+import io.github.pstanar.pstotp.core.api.isRejectedPasswordProof
+import io.github.pstanar.pstotp.core.api.isThrottled
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.repository.VaultRepository
@@ -53,6 +55,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    /** An administrator requires a new password; sync is refused until there is one. */
+    val passwordResetRequired: StateFlow<Boolean> = apiClient.passwordResetRequired
 
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
@@ -112,7 +117,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _connectionState.value = ConnectionState.Error
-                _error.value = friendlyError(e, "Connection failed")
+                _error.value = signInError(e, "Connection failed")
             } finally {
                 onComplete()
             }
@@ -247,7 +252,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _connectionState.value = ConnectionState.Error
-                _error.value = friendlyError(e, "Password unlock failed")
+                _error.value = signInError(e, "Password unlock failed")
             } finally {
                 onComplete()
             }
@@ -285,6 +290,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setError(message: String) {
         _error.value = message
+    }
+
+    /** At sign-in, a refused proof means a wrong email or password. */
+    private fun signInError(e: Exception, fallback: String): String = when {
+        e.isRejectedPasswordProof() -> "Incorrect email or password"
+        e.isThrottled() -> "Too many attempts. Please try again later."
+        else -> friendlyError(e, fallback)
     }
 
     /** Translate common network exceptions into user-facing messages. */
