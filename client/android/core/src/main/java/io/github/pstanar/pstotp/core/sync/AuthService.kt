@@ -251,6 +251,8 @@ class AuthService(
             return LoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
         }
 
+        if (result.forcePasswordReset) apiClient.requirePasswordReset()
+
         // Step 7: Decrypt the vault key
         val serverVaultKey = openPasswordEnvelope(result.envelopes, authKey)
         if (serverVaultKey == null) {
@@ -312,6 +314,8 @@ class AuthService(
             persistSession(serverUrl, result.userId, result.device.deviceId, email, mode = null)
             return PasskeyLoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
         }
+
+        if (result.forcePasswordReset) apiClient.requirePasswordReset()
 
         // Try device envelope (ECDH — no password needed)
         val deviceVaultKey = result.envelopes?.device?.let { envelope ->
@@ -521,6 +525,12 @@ class AuthService(
 
         // Re-encrypt ECDH private key with new vault key
         persistEcdhKeyPair(ecdhKeyPair)
+
+        // The server refused the device envelope while a reset was forced, so it is made now.
+        if (apiClient.passwordResetRequired.value) {
+            apiClient.passwordResetDone()
+            rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+        }
 
         return ChangePasswordResult.Success
     }

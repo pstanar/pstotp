@@ -20,6 +20,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.nav.AppNavGraph
+import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
 import io.github.pstanar.pstotp.ui.theme.PsTotpTheme
 import io.github.pstanar.pstotp.util.AppLifecycleObserver
@@ -107,6 +108,8 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
                         }
+
+                        PasswordResetPrompt(navController, authViewModel, isUnlocked)
 
                         AppNavGraph(
                             navController = navController,
