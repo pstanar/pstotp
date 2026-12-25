@@ -31,7 +31,7 @@ public enum ApiError: Error, Equatable, LocalizedError, Sendable {
 }
 
 enum ApiErrorMessages {
-    /// User-facing message for a non-success response. Uses the JSON `detail` field when the body
+    /// User-facing message for a non-success response. Uses the JSON `detail` or `error` field when the body
     /// is JSON, otherwise a status-based message — never raw body text, so reverse-proxy HTML
     /// error pages can't leak into the UI.
     static func build(statusCode: Int, contentType: String?, body: Data) -> String {
@@ -40,8 +40,8 @@ enum ApiErrorMessages {
             || text.drop(while: \.isWhitespace).hasPrefix("{")
         if looksLikeJSON, !text.isEmpty,
            let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
-           let detail = object["detail"] as? String, !detail.isEmpty {
-            return detail
+           let message = ["detail", "error"].lazy.compactMap({ object[$0] as? String }).first(where: { !$0.isEmpty }) {
+            return message
         }
         switch statusCode {
         case 400: return "Bad request (HTTP 400)"
