@@ -44,6 +44,21 @@ struct AuthServiceTests {
 
     // MARK: Login
 
+    @Test func loginReportsAForcedPasswordReset() async throws {
+        let ak = try authKey("pw")
+        let envelope = try EnvelopeHelper.encrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: ak), plaintext: KeyDerivation.generateVaultKey())
+        let (service, _, _) = make([
+            challengeReply,
+            .init(body: """
+            {"userId":"u1","accessToken":"AT","refreshToken":"RT","device":{"deviceId":"d1","status":"approved"},
+             "envelopes":{"password":\(envelopeJSON(envelope)),"device":null},"forcePasswordReset":true}
+            """),
+            .init(status: 403, body: "{}"),
+        ])
+        _ = try await service.login(serverUrl: url, email: "a@b.c", password: "pw", localVaultKey: localKey0)
+        #expect(await service.passwordResetRequired)
+    }
+
     /// Challenge with a 32 MiB / t=2 / p=1 KDF (the allowed minimum) so tests stay fast.
     private let guid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     private let salt = Data((1...16).map { UInt8($0) })

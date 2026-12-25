@@ -12,6 +12,7 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     /// Status for the vault endpoints, which are answered automatically (an empty, accepting vault)
     /// and don't use up scripted replies.
     var vaultStatus = 200
+    var vaultErrorBody = "{}"
     /// Status for the icon-library endpoint (an empty library on the server).
     var iconStatus = 200
     /// What GET /devices returns, and the status for device actions.
@@ -79,7 +80,7 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
                     : Reply(body: #"{"version":1,"updatedAt":"2026-11-19T10:00:00Z"}"#)
             }
             if path.hasPrefix("/api/vault") {
-                if vaultStatus != 200 { return Reply(status: vaultStatus) }
+                if vaultStatus != 200 { return Reply(status: vaultStatus, body: vaultErrorBody) }
                 switch request.httpMethod {
                 case "GET": return Reply(body: #"{"entries":[],"serverTime":"2026-11-19T12:00:00Z"}"#)
                 case "PUT": return Reply(body: #"{"id":"x","entryVersion":1,"updatedAt":"2026-11-19T10:00:00Z"}"#)
@@ -420,6 +421,42 @@ struct AppModelConnectionTests {
         let message = await model.changePassword(current: "pw", new: "NewPassw0rd!", confirm: "NewPassw0rd!")
         #expect(message == "Session expired — sign in again, then change the password")
         #expect(model.connection == .expired(serverUrl: "https://x.test/api", email: "a@b.c"))
+    }
+
+    // MARK: Forced password reset
+
+    @Test func aRefusedSyncAsksForANewPassword() async throws {
+        let (model, transport) = try await connectedModel(extra: [])
+        #expect(!model.passwordResetRequired)
+
+        transport.vaultStatus = 403
+        transport.vaultErrorBody = #"{"error":"Password reset required"}"#
+        await model.syncNow()
+
+        #expect(model.passwordResetRequired)
+        #expect(model.syncState == .failed("Password reset required"))
+    }
+
+    @Test func aForcedChangeNeedsADifferentPasswordAndThenSyncsAgain() async throws {
+        let challenge = try loginReplies(password: "old password", serverKey: KeyDerivation.generateVaultKey())[0]
+        let (model, transport) = try await connectedModel(password: "old password", extra: [
+            challenge, .init(body: #"{"accessToken":"AT2","refreshToken":"RT2"}"#), .init(),
+        ])
+        transport.vaultStatus = 403
+        transport.vaultErrorBody = #"{"error":"Password reset required"}"#
+        await model.syncNow()
+
+        #expect(await model.changePassword(current: "old password", new: "old password", confirm: "old password")
+            == "The new password must be different from the current one")
+        #expect(model.passwordResetRequired)
+
+        transport.vaultStatus = 200
+        #expect(await model.changePassword(current: "old password", new: "NewPassw0rd!", confirm: "NewPassw0rd!") == nil)
+        await model.waitForPendingSync()
+        #expect(!model.passwordResetRequired)
+        #expect(model.syncState == .idle)
+        // The server refused the device envelope while the reset was forced, so it is made after the change.
+        #expect(transport.authPaths.last == "/api/devices/self/envelope")
     }
 
     // MARK: Devices
