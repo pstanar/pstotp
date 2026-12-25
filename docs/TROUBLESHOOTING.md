@@ -412,8 +412,7 @@ asks when the server's address is a local one, but Android stops
 showing the question after it has been refused twice.
 
 **Fix.** In Android's settings, open Apps → PsTotp → Permissions →
-**Nearby devices** and allow it, then tap **Sync Now**. If it is
-already allowed, the server itself is unreachable: see the entry above.
+**Nearby devices** and allow it, then tap **Sync Now**.
 
 ### Tokens stay revoked after switching networks / airplane mode
 

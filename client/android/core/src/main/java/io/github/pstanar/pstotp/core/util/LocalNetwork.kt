@@ -26,7 +26,7 @@ object LocalNetwork {
         }
     }
 
-    fun hostOf(serverUrl: String): String? =
+    internal fun hostOf(serverUrl: String): String? =
         serverUrl.trim().toHttpUrlOrNull()?.host
 
     /** Looks the name up, so call it off the main thread. */
@@ -42,7 +42,7 @@ object LocalNetwork {
         return addresses.any { isLocalAddress(it, subnets) }
     }
 
-    fun isLocalAddress(address: InetAddress, subnets: List<Subnet>): Boolean {
+    internal fun isLocalAddress(address: InetAddress, subnets: List<Subnet>): Boolean {
         if (address.isLoopbackAddress) return false
         return address.isSiteLocalAddress || address.isLinkLocalAddress ||
             isSharedOrUniqueLocal(address) || subnets.any { it.contains(address) }

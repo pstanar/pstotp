@@ -18,7 +18,7 @@ import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.SyncState
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.util.BiometricHelper
-import io.github.pstanar.pstotp.util.LocalNetworkGateProvider
+import io.github.pstanar.pstotp.util.LocalServerAccessGate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -205,7 +205,7 @@ fun SettingsScreen(
                 val serverUrl by authViewModel.serverUrl.collectAsStateWithLifecycle()
                 val syncState by authViewModel.syncState.collectAsStateWithLifecycle()
                 val isSyncing = syncState is SyncState.Syncing
-                val networkGate = LocalNetworkGateProvider.current
+                val networkGate = LocalServerAccessGate.current
 
                 if (connState == ConnectionState.Connected) {
                     Text(serverUrl,

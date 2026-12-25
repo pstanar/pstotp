@@ -25,7 +25,7 @@ import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
 import io.github.pstanar.pstotp.ui.theme.PsTotpTheme
 import io.github.pstanar.pstotp.util.AppLifecycleObserver
-import io.github.pstanar.pstotp.util.LocalNetworkGateProvider
+import io.github.pstanar.pstotp.util.LocalServerAccessGate
 import io.github.pstanar.pstotp.util.rememberLocalNetworkGate
 
 class MainActivity : FragmentActivity() {
@@ -115,7 +115,7 @@ class MainActivity : FragmentActivity() {
                         PasswordResetPrompt(navController, authViewModel, isUnlocked)
 
                         CompositionLocalProvider(
-                            LocalNetworkGateProvider provides rememberLocalNetworkGate(this@MainActivity),
+                            LocalServerAccessGate provides rememberLocalNetworkGate(this@MainActivity),
                         ) {
                             AppNavGraph(
                                 navController = navController,

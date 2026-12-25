@@ -49,7 +49,7 @@ import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.util.BiometricHelper
 import io.github.pstanar.pstotp.util.CredentialManagerHelper
-import io.github.pstanar.pstotp.util.LocalNetworkGateProvider
+import io.github.pstanar.pstotp.util.LocalServerAccessGate
 import io.github.pstanar.pstotp.util.PasskeyCancelledException
 
 @Composable
@@ -91,10 +91,53 @@ fun UnlockScreen(
 
     // Sync after unlocking, so what changed on the server arrives, a forced password reset included.
     // Does nothing when not connected.
-    val networkGate = LocalNetworkGateProvider.current
+    val networkGate = LocalServerAccessGate.current
     val onLocalUnlock = {
-        if (authViewModel != null) networkGate.run(serverUrl, askAgain = false) { authViewModel.syncNow() }
+        if (authViewModel != null) networkGate.run(serverUrl, automatic = true) { authViewModel.syncNow() }
         onUnlocked()
+    }
+
+    val context = LocalContext.current
+
+    fun unlockWithPasskey() {
+        if (authViewModel == null || context !is Activity) return
+        passkeyLoading = true
+        authViewModel.clearError()
+        scope.launch {
+            try {
+                val webAuthnApi = authViewModel.webAuthnApi
+                authViewModel.apiClient.baseUrl = serverUrl.trimEnd('/')
+                val begin = webAuthnApi.beginAssertion(email = email)
+                val helper = CredentialManagerHelper(context)
+                val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
+                authViewModel.passkeyLogin(
+                    serverUrl = serverUrl,
+                    email = email,
+                    ceremonyId = begin.ceremonyId,
+                    assertionResponseJson = assertionJson,
+                    unlockVault = { vaultKey -> viewModel.unlockWithKey(vaultKey) },
+                    onSuccess = {
+                        authViewModel.syncNow()
+                        onUnlocked()
+                    },
+                    onNeedPassword = { envelopes, userId, deviceId ->
+                        // Stash so the password field below can finish
+                        // unlocking via passkeyUnlockWithPassword.
+                        needPasswordEnvelopes = envelopes
+                        needPasswordUserId = userId
+                        needPasswordDeviceId = deviceId
+                        password = ""
+                        focusRequester.requestFocus()
+                    },
+                    onComplete = { passkeyLoading = false },
+                )
+            } catch (_: PasskeyCancelledException) {
+                passkeyLoading = false
+            } catch (e: Exception) {
+                passkeyLoading = false
+                authViewModel.setError(e.message ?: "Passkey unlock failed")
+            }
+        }
     }
 
     // Refocus password field on error
@@ -103,7 +146,6 @@ fun UnlockScreen(
             focusRequester.requestFocus()
         }
     }
-    val context = LocalContext.current
     val biometricAvailable = remember { BiometricHelper.isAvailable(context) }
     val showBiometric = biometricAvailable && biometricEnabled
 
@@ -288,46 +330,7 @@ fun UnlockScreen(
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {
-                    if (context !is Activity) return@OutlinedButton
-                    networkGate.run(serverUrl) {
-                        passkeyLoading = true
-                        authViewModel.clearError()
-                        scope.launch {
-                            try {
-                                val webAuthnApi = authViewModel.webAuthnApi
-                                authViewModel.apiClient.baseUrl = serverUrl.trimEnd('/')
-                                val begin = webAuthnApi.beginAssertion(email = email)
-                                val helper = CredentialManagerHelper(context)
-                                val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
-                                authViewModel.passkeyLogin(
-                                    serverUrl = serverUrl,
-                                    email = email,
-                                    ceremonyId = begin.ceremonyId,
-                                    assertionResponseJson = assertionJson,
-                                    unlockVault = { vaultKey -> viewModel.unlockWithKey(vaultKey) },
-                                    onSuccess = {
-                                        authViewModel.syncNow()
-                                        onUnlocked()
-                                    },
-                                    onNeedPassword = { envelopes, userId, deviceId ->
-                                        // Stash so the password field below can finish
-                                        // unlocking via passkeyUnlockWithPassword.
-                                        needPasswordEnvelopes = envelopes
-                                        needPasswordUserId = userId
-                                        needPasswordDeviceId = deviceId
-                                        password = ""
-                                        focusRequester.requestFocus()
-                                    },
-                                    onComplete = { passkeyLoading = false },
-                                )
-                            } catch (_: PasskeyCancelledException) {
-                                passkeyLoading = false
-                            } catch (e: Exception) {
-                                passkeyLoading = false
-                                authViewModel.setError(e.message ?: "Passkey unlock failed")
-                            }
-                        }
-                    }
+                    networkGate.run(serverUrl) { unlockWithPasskey() }
                 },
                 enabled = !loading && !passkeyLoading,
                 modifier = Modifier.fillMaxWidth(),
