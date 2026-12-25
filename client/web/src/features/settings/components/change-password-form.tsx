@@ -75,7 +75,6 @@ export function ChangePasswordForm({ mustDiffer, onChanged }: ChangePasswordForm
       setStatus("idle");
       if (err instanceof ApiError) {
         if (err.status === 401) setError("Current password is incorrect.");
-        else if (err.status === 403) setError("Device not approved for this operation.");
         else if (err.status === 429) setError("Too many attempts. Please try again later.");
         else setError(err.message);
       } else {
