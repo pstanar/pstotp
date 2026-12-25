@@ -137,6 +137,11 @@ public final class AuthService: Sendable {
         await client.setTokens(access: access, refresh: refresh)
     }
 
+    /// An administrator requires a new password (see `ApiClient.passwordResetRequired`).
+    public var passwordResetRequired: Bool {
+        get async { await client.passwordResetRequired }
+    }
+
     // MARK: Login
 
     /// - Parameter localVaultKey: The unlocked vault's current key. The server's key replaces it, and the
@@ -154,6 +159,8 @@ public final class AuthService: Sendable {
                                      email: email, connected: false)
             return .pendingApproval(approvalRequestId: result.approvalRequestId ?? result.device.deviceId)
         }
+
+        if result.forcePasswordReset { await client.requirePasswordReset() }
 
         // The server has granted a session. If this device can't finish setting up, don't leave it behind.
         do {
@@ -264,6 +271,12 @@ public final class AuthService: Sendable {
         try await repository.updateSettings(set: Self.passwordSettings(
             salt: new.salt, verifier: new.verifier, wrapped: try EnvelopeHelper.toRaw(new.envelope)))
         try await persistTokens(response.accessToken, response.refreshToken)
+
+        // The server refused the device envelope while a reset was forced, so it is made now.
+        if await client.passwordResetRequired {
+            await client.passwordResetDone()
+            await rebuildDeviceEnvelope(vaultKey: vaultKey, key: challenge.ecdhKey)
+        }
         return .success
     }
 

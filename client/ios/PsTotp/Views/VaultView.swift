@@ -10,6 +10,9 @@ struct VaultView: View {
     @State private var editingEntry: VaultEntry?
     @State private var editMode: EditMode = .inactive
     @State private var showingSettings = false
+    @State private var showingPasswordReset = false
+    /// The forced password change is offered once; this view is new after every unlock.
+    @State private var offeredPasswordReset = false
 
     var body: some View {
         NavigationStack {
@@ -58,6 +61,19 @@ struct VaultView: View {
         .sheet(isPresented: $showingAdd) { AddAccountView(model: model) }
         .sheet(item: $qrEntry) { QRCodeSheet(entry: $0) }
         .sheet(item: $editingEntry) { EditAccountView(model: model, entry: $0) }
+        .sheet(isPresented: $showingPasswordReset) {
+            NavigationStack { ChangePasswordView(model: model) }
+        }
+        // Watches the flag too: a disconnect clears it while Settings covers the vault, and that has
+        // to be seen for the next sign-in to be offered the change.
+        .onChange(of: [model.passwordResetRequired, canOfferPasswordReset], initial: true) { _, _ in
+            if !model.passwordResetRequired {
+                offeredPasswordReset = false
+            } else if canOfferPasswordReset && !offeredPasswordReset {
+                offeredPasswordReset = true
+                showingPasswordReset = true
+            }
+        }
         .alert(
             "Delete Account",
             isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
@@ -68,6 +84,11 @@ struct VaultView: View {
         } message: { entry in
             Text("Delete \(entry.issuer)? This cannot be undone.")
         }
+    }
+
+    /// Only over the vault itself, so it can't get in the way of a connect or cover new recovery codes.
+    private var canOfferPasswordReset: Bool {
+        model.passwordResetRequired && !showingSettings && !showingAdd && qrEntry == nil && editingEntry == nil
     }
 
     /// Dragging only makes sense in the list, in the user's own (manual) order, with something to move.
