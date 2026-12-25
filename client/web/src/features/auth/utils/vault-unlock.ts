@@ -8,6 +8,8 @@ import { updateSelfEnvelope } from "@/features/devices/api/devices-api";
 import { fetchVault } from "@/features/vault/api/vault-api";
 import { decryptEntry } from "@/features/vault/utils/vault-crypto";
 import { loadDeviceKeyPair } from "@/lib/device-key-store";
+import { useAuthStore } from "@/stores/useAuthStore";
+import { useVaultStore } from "@/stores/useVaultStore";
 import type { Envelope } from "@/types/api-types";
 
 /** Fetch vault entries and decrypt them with the given vault key. */
@@ -21,6 +23,16 @@ export async function fetchAndDecryptVault(vaultKey: Uint8Array) {
         return { ...plaintext, id: dto.id, version: dto.entryVersion };
       }),
   );
+}
+
+/**
+ * Loads the vault after a sign-in and, given this device's public key, renews its envelope. While a password reset is
+ * forced the server refuses both, so they wait for PasswordResetGate.
+ */
+export async function openVaultUnlessResetForced(vaultKey: Uint8Array, publicKey?: CryptoKey) {
+  if (useAuthStore.getState().passwordResetRequired) return;
+  useVaultStore.getState().unlock(await fetchAndDecryptVault(vaultKey));
+  if (publicKey) rebuildDeviceEnvelope(vaultKey, publicKey);
 }
 
 /** Try to decrypt the device envelope using the stored ECDH key pair. Returns null on failure. */

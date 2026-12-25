@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 import { useAuthStore } from "@/stores/useAuthStore";
+import { PasswordResetGate } from "@/features/auth/components/password-reset-gate";
 
 export const Route = createFileRoute("/_authenticated")({
   beforeLoad: () => {
@@ -10,7 +11,9 @@ export const Route = createFileRoute("/_authenticated")({
   },
   component: () => (
     <div className="min-h-screen bg-background">
-      <Outlet />
+      <PasswordResetGate>
+        <Outlet />
+      </PasswordResetGate>
     </div>
   ),
 });

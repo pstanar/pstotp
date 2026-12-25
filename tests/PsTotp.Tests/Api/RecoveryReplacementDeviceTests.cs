@@ -35,6 +35,25 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
         Assert.AreEqual(HttpStatusCode.NotFound, (await CompleteAsync(recovery)).StatusCode, "A recovery completes once");
     }
 
+    /// <summary>A recovery keeps the password, so the client has to be told that it still has to be replaced.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Completing_A_Recovery_Reports_A_Forced_Reset_That_Remains(bool forced)
+    {
+        var recovery = await StartAsync();
+        var (scope, db) = GetDbContext();
+        using (scope)
+            await db.Users.Where(u => u.Id == recovery.UserId).ExecuteUpdateAsync(
+                s => s.SetProperty(u => u.ForcePasswordReset, forced), TestContext.CancellationToken);
+
+        var response = await CompleteAsync(recovery);
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
+        Assert.AreEqual(forced, body.GetProperty("forcePasswordReset").GetBoolean());
+    }
+
     [TestMethod]
     public async Task Recovery_Approves_The_Row_Left_By_An_Earlier_Sign_In_From_The_Same_Device()
     {

@@ -20,8 +20,7 @@ import { redeemRecoveryCode, getRecoveryMaterial, completeRecovery } from "@/fea
 import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webauthn-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
-import { fetchVault } from "@/features/vault/api/vault-api";
-import { decryptEntry } from "@/features/vault/utils/vault-crypto";
+import { openVaultUnlessResetForced } from "@/features/auth/utils/vault-unlock";
 
 type Step = "input" | "processing" | "webauthn" | "pending" | "completing" | "done";
 
@@ -40,7 +39,6 @@ export function RecoveryPage() {
 
   const loginStore = useAuthStore((s) => s.login);
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
-  const unlock = useVaultStore((s) => s.unlock);
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -124,18 +122,12 @@ export function RecoveryPage() {
     loginStore({
       userId: completeResult.userId, email, deviceId: replacementDeviceId,
       deviceStatus: "approved", role: null,
+      passwordResetRequired: completeResult.forcePasswordReset,
     });
     await saveDeviceKeyPair(replacementDeviceId, keyPair);
     setVaultKey(vaultKey);
 
-    const vaultResponse = await fetchVault();
-    const entries = await Promise.all(
-      vaultResponse.entries.filter((dto) => !dto.deletedAt).map(async (dto) => {
-        const pt = await decryptEntry(vaultKey, dto.entryPayload, dto.id);
-        return { ...pt, id: dto.id, version: dto.entryVersion };
-      }),
-    );
-    unlock(entries);
+    await openVaultUnlessResetForced(vaultKey);
 
     setNewRecoveryCodes(codes);
     setStep("done");

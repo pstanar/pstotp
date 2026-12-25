@@ -93,9 +93,17 @@ async function errorMessage(response: Response): Promise<string> {
   }
 }
 
+/** The server's wording for the refusal of an account whose password reset is forced. */
+const PASSWORD_RESET_REQUIRED = "Password reset required";
+
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response));
+    const message = await errorMessage(response);
+    // An administrator can force a reset while the user is signed in, so any request can be the first to hear of it.
+    if (response.status === 403 && message === PASSWORD_RESET_REQUIRED) {
+      useAuthStore.getState().requirePasswordReset();
+    }
+    throw new ApiError(response.status, message);
   }
 
   if (response.status === 204 || response.headers.get("content-length") === "0") {

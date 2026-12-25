@@ -7,7 +7,7 @@ namespace PsTotp.Server.Api.Filters;
 /// <summary>
 /// Enforces account-level policies on protected endpoints:
 /// - Disabled accounts are rejected (403)
-/// - ForcePasswordReset blocks all endpoints except password change (403)
+/// - ForcePasswordReset blocks all endpoints except password change (403), until the password is changed or reset
 /// </summary>
 public class AccountStatusFilter : IEndpointFilter
 {

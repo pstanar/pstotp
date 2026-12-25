@@ -19,10 +19,9 @@ import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webau
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
 import {
-  fetchAndDecryptVault,
+  openVaultUnlessResetForced,
   tryDecryptDeviceEnvelope,
   decryptPasswordEnvelope,
-  rebuildDeviceEnvelope,
 } from "@/features/auth/utils/vault-unlock";
 import type { Envelope } from "@/types/api-types";
 
@@ -40,7 +39,6 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
   const [passkeyEnvelopes, setPasskeyEnvelopes] = useState<{ password?: Envelope } | null>(null);
   const loginStore = useAuthStore((s) => s.login);
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
-  const unlock = useVaultStore((s) => s.unlock);
   const navigate = useNavigate();
 
   const loading = status !== "idle" && status !== "need-password";
@@ -93,14 +91,14 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
         deviceStatus: result.device.status,
         role: result.role ?? null,
         recoveryOutdated: result.envelopes?.recoveryOutdated,
+        passwordResetRequired: result.forcePasswordReset,
       });
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 
+      // While a reset is forced the server refuses the vault; PasswordResetGate fetches it after the change.
       if (vaultKey) {
         setVaultKey(vaultKey);
-        const entries = await fetchAndDecryptVault(vaultKey);
-        unlock(entries);
-        rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);
+        await openVaultUnlessResetForced(vaultKey, keyPair.publicKey);
       }
 
       setStatus("idle");
@@ -143,6 +141,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
         deviceStatus: result.device.status,
         role: result.role ?? null,
         recoveryOutdated: result.envelopes?.recoveryOutdated,
+        passwordResetRequired: result.forcePasswordReset,
       });
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 
@@ -153,8 +152,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
 
       if (vaultKey) {
         setVaultKey(vaultKey);
-        const entries = await fetchAndDecryptVault(vaultKey);
-        unlock(entries);
+        await openVaultUnlessResetForced(vaultKey);
         setStatus("idle");
         void navigate({ to: "/" });
       } else if (result.device.status === "pending") {
@@ -195,9 +193,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       const vaultKey = await decryptPasswordEnvelope(envelopeKey, passkeyEnvelopes.password);
 
       setVaultKey(vaultKey);
-        const entries = await fetchAndDecryptVault(vaultKey);
-        unlock(entries);
-      rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);
+      await openVaultUnlessResetForced(vaultKey, keyPair.publicKey);
 
       setStatus("idle");
       setPasskeyEnvelopes(null);

@@ -174,6 +174,7 @@ public static class PasswordResetEndpoints
 
         user.PasswordVerifier = Convert.FromBase64String(request.NewVerifier.Verifier);
         user.PasswordKdfConfig = JsonSerializer.Serialize(request.NewVerifier.Kdf);
+        user.ForcePasswordReset = false;
 
         await EnvelopeHelper.ReplaceForNewPasswordAsync(db, user.Id, request.NewPasswordEnvelope, recoveryEnvelope);
 
