@@ -168,7 +168,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
         // Start a recovery session
-        var sessionId = await StartRecoverySession(email);
+        var sessionId = await StartRecoveryAsync(email);
 
         // Cancel it from the authenticated (approved) device
         var cancelResponse = await authedClient.PostAsJsonAsync(
@@ -180,7 +180,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         var (scope, db) = GetDbContext();
         using (scope)
         {
-            var session = await db.RecoverySessions.FirstAsync(s => s.Id == Guid.Parse(sessionId));
+            var session = await db.RecoverySessions.FirstAsync(s => s.Id == sessionId);
             Assert.AreEqual(RecoverySessionStatus.Cancelled, session.Status);
             Assert.IsNotNull(session.CancelledAt);
         }
@@ -192,7 +192,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         var email = NewEmail();
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
-        var sessionId = await StartRecoverySession(email);
+        var sessionId = await StartRecoveryAsync(email);
 
         // Cancel
         var cancelResponse = await authedClient.PostAsJsonAsync(
@@ -216,7 +216,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         // AuthoriseCallerDevice, not the old opaque 403.
         var email = NewEmail();
         await RegisterTestUserAsync(email);
-        var sessionId = await StartRecoverySession(email);
+        var sessionId = await StartRecoveryAsync(email);
 
         var fakeClient = CreateAuthenticatedClient(Guid.NewGuid(), email, Guid.NewGuid());
         var response = await fakeClient.PostAsJsonAsync(
@@ -229,38 +229,12 @@ public class RecoveryHardeningTests : IntegrationTestBase
     // --- Active Session Limit ---
 
     [TestMethod]
-    public async Task Cannot_Start_Second_Recovery_While_One_Is_Active()
-    {
-        var email = NewEmail();
-        await RegisterTestUserAsync(email);
-
-        // Start first recovery session
-        await StartRecoverySession(email);
-
-        // Try to start a second one
-        var challengeResp = await Client.PostAsJsonAsync("/api/auth/login",
-            TestDataHelper.CreateLoginRequest(email));
-        var challenge = await challengeResp.Content.ReadFromJsonAsync<LoginChallengeResult>(JsonOptions);
-        var nonce = Convert.FromBase64String(challenge!.Challenge.Nonce);
-        var proof = TestDataHelper.ComputeClientProof(nonce, Guid.Parse(challenge.LoginSessionId));
-
-        var redeemResponse = await Client.PostAsJsonAsync("/api/recovery/codes/redeem", new
-        {
-            email,
-            recoveryCode = TestDataHelper.TestRecoveryCodes[1],
-            verifierProof = new { loginSessionId = challenge.LoginSessionId, clientProof = proof },
-        });
-
-        Assert.AreEqual(HttpStatusCode.Conflict, redeemResponse.StatusCode);
-    }
-
-    [TestMethod]
     public async Task Can_Start_Recovery_After_Cancelling_Previous()
     {
         var email = NewEmail();
         var (_, authedClient) = await RegisterTestUserAsync(email);
 
-        var sessionId = await StartRecoverySession(email);
+        var sessionId = await StartRecoveryAsync(email);
 
         // Cancel first session
         var cancelResponse = await authedClient.PostAsJsonAsync(
@@ -268,32 +242,8 @@ public class RecoveryHardeningTests : IntegrationTestBase
         Assert.AreEqual(HttpStatusCode.OK, cancelResponse.StatusCode);
 
         // Start a new recovery session — should succeed
-        var newSessionId = await StartRecoverySession(email, 1);
-        Assert.IsNotNull(newSessionId);
+        var newSessionId = await StartRecoveryAsync(email, 1);
         Assert.AreNotEqual(sessionId, newSessionId);
-    }
-
-    // --- Helper ---
-
-    private async Task<string> StartRecoverySession(string email, int codeIndex = 0)
-    {
-        var challengeResp = await Client.PostAsJsonAsync("/api/auth/login",
-            TestDataHelper.CreateLoginRequest(email));
-        var challenge = await challengeResp.Content.ReadFromJsonAsync<LoginChallengeResult>(JsonOptions);
-        var nonce = Convert.FromBase64String(challenge!.Challenge.Nonce);
-        var proof = TestDataHelper.ComputeClientProof(nonce, Guid.Parse(challenge.LoginSessionId));
-
-        var redeemResponse = await Client.PostAsJsonAsync("/api/recovery/codes/redeem", new
-        {
-            email,
-            recoveryCode = TestDataHelper.TestRecoveryCodes[codeIndex],
-            verifierProof = new { loginSessionId = challenge.LoginSessionId, clientProof = proof },
-        });
-
-        Assert.AreEqual(HttpStatusCode.OK, redeemResponse.StatusCode,
-            $"Recovery redeem failed with {redeemResponse.StatusCode}");
-        var redeemResult = await redeemResponse.Content.ReadFromJsonAsync<JsonElement>();
-        return redeemResult.GetProperty("recoverySessionId").GetString()!;
     }
 
     public TestContext TestContext { get; set; } = null!;

@@ -209,6 +209,7 @@ Events you'll see (from `src/Server.Api/AuditEvents.cs`):
   `password_changed`, `password_reset_requested`, `password_reset_completed`
 - **Devices**: `device_approved`, `device_rejected`, `device_revoked`
 - **Recovery**: `recovery_code_failed`, `recovery_code_redeemed`,
+  `recovery_session_resumed`,
   `recovery_material_released`, `recovery_completed`,
   `recovery_codes_regenerated`, `recovery_session_cancelled`
 - **Admin**: `user_disabled`, `user_enabled`, `user_deleted`,
@@ -313,6 +314,9 @@ Lifecycle:
 
 1. User submits a recovery code → server hashes it (Argon2id) against
    the user's stored slots. On match, a `RecoverySession` is created.
+   Entering the same code again (with the password) resumes it: a
+   new session takes over the hold and expiry, and the old one is
+   cancelled, so it no longer shows in the user's detail panel.
 2. The session enters a **hold period** before material is released —
    24 hours by default, configurable via `Recovery:HoldPeriodHours`.
    The hold exists so that a legitimate owner who didn't initiate the

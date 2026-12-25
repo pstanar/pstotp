@@ -300,6 +300,30 @@ public abstract class IntegrationTestBase
         return new StepUpProofBody(challenge.LoginSessionId, proof);
     }
 
+    protected static string NewDeviceKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(65));
+
+    protected async Task<HttpResponseMessage> RedeemRecoveryCodeAsync(string email, string code, bool wrongPassword = false) =>
+        await Client.PostAsJsonAsync("/api/recovery/codes/redeem", new
+        {
+            email,
+            recoveryCode = code,
+            verifierProof = await GetStepUpProofAsync(email, wrongPassword),
+        });
+
+    /// <summary>Starts or resumes a recovery, which has to work, and returns its session ID.</summary>
+    protected async Task<Guid> StartRecoveryAsync(string email, int codeIndex = 0)
+    {
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[codeIndex]);
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recoverySessionId").GetGuid();
+    }
+
+    protected Task<HttpResponseMessage> GetRecoveryMaterialAsync(Guid sessionId, string deviceKey = "") =>
+        Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
+        {
+            replacementDevice = new { deviceName = "Phone", platform = "test", clientType = "mobile", devicePublicKey = deviceKey },
+        });
+
     /// <summary>Body of <c>POST /account/password/change</c>.</summary>
     protected static object PasswordChangeBody(
         StepUpProofBody proof, int memoryMb = 64, int iterations = 3, int parallelism = 4)

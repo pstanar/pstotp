@@ -41,9 +41,13 @@ R4CB6PMWVY
 - 10 characters each, drawn from a 32-character alphabet that
   deliberately excludes I, O, 0, and 1 so there's no ambiguity when
   you read them back off a sticky note.
-- Each is one-time use. Redeem it once and it's burnt — even if the
-  recovery flow fails mid-way, consider it spent and use a fresh one
-  on retry.
+- Each starts one recovery. **Keep the one you used until that recovery
+  is finished**: until then the same code (with your password) is what
+  continues it, and a different one is refused. Keep it secret too:
+  someone who has both the code and your password could take over the
+  recovery, without waiting if the hold has already passed, unless you
+  have a passkey. After that it's burnt; if the recovery expired or was
+  cancelled, start again with a fresh one.
 - Stored on the server only as **Argon2id hashes**. The server never
   holds the plaintext.
 - Regenerable at any time from **Settings → Recovery Management** on
@@ -142,12 +146,14 @@ You will go through five steps:
    the platform authenticators you registered), complete the passkey
    prompt now. The session's hold timer is already running; step-up
    just clears the WebAuthn gate.
-5. **Close the browser and wait.** You can re-check status any time
-   by coming back to the recovery page with the same email. The
-   server will tell you either "still in hold period — available
-   after X" or "ready".
-6. Once the hold passes, come back. Enter the same email and
-   recovery code. You'll be prompted to set a new password and the
+5. **Close the browser and wait.** The recovery page in the same
+   browser remembers the recovery and shows when the hold ends.
+6. Once the hold passes, come back and enter your password. In another
+   browser, or if the browser data was cleared, enter the email,
+   password and **the same recovery code** again: it continues the
+   recovery that is already running, without restarting the hold. If
+   you have passkeys, you'll be asked for one again, and the first
+   browser has to do the same if you go back to it. You'll be prompted to set a new password and the
    server will register the device you're using now.
 7. On completion you'll see **eight new recovery codes.** Write them
    down immediately. The old code you just used is burnt, and if you
@@ -169,11 +175,10 @@ show whether your session was cancelled.
 
 ### If you started the flow by mistake
 
-The session is not self-cancelling. Either:
+The session is not self-cancelling, and while it runs the server refuses
+to start another one with a different code. Either:
 
 - Wait for it to expire on its own.
-- Start the flow again with a different (fresh) code — each new
-  redemption creates a new session.
 - Ask the admin to cancel it from the Admin UI.
 
 The session doesn't compromise anything just by existing — it only

@@ -63,6 +63,13 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 
 ### Fixed
 
+- **An account recovery was lost when the page was closed during the hold period** (web). The browser now remembers it,
+  and the password is enough to finish. In another browser, entering the same recovery code again continues it with the
+  same release time; until now that was refused until the recovery expired. The passkey, if there is one, is asked for
+  again, and the earlier browser can only go on by entering the code too. The audit log shows it as
+  `recovery_session_resumed`.
+- Web: recovery always failed with a hold period of 0, and the new recovery codes were lost if the vault could not be
+  loaded right after a recovery.
 - **A password reset ("Forgot password") broke account recovery.** The recovery envelope was not replaced, so recovery
   could not open the vault with the new password. It now is. Accounts already affected are not repaired by the
   upgrade: the web app shows a notice after sign-in until the user regenerates the recovery codes or changes the

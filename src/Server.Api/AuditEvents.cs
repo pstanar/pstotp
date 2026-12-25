@@ -18,6 +18,7 @@ public static class AuditEvents
     // Recovery
     public const string RecoveryCodeFailed = "recovery_code_failed";
     public const string RecoveryCodeRedeemed = "recovery_code_redeemed";
+    public const string RecoverySessionResumed = "recovery_session_resumed";
     public const string RecoveryMaterialReleased = "recovery_material_released";
     public const string RecoveryCompleted = "recovery_completed";
     public const string RecoveryCodesRegenerated = "recovery_codes_regenerated";
