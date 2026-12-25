@@ -18,6 +18,10 @@ public actor ApiClient {
     public private(set) var baseURL: String
     public private(set) var accessToken: String?
     public private(set) var refreshToken: String?
+    /// An administrator requires a new password: until there is one, the server refuses the account's data.
+    public private(set) var passwordResetRequired = false
+    /// The server's wording for that refusal.
+    private static let passwordResetRefusal = "Password reset required"
 
     private let transport: HTTPTransport
     private var refreshTask: Task<Void, Error>?
@@ -47,7 +51,14 @@ public actor ApiClient {
         refreshToken = refresh
     }
 
-    public func clearTokens() { setTokens(access: nil, refresh: nil) }
+    public func clearTokens() {
+        setTokens(access: nil, refresh: nil)
+        passwordResetDone()
+    }
+
+    public func requirePasswordReset() { passwordResetRequired = true }
+
+    public func passwordResetDone() { passwordResetRequired = false }
 
     public var hasTokens: Bool { accessToken != nil && refreshToken != nil }
 
@@ -161,6 +172,7 @@ public actor ApiClient {
                 statusCode: response.statusCode,
                 contentType: response.value(forHTTPHeaderField: "Content-Type"),
                 body: data)
+            if response.statusCode == 403 && message == Self.passwordResetRefusal { requirePasswordReset() }
             throw response.statusCode == 409
                 ? ApiError.conflict(message)
                 : ApiError.http(status: response.statusCode, message: message)

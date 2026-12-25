@@ -50,6 +50,8 @@ final class AppModel {
     }
 
     private(set) var syncState: SyncState = .idle
+    /// An administrator requires a new password; the server refuses to sync until there is one.
+    private(set) var passwordResetRequired = false
     /// The server's clock at the last completed sync (ISO 8601), as stored.
     private(set) var lastSyncAt: String?
 
@@ -365,9 +367,10 @@ final class AppModel {
     /// Change the account password (and this device's copy of it). The vault key is unchanged.
     /// - Returns: nil on success, otherwise a message for the user.
     func changePassword(current: String, new: String, confirm: String) async -> String? {
-        // Android's rules for this screen: matching, and at least 8 characters.
-        if new != confirm { return "Passwords do not match" }
-        if new.count < 8 { return "Password must be at least 8 characters" }
+        if let problem = PasswordPolicy.changeProblem(
+            current: current, new: new, confirm: confirm, mustDiffer: passwordResetRequired) {
+            return problem
+        }
         guard case .connected(_, let email) = connection, !email.isEmpty, let key = vaultKey else {
             return "Not connected or vault locked"
         }
@@ -375,6 +378,10 @@ final class AppModel {
             switch try await auth.changePassword(email: email, currentPassword: current, newPassword: new, vaultKey: key) {
             case .success:
                 showToast("Password changed")
+                if passwordResetRequired {
+                    passwordResetRequired = false
+                    requestSync()
+                }
                 return nil
             case .incorrectCurrentPassword:
                 return "Current password is incorrect"
@@ -577,6 +584,7 @@ final class AppModel {
     private func adoptAndConnect(_ key: Data, serverUrl: String, email: String, connected: Bool = true, fallback: String) async -> String? {
         guard await adoptKey(key) else { return errorMessage ?? fallback }
         if connected {
+            passwordResetRequired = await auth.passwordResetRequired
             connection = .connected(serverUrl: serverUrl, email: email)
             requestSync()
         }
@@ -588,6 +596,7 @@ final class AppModel {
         connection = .standalone
         syncState = .idle
         lastSyncAt = nil
+        passwordResetRequired = false
     }
 
     // MARK: Sync
@@ -626,6 +635,7 @@ final class AppModel {
             case .notConnected:
                 syncState = .idle
             }
+            passwordResetRequired = await auth.passwordResetRequired
         } while syncAgain
     }
 

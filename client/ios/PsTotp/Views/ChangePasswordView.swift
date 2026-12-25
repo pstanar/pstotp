@@ -18,7 +18,9 @@ struct ChangePasswordView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                Text("Changes the password on both this device and the server. Other devices will need to sign in again.")
+                Text(model.passwordResetRequired
+                    ? "An administrator requires you to choose a new password. Sync is paused until you do."
+                    : "Changes the password on both this device and the server. Other devices will need to sign in again.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.onSurfaceVariant)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -41,6 +43,12 @@ struct ChangePasswordView: View {
                 AuthSubmitButton(title: "Change Password", busyTitle: "Changing…", loading: busy, action: submit)
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("changePassword.submit")
+
+                // The local vault still works, so the codes must stay reachable.
+                if model.passwordResetRequired {
+                    Button("Not now") { dismiss() }
+                        .accessibilityIdentifier("changePassword.notNow")
+                }
             }
             .disabled(busy)
             .padding(24)
