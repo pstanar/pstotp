@@ -6,22 +6,12 @@ import { ApiError } from "@/lib/api-client";
 import { validatePassword } from "@/lib/password-validation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  derivePasswordAuthKey,
-  derivePasswordVerifier,
-  derivePasswordEnvelopeKey,
-  wrapVaultKey,
-  generateSalt,
-  generateVaultKey,
-  packEcdhDeviceEnvelope,
-  toBase64,
-} from "@/lib/crypto";
+import { generateVaultKey, packEcdhDeviceEnvelope } from "@/lib/crypto";
 import { generateRecoveryCodeSet, toRecoveryDto } from "@/features/recovery/utils/recovery-codes";
-import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelope";
 import { register, registerBegin, verifyEmail } from "@/features/auth/api/auth-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
+import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
-import type { KdfConfig } from "@/types/api-types";
 
 interface RegisterFormProps {
   onSwitchToLogin: () => void;
@@ -60,24 +50,11 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
 
   const handleRegister = async (sessionId?: string) => {
     const { device, keyPair } = await getDeviceInfoWithKeyPair();
-    const salt = generateSalt();
     const vaultKey = generateVaultKey();
 
     setStatus("deriving-keys");
-    const kdfConfig: KdfConfig = {
-      algorithm: "argon2id", memoryMb: 64, iterations: 3, parallelism: 4,
-      salt: toBase64(salt),
-    };
-    const passwordAuthKey = await derivePasswordAuthKey(password, salt, kdfConfig);
-    const verifier = await derivePasswordVerifier(passwordAuthKey);
-    const envelopeKey = await derivePasswordEnvelopeKey(passwordAuthKey);
-
-    setStatus("registering");
-    const pwEnvelope = await wrapVaultKey(envelopeKey, vaultKey);
+    const material = await buildNewPasswordMaterial(password, vaultKey);
     const devEnvelope = await packEcdhDeviceEnvelope(vaultKey, keyPair.publicKey);
-    // Recovery envelope encrypted with password-derived key so recovery
-    // can decrypt using the same password (proven via step-up auth)
-    const recEnvelope = await buildRecoveryEnvelope(passwordAuthKey, vaultKey);
 
     setStatus("hashing-recovery");
     const codeSet = await generateRecoveryCodeSet();
@@ -86,11 +63,11 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
     const result = await register({
       registrationSessionId: sessionId ?? null,
       email,
-      passwordVerifier: { verifier: toBase64(verifier), kdf: kdfConfig },
-      passwordEnvelope: { ciphertext: toBase64(pwEnvelope.ciphertext), nonce: toBase64(pwEnvelope.nonce), version: 1 },
+      passwordVerifier: material.verifier,
+      passwordEnvelope: material.passwordEnvelope,
       device,
-      deviceEnvelope: { ciphertext: devEnvelope.ciphertext, nonce: devEnvelope.nonce, version: 1 },
-      recovery: toRecoveryDto(recEnvelope, codeSet),
+      deviceEnvelope: { ...devEnvelope, version: 1 },
+      recovery: toRecoveryDto(material.recoveryEnvelope, codeSet),
     });
 
     login({ userId: result.userId, email, deviceId: result.deviceId, deviceStatus: "approved", role: null });
