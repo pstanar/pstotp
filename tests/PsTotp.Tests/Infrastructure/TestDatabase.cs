@@ -26,7 +26,12 @@ internal sealed class TestDatabase : IDisposable
 
     public DbContextOptions<AppDbContext> Options { get; }
 
-    public TestDatabase()
+    private readonly string? _sqliteFile;
+
+    /// <param name="sqliteFile">
+    /// Puts SQLite in a file, so that two connections can work at once. The in-memory database has only one.
+    /// </param>
+    public TestDatabase(bool sqliteFile = false)
     {
         var provider = Environment.GetEnvironmentVariable("PSTOTP_TEST_DB")?.Trim().ToLowerInvariant();
         _adminConnection = Environment.GetEnvironmentVariable("PSTOTP_TEST_DB_CONNECTION");
@@ -44,6 +49,11 @@ internal sealed class TestDatabase : IDisposable
         var builder = new DbContextOptionsBuilder<AppDbContext>();
         switch (_kind)
         {
+            case Kind.Sqlite when sqliteFile:
+                _sqliteFile = Path.Combine(Path.GetTempPath(), NewDatabaseName() + ".db");
+                // Unpooled, so that the file can be deleted afterwards.
+                builder.UseSqlite($"DataSource={_sqliteFile};Pooling=False", o => o.MigrationsAssembly("PsTotp.Server.Infrastructure.Sqlite"));
+                break;
             case Kind.Sqlite:
                 _sqlite = new SqliteConnection("DataSource=:memory:");
                 _sqlite.Open();
@@ -80,6 +90,7 @@ internal sealed class TestDatabase : IDisposable
     public void Dispose()
     {
         _sqlite?.Dispose();
+        if (_sqliteFile is not null) File.Delete(_sqliteFile);
         switch (_kind)
         {
             case Kind.Postgres:

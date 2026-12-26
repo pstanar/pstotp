@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -53,7 +54,43 @@ public static class BackupEndpoints
     {
         var adminId = DeviceAuthHelper.GetUserId(principal);
 
-        // Gather all persistent data
+        var data = await ReadAllAsync(db);
+
+        // Serialize → encrypt
+        var json = JsonSerializer.SerializeToUtf8Bytes(data, JsonOpts);
+        var salt = Argon2Kdf.GenerateSalt();
+        var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(request.Password), salt, KdfConfig.Default);
+        var encrypted = AesGcmHelper.Encrypt(key, json);
+
+        var header = new BackupFileHeader(
+            Version: 1,
+            Format: "pstotp-admin-backup",
+            ExportedAt: DateTime.UtcNow,
+            Salt: Convert.ToBase64String(salt),
+            Payload: Convert.ToBase64String(encrypted)
+        );
+
+        audit.LogEvent(AuditEvents.BackupExported, adminId,
+            eventData: new { UserCount = data.Users.Count, EntryCount = data.VaultEntries.Count },
+            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        await db.SaveChangesAsync();
+
+        var fileBytes = JsonSerializer.SerializeToUtf8Bytes(header, JsonOpts);
+        var fileName = $"pstotp-backup-{DateTime.UtcNow:yyyy-MM-dd}.json";
+        return Results.Bytes(fileBytes, "application/json", fileName);
+    }
+
+    /// <summary>
+    /// Reads all persistent data as of one moment. Without that, a change made between two of the queries can leave a row
+    /// without its parent, which can't be restored, or a password that doesn't match its key envelope.
+    /// </summary>
+    private static async Task<BackupData> ReadAllAsync(AppDbContext db)
+    {
+        // Repeatable read is a snapshot on PostgreSQL and MySQL, and SQLite makes writers wait. SQL Server's still lets
+        // new rows appear, so it needs serializable: writers wait there too.
+        var isolation = db.Database.IsSqlServer() ? IsolationLevel.Serializable : IsolationLevel.RepeatableRead;
+        await using var transaction = await db.Database.BeginTransactionAsync(isolation);
+
         var data = new BackupData(
             Users: await db.Users.AsNoTracking().Select(u => new BackupUser(
                 u.Id, u.Email, Convert.ToBase64String(u.PasswordVerifier), u.PasswordKdfConfig,
@@ -93,28 +130,8 @@ public static class BackupEndpoints
             )).ToListAsync()
         );
 
-        // Serialize → encrypt
-        var json = JsonSerializer.SerializeToUtf8Bytes(data, JsonOpts);
-        var salt = Argon2Kdf.GenerateSalt();
-        var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(request.Password), salt, KdfConfig.Default);
-        var encrypted = AesGcmHelper.Encrypt(key, json);
-
-        var header = new BackupFileHeader(
-            Version: 1,
-            Format: "pstotp-admin-backup",
-            ExportedAt: DateTime.UtcNow,
-            Salt: Convert.ToBase64String(salt),
-            Payload: Convert.ToBase64String(encrypted)
-        );
-
-        audit.LogEvent(AuditEvents.BackupExported, adminId,
-            eventData: new { UserCount = data.Users.Count, EntryCount = data.VaultEntries.Count },
-            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
-        await db.SaveChangesAsync();
-
-        var fileBytes = JsonSerializer.SerializeToUtf8Bytes(header, JsonOpts);
-        var fileName = $"pstotp-backup-{DateTime.UtcNow:yyyy-MM-dd}.json";
-        return Results.Bytes(fileBytes, "application/json", fileName);
+        await transaction.CommitAsync();
+        return data;
     }
 
     /// <summary>Describes the first account whose stored KDF parameters are out of range, or null if all are fine.</summary>

@@ -136,10 +136,8 @@ public class BackupRestoreNewServerTests : IntegrationTestBase
     /// <summary>Changes the data inside a backup, as a different server could have written it.</summary>
     private static byte[] EditBackup(byte[] backup, Func<string, string> edit)
     {
-        var file = JsonNode.Parse(backup)!;
-        var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(BackupPassword),
-            Convert.FromBase64String((string)file["salt"]!), KdfConfig.Default);
-        var json = Encoding.UTF8.GetString(AesGcmHelper.Decrypt(key, Convert.FromBase64String((string)file["payload"]!)));
+        var (file, key, data) = OpenBackup(backup);
+        var json = Encoding.UTF8.GetString(data);
         file["payload"] = Convert.ToBase64String(AesGcmHelper.Encrypt(key, Encoding.UTF8.GetBytes(edit(json))));
         return Encoding.UTF8.GetBytes(file.ToJsonString());
     }
