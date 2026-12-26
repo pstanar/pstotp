@@ -77,6 +77,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   refused with an explanation, instead of using up a recovery code and failing after the hold period. The audit log
   shows it as `recovery_refused_outdated`. The Android app shows the notice too: a banner on the vault screen after a
   sign-in; tapping it opens the recovery codes screen.
+- **An admin backup could not be restored on a new server**, nor on PostgreSQL if it came from another database: the
+  restore failed with an error 500 and left the database as it was. Existing backup files work now too. Files over about
+  30 MB were refused; the server now accepts any backup it can export. Behind nginx, `client_max_body_size` has to allow
+  it too, see `docs/DEPLOY.md`.
 - Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
   open it. It now does.
 - **Android 17: the app could not reach a server on the local network**; every request timed out. Android now requires

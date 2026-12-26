@@ -225,14 +225,8 @@ public class EmailNormalizationTests : IntegrationTestBase
     {
         var (admin, _) = await RegisterAdminAsync();
         var (_, _, email) = await CreateDuplicatesAsync();
-        var backup = await admin.PostAsJsonAsync("/api/admin/backup", new { password = "p" }, TestContext.CancellationToken);
-        using var form = new MultipartFormDataContent
-        {
-            { new ByteArrayContent(await backup.Content.ReadAsByteArrayAsync(TestContext.CancellationToken)), "file", "backup.json" },
-            { new StringContent("p"), "password" },
-        };
 
-        var response = await admin.PostAsync("/api/admin/restore", form, TestContext.CancellationToken);
+        var response = await RestoreAsync(admin, await ExportBackupAsync(admin));
 
         Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);

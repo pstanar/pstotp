@@ -263,6 +263,25 @@ public abstract class IntegrationTestBase
             Guid.Parse(result.UserId), "admin@example.com", Guid.Parse(result.DeviceId), "Admin"), result.UserId);
     }
 
+    protected const string BackupPassword = "BackupPassw0rd!";
+
+    protected static async Task<byte[]> ExportBackupAsync(HttpClient adminClient)
+    {
+        var response = await adminClient.PostAsJsonAsync("/api/admin/backup", new { password = BackupPassword });
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    protected static async Task<HttpResponseMessage> RestoreAsync(HttpClient adminClient, byte[] backup)
+    {
+        using var form = new MultipartFormDataContent
+        {
+            { new ByteArrayContent(backup), "file", "backup.json" },
+            { new StringContent(BackupPassword), "password" },
+        };
+        return await adminClient.PostAsync("/api/admin/restore", form);
+    }
+
     /// <summary>
     /// Asserts a rejected recovery change left the account as registered: no recovery code replaced, and the
     /// original recovery envelope still the only active one.

@@ -1019,6 +1019,34 @@ specifics along with it.
   client registered with weak parameters, but a backup that contains one
   cannot be restored.
 
+**Restoring on a new server.** Register an account there with an address
+from its `Admins` list, sign in and restore. That account is wiped with
+everything else, so sign in again afterwards with an account from the
+backup. The backup doesn't hold the server settings, so check whether
+registration should be open. The audit log records the restore under the
+admin's account in the backup, if it is there; the event's data names the
+address either way.
+
+**Keep the domain if you can.** At another address, browsers are new
+devices: they need approval from an approved device, or an account recovery.
+Passkeys only work on the domain they were made for (`Fido2:ServerDomain`),
+and an account that has one needs it for a recovery too. So before the
+export, users should remove their passkeys on the old server, **your own
+admin account included**, and add new ones after the move. Otherwise a user
+without another approved device can't get back in.
+
+**Size.** The server accepts restore files up to 200 MB, which is more than
+an export can produce. A reverse proxy may stop them much earlier: nginx
+allows 1 MB unless told otherwise, and answers 413. Raise it for the
+restore, in the `location` that proxies to PsTotp:
+
+```nginx
+client_max_body_size 200m;
+```
+
+nginx also gives up after 60 seconds without an answer (504), while the server
+goes on. For a large restore, raise `proxy_read_timeout` as well.
+
 File format: `pstotp-admin-backup` (version 1). DB-independent by design
 because it operates on the domain entities, not on SQL dumps. The same
 file restores cleanly into any of the four supported providers.
