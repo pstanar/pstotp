@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
@@ -17,6 +18,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
+using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -39,7 +41,7 @@ public abstract class IntegrationTestBase
     [TestInitialize]
     public void TestSetUp()
     {
-        _database = new TestDatabase();
+        _database = CreateDatabase();
 
         _factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder =>
@@ -80,7 +82,7 @@ public abstract class IntegrationTestBase
                     services.RemoveAll<DbContextOptions<AppDbContext>>();
                     services.RemoveAll<DbContextOptions>();
 
-                    services.AddSingleton(_database.Options);
+                    services.AddSingleton(ConfigureDatabase(_database.Options));
 
                     // The Fido2:* settings above are read when the services are registered, before these test overrides apply, so
                     // they would come from whatever optional local settings files the machine has. Pin them.
@@ -121,6 +123,11 @@ public abstract class IntegrationTestBase
     }
 
     protected virtual Dictionary<string, string?> GetAdditionalConfig() => new();
+
+    private protected virtual TestDatabase CreateDatabase() => new();
+
+    /// <summary>Lets a test class change how the server reaches the database, for example to watch its commands.</summary>
+    protected virtual DbContextOptions<AppDbContext> ConfigureDatabase(DbContextOptions<AppDbContext> options) => options;
 
     protected (IServiceScope scope, AppDbContext db) GetDbContext()
     {
@@ -270,6 +277,15 @@ public abstract class IntegrationTestBase
         var response = await adminClient.PostAsJsonAsync("/api/admin/backup", new { password = BackupPassword });
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    /// <summary>A backup file's parts: the file itself, the key its password gives, and the data inside.</summary>
+    protected static (JsonNode File, byte[] Key, byte[] Data) OpenBackup(byte[] backup)
+    {
+        var file = JsonNode.Parse(backup)!;
+        var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(BackupPassword),
+            Convert.FromBase64String((string)file["salt"]!), KdfConfig.Default);
+        return (file, key, AesGcmHelper.Decrypt(key, Convert.FromBase64String((string)file["payload"]!)));
     }
 
     protected static async Task<HttpResponseMessage> RestoreAsync(HttpClient adminClient, byte[] backup)
