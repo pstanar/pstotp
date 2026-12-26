@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
@@ -12,11 +13,36 @@ namespace PsTotp.Server.Api.EndPoints;
 
 public static class BackupEndpoints
 {
+    /// <summary>
+    /// The largest restore upload. The export can't write a payload over 166,666,666 characters (the JSON writer's limit
+    /// for one string), about 180 MB in the file because each "+" takes six bytes. So this accepts every backup there can
+    /// be; the default is 30 MB.
+    /// </summary>
+    public const long MaxRestoreBytes = 200_000_000;
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = false,
+        Converters = { new UtcDateTimeConverter() },
     };
+
+    /// <summary>
+    /// All dates in the database are UTC, but only PostgreSQL returns them marked as such, and it accepts no others.
+    /// Backups made before this converter hold dates without a zone when they come from another database.
+    /// </summary>
+    private sealed class UtcDateTimeConverter : JsonConverter<DateTime>
+    {
+        public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            AsUtc(reader.GetDateTime());
+
+        public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(AsUtc(value));
+
+        private static DateTime AsUtc(DateTime value) => value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
+    }
 
     public static async Task<IResult> ExportBackup(
         BackupRequest request,
@@ -113,19 +139,12 @@ public static class BackupEndpoints
     {
         var adminId = DeviceAuthHelper.GetUserId(principal);
 
-        // Read uploaded file
-        byte[] fileBytes;
-        using (var ms = new MemoryStream())
-        {
-            await file.CopyToAsync(ms);
-            fileBytes = ms.ToArray();
-        }
-
         // Parse header
         BackupFileHeader header;
         try
         {
-            header = JsonSerializer.Deserialize<BackupFileHeader>(fileBytes, JsonOpts)!;
+            await using var stream = file.OpenReadStream();
+            header = (await JsonSerializer.DeserializeAsync<BackupFileHeader>(stream, JsonOpts))!;
         }
         catch
         {
@@ -169,138 +188,138 @@ public static class BackupEndpoints
         if (data.Users.GroupBy(u => EmailAddress.Normalize(u.Email)).FirstOrDefault(g => g.Count() > 1) is { } duplicate)
             return Results.BadRequest(new { Error = $"Backup rejected: it holds {duplicate.Count()} accounts for {duplicate.Key}." });
 
-        // Restore within a transaction
+        // The restore replaces this account. On another server the backup holds the admin under another ID, or not at all;
+        // on the same one the address may have changed since.
+        var adminEmail = await db.Users.Where(u => u.Id == adminId).Select(u => u.Email).SingleOrDefaultAsync();
+        var restoredAdminId = (data.Users.FirstOrDefault(u => u.Id == adminId)
+            ?? data.Users.FirstOrDefault(u => EmailAddress.Normalize(u.Email) == adminEmail))?.Id;
+
+        // Restore within a transaction; a failure rolls it back
         await using var transaction = await db.Database.BeginTransactionAsync();
-        try
+
+        // Clear existing data
+        await db.AuditEvents.ExecuteDeleteAsync();
+        await db.WebAuthnCredentials.ExecuteDeleteAsync();
+        await db.WebAuthnCeremonies.ExecuteDeleteAsync();
+        await db.RecoveryCodes.ExecuteDeleteAsync();
+        await db.RecoverySessions.ExecuteDeleteAsync();
+        await db.PasswordResetSessions.ExecuteDeleteAsync();
+        await db.VaultIconLibraries.ExecuteDeleteAsync();
+        await db.VaultKeyEnvelopes.ExecuteDeleteAsync();
+        await db.VaultEntries.ExecuteDeleteAsync();
+        await db.RefreshTokens.ExecuteDeleteAsync();
+        await db.LoginSessions.ExecuteDeleteAsync();
+        await db.RegistrationSessions.ExecuteDeleteAsync();
+        await db.Devices.ExecuteDeleteAsync();
+        await db.Users.ExecuteDeleteAsync();
+
+        // Insert backup data
+        foreach (var u in data.Users)
         {
-            // Clear existing data
-            await db.AuditEvents.ExecuteDeleteAsync();
-            await db.WebAuthnCredentials.ExecuteDeleteAsync();
-            await db.WebAuthnCeremonies.ExecuteDeleteAsync();
-            await db.RecoveryCodes.ExecuteDeleteAsync();
-            await db.RecoverySessions.ExecuteDeleteAsync();
-            await db.PasswordResetSessions.ExecuteDeleteAsync();
-            await db.VaultIconLibraries.ExecuteDeleteAsync();
-            await db.VaultKeyEnvelopes.ExecuteDeleteAsync();
-            await db.VaultEntries.ExecuteDeleteAsync();
-            await db.RefreshTokens.ExecuteDeleteAsync();
-            await db.LoginSessions.ExecuteDeleteAsync();
-            await db.RegistrationSessions.ExecuteDeleteAsync();
-            await db.Devices.ExecuteDeleteAsync();
-            await db.Users.ExecuteDeleteAsync();
-
-            // Insert backup data
-            foreach (var u in data.Users)
+            db.Users.Add(new Domain.Entities.User
             {
-                db.Users.Add(new Domain.Entities.User
-                {
-                    Id = u.Id, Email = u.Email,
-                    PasswordVerifier = Convert.FromBase64String(u.PasswordVerifier),
-                    PasswordKdfConfig = u.PasswordKdfConfig,
-                    Role = Enum.Parse<Domain.Entities.UserRole>(u.Role),
-                    RecoveryCodeSalt = u.RecoveryCodeSalt,
-                    DisabledAt = u.DisabledAt, ForcePasswordReset = u.ForcePasswordReset,
-                    CreatedAt = u.CreatedAt, UpdatedAt = u.UpdatedAt, LastLoginAt = u.LastLoginAt,
-                });
-            }
-
-            foreach (var d in data.Devices)
-            {
-                db.Devices.Add(new Domain.Entities.Device
-                {
-                    Id = d.Id, UserId = d.UserId, DeviceName = d.DeviceName,
-                    Platform = d.Platform, ClientType = d.ClientType,
-                    Status = Enum.Parse<Domain.Entities.DeviceStatus>(d.Status),
-                    DevicePublicKey = d.DevicePublicKey,
-                    CreatedAt = d.CreatedAt, ApprovedAt = d.ApprovedAt,
-                    LastSeenAt = d.LastSeenAt, RevokedAt = d.RevokedAt,
-                });
-            }
-
-            foreach (var e in data.VaultEntries)
-            {
-                db.VaultEntries.Add(new Domain.Entities.VaultEntry
-                {
-                    Id = e.Id, UserId = e.UserId,
-                    EntryPayload = Convert.FromBase64String(e.EntryPayload),
-                    EntryVersion = e.EntryVersion, SortOrder = e.SortOrder,
-                    CreatedAt = e.CreatedAt, UpdatedAt = e.UpdatedAt, DeletedAt = e.DeletedAt,
-                });
-            }
-
-            foreach (var e in data.VaultKeyEnvelopes)
-            {
-                db.VaultKeyEnvelopes.Add(new Domain.Entities.VaultKeyEnvelope
-                {
-                    Id = e.Id, UserId = e.UserId, DeviceId = e.DeviceId,
-                    EnvelopeType = Enum.Parse<Domain.Entities.EnvelopeType>(e.EnvelopeType),
-                    WrappedKeyPayload = Convert.FromBase64String(e.WrappedKeyPayload),
-                    CreatedAt = e.CreatedAt, RevokedAt = e.RevokedAt,
-                });
-            }
-
-            foreach (var c in data.RecoveryCodes)
-            {
-                db.RecoveryCodes.Add(new Domain.Entities.RecoveryCode
-                {
-                    Id = c.Id, UserId = c.UserId, CodeHash = c.CodeHash,
-                    CodeSlot = c.CodeSlot, CreatedAt = c.CreatedAt,
-                    UsedAt = c.UsedAt, ReplacedAt = c.ReplacedAt,
-                });
-            }
-
-            foreach (var c in data.WebAuthnCredentials)
-            {
-                db.WebAuthnCredentials.Add(new Domain.Entities.WebAuthnCredential
-                {
-                    Id = c.Id, UserId = c.UserId,
-                    CredentialId = Convert.FromBase64String(c.CredentialId),
-                    PublicKey = Convert.FromBase64String(c.PublicKey),
-                    SignCount = c.SignCount, FriendlyName = c.FriendlyName,
-                    Transports = c.Transports,
-                    CreatedAt = c.CreatedAt, LastUsedAt = c.LastUsedAt, RevokedAt = c.RevokedAt,
-                });
-            }
-
-            foreach (var e in data.AuditEvents)
-            {
-                db.AuditEvents.Add(new Domain.Entities.AuditEvent
-                {
-                    Id = e.Id, UserId = e.UserId, DeviceId = e.DeviceId,
-                    EventType = e.EventType, EventData = e.EventData,
-                    IpAddress = e.IpAddress, UserAgent = e.UserAgent, CreatedAt = e.CreatedAt,
-                });
-            }
-
-            // Optional in the format (backups from before icon libraries
-            // landed won't carry this array — treat null as empty).
-            if (data.VaultIconLibraries is not null)
-            {
-                foreach (var l in data.VaultIconLibraries)
-                {
-                    db.VaultIconLibraries.Add(new Domain.Entities.VaultIconLibrary
-                    {
-                        UserId = l.UserId,
-                        EncryptedPayload = Convert.FromBase64String(l.EncryptedPayload),
-                        Version = l.Version,
-                        CreatedAt = l.CreatedAt,
-                        UpdatedAt = l.UpdatedAt,
-                    });
-                }
-            }
-
-            // Log the restore event
-            audit.LogEvent(AuditEvents.BackupRestored, adminId,
-                eventData: new { UserCount = data.Users.Count, EntryCount = data.VaultEntries.Count },
-                ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
-
-            await db.SaveChangesAsync();
-            await transaction.CommitAsync();
+                Id = u.Id, Email = u.Email,
+                PasswordVerifier = Convert.FromBase64String(u.PasswordVerifier),
+                PasswordKdfConfig = u.PasswordKdfConfig,
+                Role = Enum.Parse<Domain.Entities.UserRole>(u.Role),
+                RecoveryCodeSalt = u.RecoveryCodeSalt,
+                DisabledAt = u.DisabledAt, ForcePasswordReset = u.ForcePasswordReset,
+                CreatedAt = u.CreatedAt, UpdatedAt = u.UpdatedAt, LastLoginAt = u.LastLoginAt,
+            });
         }
-        catch
+
+        foreach (var d in data.Devices)
         {
-            return Results.StatusCode(500);
+            db.Devices.Add(new Domain.Entities.Device
+            {
+                Id = d.Id, UserId = d.UserId, DeviceName = d.DeviceName,
+                Platform = d.Platform, ClientType = d.ClientType,
+                Status = Enum.Parse<Domain.Entities.DeviceStatus>(d.Status),
+                DevicePublicKey = d.DevicePublicKey,
+                CreatedAt = d.CreatedAt, ApprovedAt = d.ApprovedAt,
+                LastSeenAt = d.LastSeenAt, RevokedAt = d.RevokedAt,
+            });
         }
+
+        foreach (var e in data.VaultEntries)
+        {
+            db.VaultEntries.Add(new Domain.Entities.VaultEntry
+            {
+                Id = e.Id, UserId = e.UserId,
+                EntryPayload = Convert.FromBase64String(e.EntryPayload),
+                EntryVersion = e.EntryVersion, SortOrder = e.SortOrder,
+                CreatedAt = e.CreatedAt, UpdatedAt = e.UpdatedAt, DeletedAt = e.DeletedAt,
+            });
+        }
+
+        foreach (var e in data.VaultKeyEnvelopes)
+        {
+            db.VaultKeyEnvelopes.Add(new Domain.Entities.VaultKeyEnvelope
+            {
+                Id = e.Id, UserId = e.UserId, DeviceId = e.DeviceId,
+                EnvelopeType = Enum.Parse<Domain.Entities.EnvelopeType>(e.EnvelopeType),
+                WrappedKeyPayload = Convert.FromBase64String(e.WrappedKeyPayload),
+                CreatedAt = e.CreatedAt, RevokedAt = e.RevokedAt,
+            });
+        }
+
+        foreach (var c in data.RecoveryCodes)
+        {
+            db.RecoveryCodes.Add(new Domain.Entities.RecoveryCode
+            {
+                Id = c.Id, UserId = c.UserId, CodeHash = c.CodeHash,
+                CodeSlot = c.CodeSlot, CreatedAt = c.CreatedAt,
+                UsedAt = c.UsedAt, ReplacedAt = c.ReplacedAt,
+            });
+        }
+
+        foreach (var c in data.WebAuthnCredentials)
+        {
+            db.WebAuthnCredentials.Add(new Domain.Entities.WebAuthnCredential
+            {
+                Id = c.Id, UserId = c.UserId,
+                CredentialId = Convert.FromBase64String(c.CredentialId),
+                PublicKey = Convert.FromBase64String(c.PublicKey),
+                SignCount = c.SignCount, FriendlyName = c.FriendlyName,
+                Transports = c.Transports,
+                CreatedAt = c.CreatedAt, LastUsedAt = c.LastUsedAt, RevokedAt = c.RevokedAt,
+            });
+        }
+
+        foreach (var e in data.AuditEvents)
+        {
+            db.AuditEvents.Add(new Domain.Entities.AuditEvent
+            {
+                Id = e.Id, UserId = e.UserId, DeviceId = e.DeviceId,
+                EventType = e.EventType, EventData = e.EventData,
+                IpAddress = e.IpAddress, UserAgent = e.UserAgent, CreatedAt = e.CreatedAt,
+            });
+        }
+
+        // Optional in the format (backups from before icon libraries
+        // landed won't carry this array — treat null as empty).
+        if (data.VaultIconLibraries is not null)
+        {
+            foreach (var l in data.VaultIconLibraries)
+            {
+                db.VaultIconLibraries.Add(new Domain.Entities.VaultIconLibrary
+                {
+                    UserId = l.UserId,
+                    EncryptedPayload = Convert.FromBase64String(l.EncryptedPayload),
+                    Version = l.Version,
+                    CreatedAt = l.CreatedAt,
+                    UpdatedAt = l.UpdatedAt,
+                });
+            }
+        }
+
+        // Log the restore event
+        audit.LogEvent(AuditEvents.BackupRestored, restoredAdminId,
+            eventData: new { UserCount = data.Users.Count, EntryCount = data.VaultEntries.Count, RestoredBy = adminEmail },
+            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return Results.Ok(new { RestoredUsers = data.Users.Count, RestoredEntries = data.VaultEntries.Count });
     }

@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.AspNetCore.Mvc;
 using PsTotp.Server.Api.EndPoints;
 using PsTotp.Server.Api.Filters;
 
@@ -165,7 +166,9 @@ public static class Routes
 
         // Backup/restore
         group.MapPost("/admin/backup", BackupEndpoints.ExportBackup);
-        group.MapPost("/admin/restore", BackupEndpoints.RestoreBackup).DisableAntiforgery();
+        group.MapPost("/admin/restore", BackupEndpoints.RestoreBackup).DisableAntiforgery()
+            .WithMetadata(new RequestSizeLimitAttribute(BackupEndpoints.MaxRestoreBytes))
+            .WithFormOptions(multipartBodyLengthLimit: BackupEndpoints.MaxRestoreBytes);
 
         // Runtime-toggleable server settings (admin UI; never lives in appsettings).
         group.MapGet("/admin/settings", AdminSettingsEndpoints.Get);

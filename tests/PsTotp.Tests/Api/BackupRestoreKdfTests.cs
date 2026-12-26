@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Tests.Infrastructure;
@@ -13,8 +12,6 @@ namespace PsTotp.Tests.Api;
 [TestClass]
 public class BackupRestoreKdfTests : IntegrationTestBase
 {
-    private const string BackupPassword = "BackupPassw0rd!";
-
     protected override Dictionary<string, string?> GetAdditionalConfig() => new()
     {
         ["Admins:0"] = "admin@example.com",
@@ -84,24 +81,6 @@ public class BackupRestoreKdfTests : IntegrationTestBase
     }
 
     // --- Helpers ---
-
-    private async Task<byte[]> ExportBackupAsync(HttpClient adminClient)
-    {
-        var response = await adminClient.PostAsJsonAsync("/api/admin/backup", new { password = BackupPassword },
-            TestContext.CancellationToken);
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
-        return await response.Content.ReadAsByteArrayAsync(TestContext.CancellationToken);
-    }
-
-    private async Task<HttpResponseMessage> RestoreAsync(HttpClient adminClient, byte[] backup)
-    {
-        using var form = new MultipartFormDataContent
-        {
-            { new ByteArrayContent(backup), "file", "backup.json" },
-            { new StringContent(BackupPassword), "password" },
-        };
-        return await adminClient.PostAsync("/api/admin/restore", form, TestContext.CancellationToken);
-    }
 
     private async Task SetKdfConfigAsync(string email, string kdfConfigJson)
     {
