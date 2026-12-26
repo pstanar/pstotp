@@ -525,6 +525,24 @@ works again only to continue the recovery it started, while that is
 active; a different code is refused until then without being spent. If 3
 failures already happened in the hour, wait it out.
 
+### "Recovery codes can't open this vault"
+
+**Cause.** The password was reset or changed with an older version that
+didn't renew the recovery data, so recovery would fail after the hold.
+The server refuses to start it, and no code is used. A recovery that was
+already waiting is held up in the same way.
+
+**Fix.** Sign in on a device or browser that can still open the vault and
+regenerate the recovery codes in the settings. A waiting recovery can then
+be finished on the device it was started on.
+
+Without such a device, neither the old password nor an administrator can
+repair the account, and the vault is lost. The one thing left is a server
+backup from before the reset: it still holds the recovery data that
+belongs to the old password and the codes of that time. Restore it on a
+separate server, never over the live one, which would replace every
+account. This way out has not been tested.
+
 ### After recovery, other devices can't decrypt the vault
 
 **Cause.** Recovery completes by wrapping the vault key with a fresh

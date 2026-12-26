@@ -104,7 +104,12 @@ Prerequisites for this flow to finish:
 Your recovery codes keep working after a reset, together with the new
 password. Resets made with versions before this was fixed broke them:
 the web app then shows a notice after you sign in. Regenerate the codes
-under **Settings → Account** to repair it.
+under **Settings → Account** to repair it, on a device or browser where
+you can still open the vault. Until then, account recovery refuses to
+start and uses no code, and one that is already waiting can't be
+finished. The old password doesn't help: without such a device, the
+vault is lost unless the server's operator has a backup from before the
+reset.
 
 ## Recovery codes (last-device recovery)
 

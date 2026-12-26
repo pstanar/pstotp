@@ -10,7 +10,7 @@ public static class EnvelopeHelper
     /// <summary>
     /// Replaces the envelopes that open with the password; the caller saves. They have to change together, or recovery
     /// would open nothing. They get the same date, because a recovery envelope older than the password one is reported
-    /// as outdated (see <see cref="LoginHelper.GetLoginEnvelopes"/>).
+    /// as outdated (see <see cref="IsRecoveryOutdatedAsync"/>).
     /// </summary>
     public static async Task ReplaceForNewPasswordAsync(
         AppDbContext db, Guid userId, EnvelopeDto passwordEnvelope, EnvelopeDto recoveryEnvelope)
@@ -19,6 +19,18 @@ public static class EnvelopeHelper
         await ReplaceAsync(db, userId, EnvelopeType.Password, passwordEnvelope, now);
         await ReplaceAsync(db, userId, EnvelopeType.Recovery, recoveryEnvelope, now);
     }
+
+    /// <summary>
+    /// Whether the recovery envelope doesn't open with the current password. Older versions didn't always replace it
+    /// with the password, which left it older than the password envelope. The previous password doesn't open it either,
+    /// because the salt it was used with is gone.
+    /// </summary>
+    public static Task<bool> IsRecoveryOutdatedAsync(AppDbContext db, Guid userId) =>
+        db.VaultKeyEnvelopes.AnyAsync(password =>
+            password.UserId == userId && password.EnvelopeType == EnvelopeType.Password && password.RevokedAt == null
+            && !db.VaultKeyEnvelopes.Any(recovery =>
+                recovery.UserId == userId && recovery.EnvelopeType == EnvelopeType.Recovery && recovery.RevokedAt == null
+                && recovery.CreatedAt >= password.CreatedAt));
 
     /// <summary>Revokes the user's active envelope of <paramref name="type"/> and stages a new one; the caller saves.</summary>
     public static Task ReplaceAsync(AppDbContext db, Guid userId, EnvelopeType type, EnvelopeDto envelope) =>

@@ -209,7 +209,7 @@ Events you'll see (from `src/Server.Api/AuditEvents.cs`):
   `password_changed`, `password_reset_requested`, `password_reset_completed`
 - **Devices**: `device_approved`, `device_rejected`, `device_revoked`
 - **Recovery**: `recovery_code_failed`, `recovery_code_redeemed`,
-  `recovery_session_resumed`,
+  `recovery_session_resumed`, `recovery_refused_outdated`,
   `recovery_material_released`, `recovery_completed`,
   `recovery_codes_regenerated`, `recovery_session_cancelled`
 - **Admin**: `user_disabled`, `user_enabled`, `user_deleted`,
@@ -335,7 +335,9 @@ Things an admin can do:
 - **Check the audit trail**: `recovery_code_redeemed` →
   `recovery_material_released` → `recovery_completed` is the happy path;
   `recovery_session_cancelled` and `recovery_code_failed` are the
-  exceptions.
+  exceptions. `recovery_refused_outdated` means that someone with the
+  password tried to recover an account whose recovery data is outdated
+  (see `docs/TROUBLESHOOTING.md`).
 
 If a user reports "I started recovery but I meant to just reset my
 password": cancel their session, then ask them to use the password-reset

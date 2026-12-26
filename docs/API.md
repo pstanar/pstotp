@@ -152,6 +152,9 @@ Recovery:
   While a recovery is active, `redeem` with the code that started it resumes it: the answer has a new
   recoverySessionId with the same release time, the earlier ID stops working, and a passkey step-up has to be
   repeated. A different unused code gets a 409 and is not spent.
+
+  When the recovery envelope is outdated (see `recoveryOutdated` above), `redeem` answers 409 to anyone who proves the
+  password, and spends no code. `material` answers 409 too, and works again once the envelope is renewed.
 ```
 
 See `docs/RECOVERY.md` for the operator-facing view and
