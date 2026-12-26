@@ -21,6 +21,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<VaultIconLibrary> VaultIconLibraries => Set<VaultIconLibrary>();
     public DbSet<ServerSettings> ServerSettings => Set<ServerSettings>();
 
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
+        // Covers DateTime? too.
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var jsonType = Database.ProviderName switch

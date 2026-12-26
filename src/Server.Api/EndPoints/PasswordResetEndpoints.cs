@@ -157,7 +157,8 @@ public static class PasswordResetEndpoints
         if (request.NewRecoveryEnvelope is not { } recoveryEnvelope)
             return Results.BadRequest(new { Error = "New recovery envelope is required" });
         if ((EnvelopeGuard.Check(request.NewPasswordEnvelope, "Password envelope")
-            ?? EnvelopeGuard.Check(recoveryEnvelope, "Recovery envelope")) is { } badEnvelope)
+            ?? EnvelopeGuard.Check(recoveryEnvelope, "Recovery envelope")
+            ?? Base64Guard.Check(request.NewVerifier.Verifier, "Password verifier")) is { } badEnvelope)
             return badEnvelope;
 
         var session = await db.PasswordResetSessions.FirstOrDefaultAsync(s =>

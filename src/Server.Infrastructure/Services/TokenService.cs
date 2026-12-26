@@ -46,7 +46,7 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
     {
         var tokenBytes = RandomNumberGenerator.GetBytes(RefreshTokenBytes);
         var token = Convert.ToBase64String(tokenBytes);
-        var tokenHash = HashToken(token);
+        var tokenHash = Hash(tokenBytes);
 
         var refreshToken = new RefreshToken
         {
@@ -67,7 +67,8 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
 
     public async Task<(string accessToken, string refreshToken)?> RotateRefreshTokenAsync(string refreshToken)
     {
-        var tokenHash = HashToken(refreshToken);
+        if (HashToken(refreshToken) is not { } tokenHash)
+            return null;
 
         // Serializable isolation prevents concurrent rotation of the same token
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
@@ -107,7 +108,8 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
 
     public async Task RevokeRefreshTokenAsync(string refreshToken)
     {
-        var tokenHash = HashToken(refreshToken);
+        if (HashToken(refreshToken) is not { } tokenHash)
+            return;
         var stored = await db.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == tokenHash);
         if (stored is { RevokedAt: null })
             stored.RevokedAt = DateTime.UtcNow;
@@ -138,10 +140,12 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
         return new SymmetricSecurityKey(Convert.FromBase64String(secret));
     }
 
-    private static string HashToken(string token)
+    /// <summary>The stored form of a token a client sent, or null when it is not one.</summary>
+    private static string? HashToken(string token)
     {
-        var bytes = Convert.FromBase64String(token);
-        var hash = SHA256.HashData(bytes);
-        return Convert.ToBase64String(hash);
+        var bytes = new byte[token.Length];
+        return Convert.TryFromBase64String(token, bytes, out var written) ? Hash(bytes.AsSpan(0, written)) : null;
     }
+
+    private static string Hash(ReadOnlySpan<byte> token) => Convert.ToBase64String(SHA256.HashData(token));
 }

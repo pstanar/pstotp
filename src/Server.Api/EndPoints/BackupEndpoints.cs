@@ -29,20 +29,16 @@ public static class BackupEndpoints
     };
 
     /// <summary>
-    /// All dates in the database are UTC, but only PostgreSQL returns them marked as such, and it accepts no others.
-    /// Backups made before this converter hold dates without a zone when they come from another database.
+    /// Backups made before the database reads marked their dates as UTC hold some without a zone, and PostgreSQL
+    /// accepts no others.
     /// </summary>
     private sealed class UtcDateTimeConverter : JsonConverter<DateTime>
     {
         public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-            AsUtc(reader.GetDateTime());
+            Infrastructure.Data.UtcDateTimeConverter.AsUtc(reader.GetDateTime());
 
         public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) =>
-            writer.WriteStringValue(AsUtc(value));
-
-        private static DateTime AsUtc(DateTime value) => value.Kind == DateTimeKind.Unspecified
-            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
-            : value.ToUniversalTime();
+            writer.WriteStringValue(Infrastructure.Data.UtcDateTimeConverter.AsUtc(value));
     }
 
     public static async Task<IResult> ExportBackup(

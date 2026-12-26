@@ -90,8 +90,8 @@ public static partial class WebAuthnRegistrationEndpoints
             return Results.BadRequest(new { Error = "Invalid or expired ceremony" });
 
         var options = CredentialCreateOptions.FromJson(ceremony.OptionsJson);
-        var attestationResponse = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(
-            request.AttestationResponse.GetRawText())!;
+        if (WebAuthnResponse.Parse<AuthenticatorAttestationRawResponse>(request.AttestationResponse) is not { } attestationResponse)
+            return Results.BadRequest(new { Error = "Passkey registration failed" });
 
         RegisteredPublicKeyCredential credential;
         try

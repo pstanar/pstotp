@@ -107,8 +107,9 @@ public static partial class WebAuthnAssertionEndpoints
             return Results.BadRequest(new { Error = "Invalid or expired ceremony" });
 
         var options = AssertionOptions.FromJson(ceremony.OptionsJson);
-        var assertionResponse = JsonSerializer.Deserialize<AuthenticatorAssertionRawResponse>(
-            request.AssertionResponse.GetRawText())!;
+        if (WebAuthnResponse.Parse<AuthenticatorAssertionRawResponse>(request.AssertionResponse) is not { } assertionResponse
+            || !Base64Url.IsValid(assertionResponse.Id))
+            return Results.BadRequest(new { Error = "Passkey verification failed" });
 
         var credentialIdBytes = Base64Url.DecodeFromChars(assertionResponse.Id);
         var allUserCreds = await db.WebAuthnCredentials

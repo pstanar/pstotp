@@ -27,7 +27,7 @@ public static class RecoveryManagementEndpoints
 
         // A regeneration always brings new codes; the envelope-only rotation that follows a
         // password change travels in the password-change request instead.
-        if (request.RotatedRecovery.RecoveryCodeHashes.Count == 0)
+        if (request.RotatedRecovery?.RecoveryCodeHashes is not { Count: > 0 })
             return Results.BadRequest(new { Error = "Recovery code hashes are required" });
         if (EnvelopeGuard.Check(request.RotatedRecovery) is { } badEnvelope)
             return badEnvelope;

@@ -50,6 +50,9 @@ public static class DeviceEndpoints
         var userId = DeviceAuthHelper.GetUserId(user);
         var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
+        if (EnvelopeGuard.CheckEncodingOnly(request.DeviceEnvelope, "Device envelope") is { } badEnvelope)
+            return badEnvelope;
+
         var pendingDevice = await db.Devices.FirstOrDefaultAsync(d =>
             d.Id == deviceId && d.UserId == userId && d.Status == DeviceStatus.Pending);
         if (pendingDevice is null)
@@ -157,6 +160,9 @@ public static class DeviceEndpoints
     {
         var userId = DeviceAuthHelper.GetUserId(user);
         var deviceId = DeviceAuthHelper.GetDeviceId(user);
+
+        if (EnvelopeGuard.CheckEncodingOnly(request, "Device envelope") is { } badEnvelope)
+            return badEnvelope;
 
         await using var transaction = await db.Database.BeginTransactionAsync();
 

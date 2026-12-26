@@ -20,11 +20,24 @@ internal static class EnvelopeGuard
             ? null
             : Results.BadRequest(new { Error = $"{name} is missing or malformed" });
 
-    /// <summary>Checks the recovery envelope carried by a <see cref="RecoveryDto"/>.</summary>
-    public static IResult? Check(RecoveryDto? recovery) =>
-        recovery is not null && IsWellFormed(recovery.RecoveryEnvelopeNonce, recovery.RecoveryEnvelopeCiphertext)
+    /// <summary>For a device envelope, whose size the server doesn't prescribe: only that both halves are base64.</summary>
+    public static IResult? CheckEncodingOnly(EnvelopeDto? envelope, string name) =>
+        Base64Guard.Check(envelope?.Ciphertext, name) ?? Base64Guard.Check(envelope?.Nonce, name);
+
+    /// <summary>
+    /// Checks the recovery envelope carried by a <see cref="RecoveryDto"/>, and the code hashes and salt, which are
+    /// stored as sent and decoded when a code is redeemed.
+    /// </summary>
+    public static IResult? Check(RecoveryDto? recovery)
+    {
+        if (recovery is null || !IsWellFormed(recovery.RecoveryEnvelopeNonce, recovery.RecoveryEnvelopeCiphertext))
+            return Results.BadRequest(new { Error = "Recovery envelope is missing or malformed" });
+
+        var saltIsFine = string.IsNullOrEmpty(recovery.RecoveryCodeSalt) || Base64Guard.IsValid(recovery.RecoveryCodeSalt);
+        return saltIsFine && recovery.RecoveryCodeHashes?.All(Base64Guard.IsValid) == true
             ? null
-            : Results.BadRequest(new { Error = "Recovery envelope is missing or malformed" });
+            : Results.BadRequest(new { Error = "Recovery codes are missing or malformed" });
+    }
 
     private static bool IsWellFormed(string? nonceBase64, string? ciphertextBase64)
     {
