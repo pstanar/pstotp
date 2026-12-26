@@ -37,6 +37,9 @@ public static class VaultEndpoints
     {
         var userId = DeviceAuthHelper.GetUserId(user);
 
+        if (Base64Guard.Check(request.EntryPayload, "Entry payload") is { } badPayload)
+            return badPayload;
+
         var now = DateTime.UtcNow;
 
         var existing = await db.VaultEntries

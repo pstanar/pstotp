@@ -140,7 +140,9 @@ public static class RegistrationEndpoints
         if (KdfGuard.Check(request.PasswordVerifier.Kdf) is { } badKdf)
             return badKdf;
         if ((EnvelopeGuard.Check(request.PasswordEnvelope, "Password envelope")
-            ?? EnvelopeGuard.Check(request.Recovery)) is { } badEnvelope)
+            ?? EnvelopeGuard.Check(request.Recovery)
+            ?? EnvelopeGuard.CheckEncodingOnly(request.DeviceEnvelope, "Device envelope")
+            ?? Base64Guard.Check(request.PasswordVerifier.Verifier, "Password verifier")) is { } badEnvelope)
             return badEnvelope;
         if ((SignInGuard.CheckEmail(request.Email) ?? SignInGuard.CheckDevice(request.Device)) is { } badRequest)
             return badRequest;

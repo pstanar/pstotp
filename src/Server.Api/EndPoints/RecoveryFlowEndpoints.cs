@@ -289,7 +289,8 @@ public static class RecoveryFlowEndpoints
         IAuditService audit,
         HttpContext httpContext)
     {
-        if (EnvelopeGuard.Check(request.RotatedRecovery) is { } badEnvelope)
+        if ((EnvelopeGuard.Check(request.RotatedRecovery)
+            ?? EnvelopeGuard.CheckEncodingOnly(request.DeviceEnvelope, "Device envelope")) is { } badEnvelope)
             return badEnvelope;
 
         // Completes at most once, and not after a cancellation or the expiry (see GetMaterial). Returning before the
