@@ -38,7 +38,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import io.github.pstanar.pstotp.core.model.api.LoginEnvelopes
+import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
@@ -79,10 +79,8 @@ fun ConnectServerScreen(
     val connecting = connectionState == ConnectionState.Connecting
 
     // Passkey "need password" state
-    var needPasswordEnvelopes by remember { mutableStateOf<LoginEnvelopes?>(null) }
-    var needPasswordUserId by remember { mutableStateOf<String?>(null) }
-    var needPasswordDeviceId by remember { mutableStateOf<String?>(null) }
-    val needPassword = needPasswordEnvelopes != null
+    var passkeySignIn by remember { mutableStateOf<LoginCompleteResponse?>(null) }
+    val needPassword = passkeySignIn != null
 
     // Passkey ceremony in progress
     var passkeyLoading by remember { mutableStateOf(false) }
@@ -109,10 +107,8 @@ fun ConnectServerScreen(
                         authViewModel.syncNow()
                         onConnected()
                     },
-                    onNeedPassword = { envelopes, userId, deviceId ->
-                        needPasswordEnvelopes = envelopes
-                        needPasswordUserId = userId
-                        needPasswordDeviceId = deviceId
+                    onNeedPassword = { signIn ->
+                        passkeySignIn = signIn
                         password = ""
                     },
                 )
@@ -182,9 +178,7 @@ fun ConnectServerScreen(
                             serverUrl = serverUrl.trim(),
                             email = email.trim(),
                             password = password,
-                            envelopes = needPasswordEnvelopes!!,
-                            userId = needPasswordUserId!!,
-                            deviceId = needPasswordDeviceId!!,
+                            signIn = passkeySignIn!!,
                             // A locally set-up vault moves to the account's key, as with a password connect.
                             localVaultKey = localKey,
                             unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
@@ -212,9 +206,7 @@ fun ConnectServerScreen(
 
                 TextButton(
                     onClick = {
-                        needPasswordEnvelopes = null
-                        needPasswordUserId = null
-                        needPasswordDeviceId = null
+                        passkeySignIn = null
                         password = ""
                         authViewModel.clearError()
                     },

@@ -27,7 +27,6 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -111,7 +110,7 @@ class PasswordLoginVaultKeyTest {
 
     private suspend fun assertLoginIsRefused() {
         val localKey = localVault()
-        // Left over from an earlier sign-in that is still waiting for approval.
+        // Left over from an earlier session.
         SecureStore.setAll(context, mapOf(SecureStore.ACCESS_TOKEN to "old", SecureStore.REFRESH_TOKEN to "old"))
 
         val result = login(localKey)
@@ -119,9 +118,10 @@ class PasswordLoginVaultKeyTest {
         assertTrue("expected a refusal, got $result", result is LoginResult.Error)
         assertEquals("Bank", repository.getAllEntries(localKey).single().issuer)
         assertArrayEquals(localKey, repository.unlockVault(LOCAL_PASSWORD))
-        // No session is left behind either, here or on the server.
+        // The refused session is left neither here nor on the server, and the earlier one is still stored.
         assertEquals("r", revokedRefreshToken)
-        assertNull(SecureStore.get(context, SecureStore.ACCESS_TOKEN))
+        assertEquals("old", SecureStore.get(context, SecureStore.ACCESS_TOKEN))
+        assertEquals("old", SecureStore.get(context, SecureStore.REFRESH_TOKEN))
         assertFalse(client.hasTokens())
         assertFalse(auth.isConnected())
     }

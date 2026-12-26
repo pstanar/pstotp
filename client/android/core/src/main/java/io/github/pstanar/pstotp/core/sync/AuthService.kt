@@ -77,27 +77,26 @@ class AuthService(
     }
 
     /**
-     * Persist the session metadata that every successful (or intermediate)
-     * auth flow writes: server URL + user/device IDs + email, plus a MODE
-     * when the flow is fully connected. Pass `mode = null` for intermediate
-     * states (pending approval, need password) where the flow isn't yet
-     * fully CONNECTED.
+     * Persist the session metadata that every successful auth flow writes:
+     * server URL + user/device IDs + email + MODE. Only for a sign-in whose
+     * vault key is open: before that (pending approval, need password) nothing
+     * may be stored, or this device's vault key would be used with the new
+     * account by the next sync or new recovery codes.
      */
     private suspend fun persistSession(
         serverUrl: String,
         userId: String,
         deviceId: String,
         email: String,
-        mode: String? = SettingsKeys.MODE_CONNECTED,
+        mode: String = SettingsKeys.MODE_CONNECTED,
     ) {
-        val entries = buildList {
-            add(SettingsEntity(SettingsKeys.SERVER_URL, serverUrl))
-            add(SettingsEntity(SettingsKeys.USER_ID, userId))
-            add(SettingsEntity(SettingsKeys.DEVICE_ID, deviceId))
-            add(SettingsEntity(SettingsKeys.EMAIL, email))
-            if (mode != null) add(SettingsEntity(SettingsKeys.MODE, mode))
-        }
-        persistSettings(*entries.toTypedArray())
+        persistSettings(
+            SettingsEntity(SettingsKeys.SERVER_URL, serverUrl),
+            SettingsEntity(SettingsKeys.USER_ID, userId),
+            SettingsEntity(SettingsKeys.DEVICE_ID, deviceId),
+            SettingsEntity(SettingsKeys.EMAIL, email),
+            SettingsEntity(SettingsKeys.MODE, mode),
+        )
     }
 
     /**
@@ -245,28 +244,19 @@ class AuthService(
         // Step 4: Complete login
         val result = authApi.completeLogin(challenge.loginSessionId, proofB64)
 
-        // Step 5: Store tokens atomically in SecureStore (Keystore-backed)
-        if (result.accessToken != null && result.refreshToken != null) {
-            persistTokens(result.accessToken, result.refreshToken)
-        }
-
-        // Step 6: Handle device status
+        // Step 5: Handle device status. A pending sign-in stores nothing (see persistSession).
         if (result.device.status == "pending") {
-            persistSession(serverUrl, result.userId, result.device.deviceId, email, mode = null)
             return LoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
         }
 
-        if (result.forcePasswordReset) apiClient.requirePasswordReset()
-
-        // Step 7: Decrypt the vault key
+        // Step 6: Decrypt the vault key
         val serverVaultKey = openPasswordEnvelope(result.envelopes, authKey)
         if (serverVaultKey == null) {
-            discardSession()
+            authApi.logout(result.refreshToken)
             return LoginResult.Error("No envelope available to decrypt vault key")
         }
 
-        persistSession(serverUrl, result.userId, result.device.deviceId, email)
-        saveRecoveryOutdated(result.envelopes?.recoveryOutdated == true)
+        startSession(serverUrl, email, result)
 
         // Adopt the server's vault key locally so offline password/biometric
         // unlocks unwrap to the same key that sync'd entries are encrypted
@@ -290,6 +280,7 @@ class AuthService(
      * Unlike password login, passkey login has no authKey, so the vault key
      * can only come from the ECDH device envelope. If only the password
      * envelope is available, returns NeedPassword so the UI can prompt.
+     * Nothing is stored unless the result is Approved (see persistSession).
      *
      * @param serverUrl Base URL
      * @param email User's email (used to persist settings)
@@ -310,20 +301,10 @@ class AuthService(
 
         val result = webAuthnApi.completeAssertionForLogin(ceremonyId, assertionResponseJson, device)
 
-        // Store tokens
-        if (result.accessToken != null && result.refreshToken != null) {
-            persistTokens(result.accessToken, result.refreshToken)
-        }
-
         // Device pending — needs approval from an existing device
         if (result.device.status == "pending") {
-            persistSession(serverUrl, result.userId, result.device.deviceId, email, mode = null)
             return PasskeyLoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
         }
-
-        if (result.forcePasswordReset) apiClient.requirePasswordReset()
-
-        result.envelopes?.let { saveRecoveryOutdated(it.recoveryOutdated) }
 
         // Try device envelope (ECDH — no password needed)
         val deviceVaultKey = result.envelopes?.device?.let { envelope ->
@@ -333,32 +314,38 @@ class AuthService(
         }
 
         if (deviceVaultKey != null) {
-            persistSession(serverUrl, result.userId, result.device.deviceId, email)
+            startSession(serverUrl, email, result)
             rebuildDeviceEnvelope(deviceVaultKey, ecdhKeyPair)
             return PasskeyLoginResult.Approved(deviceVaultKey)
         }
 
         // No device envelope — need password to decrypt password envelope
         if (result.envelopes?.password != null) {
-            // Persist partial state so unlockWithPassword can complete
-            persistSession(serverUrl, result.userId, result.device.deviceId, email, mode = null)
-            return PasskeyLoginResult.NeedPassword(result.envelopes, result.userId, result.device.deviceId)
+            return PasskeyLoginResult.NeedPassword(result)
         }
 
         return PasskeyLoginResult.Error("No envelope available to decrypt vault key")
     }
 
+    /** Stores the session of a sign-in, once its vault key is open. */
+    private suspend fun startSession(serverUrl: String, email: String, result: LoginCompleteResponse) {
+        if (result.accessToken != null && result.refreshToken != null) {
+            persistTokens(result.accessToken, result.refreshToken)
+        }
+        if (result.forcePasswordReset) apiClient.requirePasswordReset()
+        persistSession(serverUrl, result.userId, result.device.deviceId, email)
+        saveRecoveryOutdated(result.envelopes?.recoveryOutdated == true)
+    }
+
     /**
      * Complete passkey login when user provides password for password envelope decryption.
-     * Called after PasskeyLoginResult.NeedPassword.
+     * Called with the response from PasskeyLoginResult.NeedPassword.
      */
     suspend fun passkeyUnlockWithPassword(
         serverUrl: String,
         email: String,
         password: String,
-        envelopes: LoginEnvelopes,
-        userId: String,
-        deviceId: String,
+        signIn: LoginCompleteResponse,
         localVaultKey: ByteArray? = null,
     ): PasskeyLoginResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
@@ -373,10 +360,10 @@ class AuthService(
         val salt = Base64.getDecoder().decode(kdf.salt)
 
         val authKey = Argon2.hash(password, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
-        val vaultKey = openPasswordEnvelope(envelopes, authKey)
+        val vaultKey = openPasswordEnvelope(signIn.envelopes, authKey)
             ?: return PasskeyLoginResult.Error("Incorrect password")
 
-        persistSession(serverUrl, userId, deviceId, email)
+        startSession(serverUrl, email, signIn)
         // A device that already has local accounts keeps them: they move to the account's key (as in login).
         adoptVaultKey(localVaultKey, vaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
         rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
@@ -716,16 +703,12 @@ class AuthService(
     suspend fun verifyEmail(registrationSessionId: String, code: String) =
         authApi.verifyEmail(registrationSessionId, code)
 
-    /** Ends the session on the server (best effort) and forgets its tokens. */
-    private suspend fun discardSession() {
-        authApi.logout()
+    /** Ends the session on the server (best effort) and forgets it here. */
+    suspend fun logout() {
+        authApi.logout(apiClient.refreshToken)
         apiClient.clearTokens()
         SecureStore.remove(context, SecureStore.ACCESS_TOKEN)
         SecureStore.remove(context, SecureStore.REFRESH_TOKEN)
-    }
-
-    suspend fun logout() {
-        discardSession()
 
         db.withTransaction {
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
@@ -833,11 +816,7 @@ data class RegistrationResult(
 
 sealed class PasskeyLoginResult {
     data class Approved(val serverVaultKey: ByteArray) : PasskeyLoginResult()
-    data class NeedPassword(
-        val envelopes: LoginEnvelopes,
-        val userId: String,
-        val deviceId: String,
-    ) : PasskeyLoginResult()
+    data class NeedPassword(val signIn: LoginCompleteResponse) : PasskeyLoginResult()
     data class PendingApproval(val approvalRequestId: String) : PasskeyLoginResult()
     data class Error(val message: String) : PasskeyLoginResult()
 }

@@ -82,6 +82,11 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - **Android 17: the app could not reach a server on the local network**; every request timed out. Android now requires
   the "Nearby devices" permission for that. The app asks for it when the server's address is a local one, never for a
   server on the internet, and says so when a connection fails without it.
+- **Android: a sign-in that was not finished could damage the account it was for.** After a passkey sign-in that stopped
+  at the password step, or any sign-in still waiting for approval, the app already used the new account's session with
+  this device's own vault key: the next sync could upload unreadable entries, and new recovery codes could not open the
+  vault. The app now stores nothing until it has the account's vault key, and a sign-in that fails there no longer ends
+  the earlier session.
 - Android: an expired session was reported as "Incorrect password" on the recovery-code and change-password
   screens; both screens now also say so when the server throttles the request.
 

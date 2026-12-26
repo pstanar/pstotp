@@ -78,9 +78,10 @@ class AuthApi(private val client: ApiClient) {
         return client.post("/account/password/change", body) { it }
     }
 
-    suspend fun logout() {
+    /** Ends the session that [refreshToken] belongs to. */
+    suspend fun logout(refreshToken: String?) {
         val body = JSONObject().apply {
-            client.refreshToken?.let { put("refreshToken", it) }
+            refreshToken?.let { put("refreshToken", it) }
         }
         try {
             client.postPublic("/auth/logout", body) { }

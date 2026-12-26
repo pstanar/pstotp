@@ -20,7 +20,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.api.WebAuthnApi
-import io.github.pstanar.pstotp.core.model.api.LoginEnvelopes
+import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
@@ -74,8 +74,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     val lastSyncAt: StateFlow<String?> = _lastSyncAt.asStateFlow()
 
     /**
-     * Account recovery would fail until new codes are made. The setting can also be there while not connected (an
-     * abandoned passkey sign-in), when there is nothing to ask for.
+     * Account recovery would fail until new codes are made. The setting is also there while not connected (an
+     * expired session), when there is nothing to ask for.
      */
     val recoveryOutdated: StateFlow<Boolean> =
         combine(repository.observeSetting(SettingsKeys.RECOVERY_OUTDATED), connectionState) { outdated, connection ->
@@ -194,7 +194,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         assertionResponseJson: String,
         unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
         onSuccess: () -> Unit,
-        onNeedPassword: (envelopes: LoginEnvelopes, userId: String, deviceId: String) -> Unit,
+        onNeedPassword: (signIn: LoginCompleteResponse) -> Unit,
         onComplete: () -> Unit = {},
     ) {
         _connectionState.value = ConnectionState.Connecting
@@ -210,7 +210,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is PasskeyLoginResult.NeedPassword -> {
                         _connectionState.value = ConnectionState.Disconnected
-                        onNeedPassword(result.envelopes, result.userId, result.deviceId)
+                        onNeedPassword(result.signIn)
                     }
                     is PasskeyLoginResult.PendingApproval -> {
                         _connectionState.value = ConnectionState.PendingApproval
@@ -234,9 +234,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         serverUrl: String,
         email: String,
         password: String,
-        envelopes: LoginEnvelopes,
-        userId: String,
-        deviceId: String,
+        signIn: LoginCompleteResponse,
         unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
         onSuccess: () -> Unit,
         onComplete: () -> Unit = {},
@@ -248,7 +246,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 when (val result = authService.passkeyUnlockWithPassword(
-                    serverUrl, email, password, envelopes, userId, deviceId, localVaultKey,
+                    serverUrl, email, password, signIn, localVaultKey,
                 )) {
                     is PasskeyLoginResult.Approved -> {
                         if (tryUnlockThenConnect(result.serverVaultKey, unlockVault, serverUrl, email)) {

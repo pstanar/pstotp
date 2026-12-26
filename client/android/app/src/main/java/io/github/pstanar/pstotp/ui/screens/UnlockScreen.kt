@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.R
 import androidx.fragment.app.FragmentActivity
-import io.github.pstanar.pstotp.core.model.api.LoginEnvelopes
+import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -69,13 +69,11 @@ fun UnlockScreen(
 
     // When a passkey assertion succeeds but the server can only return a
     // password envelope (no device envelope yet for this device), we stash
-    // the envelopes so the user can finish unlocking by entering their
+    // the response so the user can finish unlocking by entering their
     // password below. The Unlock button then routes to
     // passkeyUnlockWithPassword instead of the local unlock path.
-    var needPasswordEnvelopes by remember { mutableStateOf<LoginEnvelopes?>(null) }
-    var needPasswordUserId by remember { mutableStateOf<String?>(null) }
-    var needPasswordDeviceId by remember { mutableStateOf<String?>(null) }
-    val passkeyNeedsPassword = needPasswordEnvelopes != null
+    var passkeySignIn by remember { mutableStateOf<LoginCompleteResponse?>(null) }
+    val passkeyNeedsPassword = passkeySignIn != null
 
     // Show the passkey option only when the app has previously connected to a
     // server and we have the stored URL + email to drive a WebAuthn assertion.
@@ -120,12 +118,10 @@ fun UnlockScreen(
                         authViewModel.syncNow()
                         onUnlocked()
                     },
-                    onNeedPassword = { envelopes, userId, deviceId ->
+                    onNeedPassword = { signIn ->
                         // Stash so the password field below can finish
                         // unlocking via passkeyUnlockWithPassword.
-                        needPasswordEnvelopes = envelopes
-                        needPasswordUserId = userId
-                        needPasswordDeviceId = deviceId
+                        passkeySignIn = signIn
                         password = ""
                         focusRequester.requestFocus()
                     },
@@ -229,14 +225,10 @@ fun UnlockScreen(
                     serverUrl = serverUrl,
                     email = email,
                     password = password,
-                    envelopes = needPasswordEnvelopes!!,
-                    userId = needPasswordUserId!!,
-                    deviceId = needPasswordDeviceId!!,
+                    signIn = passkeySignIn!!,
                     unlockVault = { vaultKey -> viewModel.unlockWithKey(vaultKey) },
                     onSuccess = {
-                        needPasswordEnvelopes = null
-                        needPasswordUserId = null
-                        needPasswordDeviceId = null
+                        passkeySignIn = null
                         authViewModel.syncNow()
                         onUnlocked()
                     },
