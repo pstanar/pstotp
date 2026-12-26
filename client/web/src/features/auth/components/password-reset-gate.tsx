@@ -5,7 +5,7 @@ import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useInactivityLock } from "@/hooks/use-inactivity-lock";
 import { loadDeviceKeyPair } from "@/lib/device-key-store";
 import { ChangePasswordForm } from "@/features/settings/components/change-password-form";
-import { fetchAndDecryptVault, rebuildDeviceEnvelope } from "@/features/auth/utils/vault-unlock";
+import { openVault, rebuildDeviceEnvelope } from "@/features/auth/utils/vault-unlock";
 import { useSignOut } from "@/features/auth/hooks/use-sign-out";
 
 /** Shows its children, unless a password reset is forced: then there is nothing to do but change the password. */
@@ -20,12 +20,12 @@ function ForcedPasswordChange() {
   // The vault key is in memory here too, so idling locks this screen as it does the vault page.
   useInactivityLock(() => void signOut(), lockTimeoutMs, lockTimeoutMs > 0);
 
-  const openVault = async () => {
-    const { vaultKey, unlock } = useVaultStore.getState();
+  const continueToVault = async () => {
+    const { vaultKey } = useVaultStore.getState();
     const { deviceId, passwordResetDone } = useAuthStore.getState();
     if (!vaultKey) return signOut();
     try {
-      unlock(await fetchAndDecryptVault(vaultKey));
+      await openVault(vaultKey);
       const keyPair = deviceId ? await loadDeviceKeyPair(deviceId) : null;
       if (keyPair) rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);
       passwordResetDone();
@@ -41,7 +41,7 @@ function ForcedPasswordChange() {
       <p className="text-muted-foreground text-sm">
         An administrator requires you to change your password before you can use your vault.
       </p>
-      <ChangePasswordForm mustDiffer onChanged={openVault} />
+      <ChangePasswordForm mustDiffer onChanged={continueToVault} />
       <Button variant="ghost" className="w-full" onClick={() => void signOut()}>Sign out</Button>
     </div>
   );

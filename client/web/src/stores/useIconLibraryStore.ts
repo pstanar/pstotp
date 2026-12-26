@@ -6,7 +6,7 @@ import {
   putIconLibrary,
 } from "@/features/vault/api/icon-library-api";
 import { ApiError } from "@/lib/api-client";
-import { sha256Hex } from "@/lib/crypto";
+import { assertNotWiped, isWiped, sha256Hex } from "@/lib/crypto";
 import {
   encryptIconLibrary,
   decryptIconLibrary,
@@ -90,6 +90,7 @@ export const useIconLibraryStore = create<IconLibraryStore>()((set, get) => ({
     if (get().loaded) return;
     try {
       const response = await fetchIconLibrary();
+      assertNotWiped(vaultKey);
       if (response.version === 0 || response.encryptedPayload === "") {
         set({ icons: [], serverVersion: 0, loaded: true, loadError: null });
         return;
@@ -99,6 +100,7 @@ export const useIconLibraryStore = create<IconLibraryStore>()((set, get) => ({
       // In-memory only — persisted on the next mutation. sourceHash can't
       // be backfilled (the original pre-resize bytes are long gone).
       const icons = await backfillHashes(blob.icons);
+      assertNotWiped(vaultKey);
       set({
         icons,
         serverVersion: response.version,
@@ -106,6 +108,7 @@ export const useIconLibraryStore = create<IconLibraryStore>()((set, get) => ({
         loadError: null,
       });
     } catch (err) {
+      if (isWiped(vaultKey)) return; // Locked meanwhile: the state is cleared already.
       // Fail closed: leave loaded=false so the load is retried and, crucially,
       // so mutations don't build on a synthetic empty library. Treating a
       // transient fetch/decrypt failure as "library is empty" would let a
@@ -195,6 +198,8 @@ type IconLibraryStore = IconLibraryState & IconLibraryActions;
  * Shared save path: encrypt + PUT with the current server version, then
  * update local state with the new version the server returned. On 409
  * (version stale — another device wrote) we refetch once and try again.
+ * If the vault is locked meanwhile, a save that got through counts, but its
+ * icons stay out of the cleared state.
  */
 async function saveLibrary(
   vaultKey: Uint8Array,
@@ -206,7 +211,7 @@ async function saveLibrary(
   const encrypted = await encryptIconLibrary(vaultKey, blob);
   try {
     const updated = await putIconLibrary(encrypted, get().serverVersion);
-    set({ icons, serverVersion: updated.version });
+    if (!isWiped(vaultKey)) set({ icons, serverVersion: updated.version });
     return;
   } catch (err) {
     // Only treat a real 409 as a concurrency conflict. Matching on the
@@ -220,7 +225,7 @@ async function saveLibrary(
   const response = await fetchIconLibrary();
   const encrypted2 = await encryptIconLibrary(vaultKey, blob);
   const updated = await putIconLibrary(encrypted2, response.version);
-  set({ icons, serverVersion: updated.version });
+  if (!isWiped(vaultKey)) set({ icons, serverVersion: updated.version });
 }
 
 interface Fingerprint {

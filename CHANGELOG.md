@@ -87,6 +87,13 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   this device's own vault key: the next sync could upload unreadable entries, and new recovery codes could not open the
   vault. The app now stores nothing until it has the account's vault key, and a sign-in that fails there no longer ends
   the earlier session.
+- **Web: locking the vault while something was still running could expose or lose accounts.** An import went on after the
+  lock and uploaded the remaining accounts encrypted with an empty key, which the server could read, and the vault could
+  not be opened again. A password change, new recovery codes or a device approval in progress could store an empty key
+  in place of the vault key, and saving the icon library had the same fault. All of these now stop at the lock.
+- Web: an account that can't be opened with the vault key no longer keeps the others from opening. The vault page says
+  how many there are, and offers to delete them. If they come from an import that was interrupted by a lock, the server
+  could read their secrets: set those accounts up again at their services, and delete the unreadable ones after that.
 - Android 8 to 12: importing accounts from Google Authenticator crashed the app.
 - Android: an expired session was reported as "Incorrect password" on the recovery-code and change-password
   screens; both screens now also say so when the server throttles the request.

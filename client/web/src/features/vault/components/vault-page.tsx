@@ -5,6 +5,7 @@ import { useSettingsStore } from "@/stores/useSettingsStore";
 import { withBasePath } from "@/lib/base-path";
 import { useInactivityLock } from "@/hooks/use-inactivity-lock";
 import { encryptEntry } from "@/features/vault/utils/vault-crypto";
+import { isWiped } from "@/lib/crypto";
 import { buildOtpauthUri } from "@/features/vault/utils/otpauth-uri";
 import { upsertEntry, deleteEntry as deleteEntryApi, reorderEntries } from "@/features/vault/api/vault-api";
 import { getSystemInfo, shutdownServer, type SystemInfo } from "@/lib/system-api";
@@ -25,6 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { VaultHeader } from "./vault-header";
 import { RecoveryOutdatedNotice } from "@/features/recovery/components/recovery-outdated-notice";
+import { UnreadableEntriesNotice } from "./unreadable-entries-notice";
 import { SortableCard } from "./sortable-card";
 import { SortableGridTile } from "./sortable-grid-tile";
 import { TotpGridDetail } from "./totp-grid-detail";
@@ -33,7 +35,7 @@ import { QrCodeDialog } from "./qr-code-dialog";
 import { AddAccountDialog } from "./add-account-dialog";
 import { EditEntryDialog } from "./edit-entry-dialog";
 import { Dialog } from "@/components/ui/dialog";
-import { fetchAndDecryptVault } from "@/features/auth/utils/vault-unlock";
+import { refreshVault } from "@/features/auth/utils/vault-unlock";
 import { useToast } from "@/hooks/use-toast";
 import { recordUse, forgetEntry } from "@/lib/usage-tracker";
 import {
@@ -147,14 +149,13 @@ export function VaultPage() {
     if (!vaultKey || refreshing) return;
     setRefreshing(true);
     try {
-      const freshEntries = await fetchAndDecryptVault(vaultKey);
-      setEntries(freshEntries);
+      await refreshVault(vaultKey);
     } catch {
       toast("Failed to refresh vault", "error");
     } finally {
       setRefreshing(false);
     }
-  }, [vaultKey, refreshing, setEntries, toast]);
+  }, [vaultKey, refreshing, toast]);
 
   const handleShutdown = useCallback(async () => {
     setShuttingDown(true);
@@ -191,10 +192,11 @@ export function VaultPage() {
 
     // Sync to server with rollback on failure
     reorderEntries(reordered.map(e => e.id)).catch(() => {
+      if (!vaultKey || isWiped(vaultKey)) return; // Locked meanwhile: someone else may be signed in by now.
       setEntries(previousEntries);
       toast("Failed to save order", "error");
     });
-  }, [entries, setEntries, toast, sortMode]);
+  }, [entries, vaultKey, setEntries, toast, sortMode]);
 
   const query = searchQuery.toLowerCase();
   const filteredEntries = useMemo(() => {
@@ -245,7 +247,7 @@ export function VaultPage() {
       const id = crypto.randomUUID();
       const payload = await encryptEntry(vaultKey, plaintext, id);
       const response = await upsertEntry(id, payload, 0);
-      addEntry({ ...plaintext, id, version: response.entryVersion });
+      if (!isWiped(vaultKey)) addEntry({ ...plaintext, id, version: response.entryVersion });
       toast("Account added");
     } catch {
       toast("Failed to add account", "error");
@@ -311,6 +313,7 @@ export function VaultPage() {
       />
 
       <RecoveryOutdatedNotice />
+      <UnreadableEntriesNotice />
 
       {entries.length === 0 ? (
         <div className="text-center py-16 space-y-6">

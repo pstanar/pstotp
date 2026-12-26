@@ -15,7 +15,7 @@ import {
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
 import {
-  fetchAndDecryptVault,
+  openVault,
   rebuildDeviceEnvelope,
 } from "@/features/auth/utils/vault-unlock";
 import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
@@ -37,7 +37,6 @@ export function ForgotPasswordPage() {
 
   const loginStore = useAuthStore((s) => s.login);
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
-  const unlock = useVaultStore((s) => s.unlock);
   const navigate = useNavigate();
 
   const handleBegin = async (e: React.FormEvent) => {
@@ -129,8 +128,7 @@ export function ForgotPasswordPage() {
 
       // Unlock vault
       setVaultKey(vaultKey);
-      const entries = await fetchAndDecryptVault(vaultKey);
-      unlock(entries);
+      await openVault(vaultKey);
 
       // Rebuild device envelope with new key material
       rebuildDeviceEnvelope(vaultKey, keyPair.publicKey);

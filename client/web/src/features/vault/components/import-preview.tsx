@@ -6,6 +6,7 @@ import { useVaultStore } from "@/stores/useVaultStore";
 import { encryptEntry } from "@/features/vault/utils/vault-crypto";
 import { upsertEntry } from "@/features/vault/api/vault-api";
 import { apiClient, ApiError } from "@/lib/api-client";
+import { isWiped, VaultLockedError } from "@/lib/crypto";
 import { useIconLibraryStore } from "@/stores/useIconLibraryStore";
 import type { IconInput } from "@/stores/useIconLibraryStore";
 import type { VaultEntry } from "@/types/vault-types";
@@ -87,8 +88,8 @@ export function ImportPreview({ candidates: initial, iconSourceBytes, onFinished
   const handleConfirmImport = async () => {
     if (!vaultKey) return;
     setImporting(true);
+    let imported = 0;
     try {
-      let imported = 0;
       const allEntries = [...entries]; // Track additions for name deduplication
       for (const candidate of candidates) {
         if (candidate.action === "skip") continue;
@@ -108,7 +109,7 @@ export function ImportPreview({ candidates: initial, iconSourceBytes, onFinished
           const entry: VaultEntry = { ...plaintext, id, version: 1 };
           const payload = await encryptEntry(vaultKey, plaintext, id);
           await upsertEntry(id, payload, 0);
-          addEntry(entry);
+          if (!isWiped(vaultKey)) addEntry(entry);
           allEntries.push(entry);
         }
         imported++;
@@ -126,6 +127,8 @@ export function ImportPreview({ candidates: initial, iconSourceBytes, onFinished
       // generic toast for non-API errors (network, JSON corruption).
       if (err instanceof ApiError) {
         toast(err.message, "error");
+      } else if (err instanceof VaultLockedError) {
+        toast(`The vault was locked, so the import stopped after ${imported} of ${activeCount} entries`, "error");
       } else {
         toast("Import failed", "error");
       }

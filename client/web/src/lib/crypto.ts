@@ -143,13 +143,37 @@ export async function computeClientProof(
   return new Uint8Array(signature);
 }
 
+// --- Vault lock ---
+
+/** The vault was locked while the work that needed its key was still running. */
+export class VaultLockedError extends Error {
+  constructor() {
+    super("The vault is locked.");
+    this.name = "VaultLockedError";
+  }
+}
+
+/**
+ * Whether the vault was locked since [key] was read from the store. Locking overwrites the key with zeros in place, so
+ * work that is still running holds the wiped array.
+ */
+export function isWiped(key: Uint8Array): boolean {
+  return key.every((b) => b === 0);
+}
+
+export function assertNotWiped(key: Uint8Array): void {
+  if (isWiped(key)) throw new VaultLockedError();
+}
+
 // --- AES-256-GCM (Web Crypto) ---
 
+/** Throws [VaultLockedError] for a wiped key: anyone could decrypt the result. */
 export async function aesGcmEncrypt(
   key: Uint8Array,
   plaintext: Uint8Array,
   associatedData?: Uint8Array,
 ): Promise<{ ciphertext: Uint8Array; nonce: Uint8Array }> {
+  assertNotWiped(key);
   const nonce = generateRandomBytes(12);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
@@ -167,6 +191,24 @@ export async function aesGcmEncrypt(
     plaintext as BufferSource,
   );
   return { ciphertext: new Uint8Array(encrypted), nonce };
+}
+
+/**
+ * Encrypts the vault key itself, for an envelope. Always use this for that: it throws [VaultLockedError] for a wiped
+ * vault key, which would make an envelope that opens to zeros and so lose the vault.
+ */
+export async function wrapVaultKey(
+  wrappingKey: Uint8Array,
+  vaultKey: Uint8Array,
+): Promise<{ ciphertext: Uint8Array; nonce: Uint8Array }> {
+  // A copy, because the vault can be locked between the check and the encryption.
+  const copy = vaultKey.slice();
+  assertNotWiped(copy);
+  try {
+    return await aesGcmEncrypt(wrappingKey, copy);
+  } finally {
+    copy.fill(0);
+  }
 }
 
 export async function aesGcmDecrypt(
@@ -334,7 +376,7 @@ export async function packEcdhDeviceEnvelope(
   const wrappingKey = await deriveEcdhWrappingKey(ephemeral.privateKey, recipientPublicKey);
 
   // Encrypt VaultKey
-  const { ciphertext, nonce } = await aesGcmEncrypt(wrappingKey, vaultKey);
+  const { ciphertext, nonce } = await wrapVaultKey(wrappingKey, vaultKey);
 
   // Pack ephemeral public key into ciphertext field
   const packed = new Uint8Array(ephemeralPub.length + ciphertext.length);
