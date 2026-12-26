@@ -299,20 +299,22 @@ a fixed wall-clock.
 
 - **Login**: 5 failed attempts per email / 15 minutes. Exceeding returns
   HTTP 429. The next successful login resets the counter.
-- **Recovery start**: 3 attempts per email / 1 hour. Designed to block
-  brute-forcing recovery codes.
+- **Recovery start**: 3 wrong recovery codes per email / 1 hour, to block
+  brute-forcing them. Separately, 5 wrong passwords per email and client
+  address / 15 minutes.
 
 These are enforced by an in-memory limiter and reset on server restart.
 
 ## Recovery sessions
 
-Recovery is the flow for "I've lost every approved device but have my
-recovery codes" — distinct from password reset ("I forgot my password
-but still have a signed-in device").
+Recovery is the flow for "I've lost every approved device but know my
+password and have a recovery code" — distinct from password reset ("I
+forgot my password but have a browser I signed in with before"). A user
+who has neither the password nor such a browser can't get the vault back.
 
 Lifecycle:
 
-1. User submits a recovery code → server hashes it (Argon2id) against
+1. User submits their password proof and a recovery code → server hashes it (Argon2id) against
    the user's stored slots. On match, a `RecoverySession` is created.
    Entering the same code again (with the password) resumes it: a
    new session takes over the hold and expiry, and the old one is
@@ -321,10 +323,10 @@ Lifecycle:
    24 hours by default, configurable via `Recovery:HoldPeriodHours`.
    The hold exists so that a legitimate owner who didn't initiate the
    flow has time to notice and cancel.
-3. After the hold, the user can complete the flow: set a new password,
-   register a fresh device, and have the server release the
-   recovery-wrapped vault key. On completion a new set of recovery
-   codes is issued.
+3. After the hold, the user has 48 hours to complete the flow: the
+   server releases the recovery-wrapped vault key, the client opens it
+   with the user's password and registers the device. The password stays
+   as it was. On completion a new set of recovery codes is issued.
 
 Things an admin can do:
 
@@ -341,7 +343,8 @@ Things an admin can do:
 
 If a user reports "I started recovery but I meant to just reset my
 password": cancel their session, then ask them to use the password-reset
-flow from the login screen.
+flow from the login screen, in a browser they have signed in with
+before.
 
 ## Crypto parameters — don't change them
 

@@ -126,11 +126,11 @@ Registration (enrolling a new credential) is authenticated and uses
 
 Two distinct flows, often confused:
 
-- **Password reset** (user remembers everything else, just wants a new
-  password). Email-based verification, one-time code, then a
-  password-change ceremony that rewraps the vault key.
-- **Recovery** (user has lost all devices). Redeems a one-time
-  recovery code, optionally does a WebAuthn step-up, then after a
+- **Password reset** (user forgot the password but has a browser that
+  was signed in before). Email-based verification, one-time code, then
+  that browser rewraps the vault key for the new password.
+- **Recovery** (user has lost all devices but knows the password).
+  Redeems a one-time recovery code with a password proof, optionally does a WebAuthn step-up, then after a
   configurable **release hold window** receives the recovery envelope
   that can unwrap the vault key. The hold is defence-in-depth against
   stolen recovery codes.

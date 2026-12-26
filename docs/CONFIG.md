@@ -398,7 +398,8 @@ so the server can't mail verification codes:
 - Purpose: Number of hours between a successful recovery-code
   redemption and the point at which vault-key material can be
   released. Exists so a legitimate owner has time to notice a
-  hostile attempt and cancel the session.
+  hostile attempt and cancel the session. The user then has 48 hours
+  to finish, whatever the hold is.
 - Notes: Lower values reduce defence-in-depth. Don't set this to
   zero in any production-like deployment.
 

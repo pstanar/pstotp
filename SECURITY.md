@@ -85,7 +85,9 @@ contents, raw passwords, or vault keys.
   attacks against the server host itself.
 - **Catastrophic credential + code loss.** If a user loses every
   approved device **and** their recovery codes, their vault is
-  unrecoverable. This is by design — any "admin recovery" escape
+  unrecoverable. So is it for a user who forgets their password and has
+  no device or browser that can still open the vault, because recovery
+  needs the password too. This is by design — any "admin recovery" escape
   hatch would also be a zero-knowledge violation.
 
 ## Threat model summary

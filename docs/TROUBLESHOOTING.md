@@ -507,11 +507,10 @@ you'd lose the defence-in-depth against stolen recovery codes.
 
 ### Recovery session expired mid-flow
 
-**Cause.** The session has a finite `ExpiresAt` and the user took too
-long between steps.
+**Cause.** A recovery has to be finished within 48 hours after the hold
+period ends.
 
-**Fix.** Start recovery over. The rate limit is 3 recovery attempts
-per email per hour, so they may need to wait.
+**Fix.** Start recovery over with an unused code.
 
 ### Recovery code rejected
 
@@ -542,18 +541,6 @@ backup from before the reset: it still holds the recovery data that
 belongs to the old password and the codes of that time. Restore it on a
 separate server, never over the live one, which would replace every
 account. This way out has not been tested.
-
-### After recovery, other devices can't decrypt the vault
-
-**Cause.** Recovery completes by wrapping the vault key with a fresh
-device envelope for the new device. Other devices still have their
-**old** envelopes, which were wrapped with the key present at their
-last login. If the recovery flow re-keyed the vault (some paths do),
-those envelopes no longer work.
-
-**Fix.** Other devices need to sign in again (password login
-re-derives their envelope). If they refuse, revoke them via the
-admin UI and let the user re-approve from the recovered device.
 
 ## Common HTTP responses
 
