@@ -71,6 +71,11 @@ class AuthService(
         }
     }
 
+    /** Remembers whether account recovery would fail, for the notice that asks for new recovery codes. */
+    private suspend fun saveRecoveryOutdated(outdated: Boolean) {
+        settingsDao.set(SettingsEntity(SettingsKeys.RECOVERY_OUTDATED, outdated.toString()))
+    }
+
     /**
      * Persist the session metadata that every successful (or intermediate)
      * auth flow writes: server URL + user/device IDs + email, plus a MODE
@@ -261,6 +266,7 @@ class AuthService(
         }
 
         persistSession(serverUrl, result.userId, result.device.deviceId, email)
+        saveRecoveryOutdated(result.envelopes?.recoveryOutdated == true)
 
         // Adopt the server's vault key locally so offline password/biometric
         // unlocks unwrap to the same key that sync'd entries are encrypted
@@ -316,6 +322,8 @@ class AuthService(
         }
 
         if (result.forcePasswordReset) apiClient.requirePasswordReset()
+
+        result.envelopes?.let { saveRecoveryOutdated(it.recoveryOutdated) }
 
         // Try device envelope (ECDH — no password needed)
         val deviceVaultKey = result.envelopes?.device?.let { envelope ->
@@ -448,6 +456,7 @@ class AuthService(
             deviceEnvelope = deviceEnvelope,
             recovery = recovery,
         )
+        saveRecoveryOutdated(false)
 
         // Store tokens atomically
         if (result.accessToken != null && result.refreshToken != null) {
@@ -515,6 +524,8 @@ class AuthService(
         // vault key is UNCHANGED by password change, only the password-derived
         // wrapper rotates — so biometric (which wraps the raw key) stays valid.
         persistPasswordEnvelope(newSalt, newAuthKey, vaultKey, clearBiometric = false)
+        // The request replaced the recovery envelope along with the password.
+        saveRecoveryOutdated(false)
 
         // Step 5: Now safe to update tokens
         val newAccessToken = if (response.isNull("accessToken")) null else response.getString("accessToken")
@@ -628,6 +639,7 @@ class AuthService(
 
         // Complete on server — returns auth tokens in the response
         val completeResponse = recoveryApi.completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
+        saveRecoveryOutdated(false)
 
         val userId = if (completeResponse.isNull("userId")) null else completeResponse.getString("userId")
         val accessToken = if (completeResponse.isNull("accessToken")) null else completeResponse.getString("accessToken")
@@ -692,6 +704,7 @@ class AuthService(
 
         val codeSet = RecoveryCodes.generate()
         recoveryApi.regenerateCodes(codeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey)), currentProof)
+        saveRecoveryOutdated(false)
         return codeSet.codes
     }
 
@@ -720,7 +733,7 @@ class AuthService(
             // as "never synced", so its first sync merges instead of replacing the server's library.
             for (key in listOf(
                 SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT,
-                SettingsKeys.ICON_LIBRARY_SERVER_VERSION,
+                SettingsKeys.ICON_LIBRARY_SERVER_VERSION, SettingsKeys.RECOVERY_OUTDATED,
             )) {
                 settingsDao.delete(key)
             }

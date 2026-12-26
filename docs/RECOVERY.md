@@ -111,6 +111,11 @@ finished. The old password doesn't help: without such a device, the
 vault is lost unless the server's operator has a backup from before the
 reset.
 
+The Android app shows the same warning as a banner on the vault screen.
+It appears after your next sign-in on the phone, and tapping it opens
+the recovery codes screen, where you can make new ones. If you make new
+codes somewhere else, the banner stays until the phone signs in again.
+
 ## Recovery codes (last-device recovery)
 
 This is the flow for the day everything is gone and all you have is

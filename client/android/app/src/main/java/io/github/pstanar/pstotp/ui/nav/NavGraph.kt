@@ -108,6 +108,7 @@ fun AppNavGraph(
         }
 
         composable(Routes.VAULT) {
+            val recoveryOutdated by authViewModel.recoveryOutdated.collectAsStateWithLifecycle()
             VaultScreen(
                 viewModel = viewModel,
                 onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
@@ -119,6 +120,8 @@ fun AppNavGraph(
                         popUpTo(Routes.VAULT) { inclusive = true }
                     }
                 },
+                recoveryOutdated = recoveryOutdated,
+                onRegenerateCodes = { navController.navigate(Routes.REGENERATE_CODES) },
             )
         }
 

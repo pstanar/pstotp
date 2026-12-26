@@ -52,6 +52,9 @@ object SettingsKeys {
     // An account recovery waiting out the server's hold period (JSON, see PendingRecovery; no secrets)
     const val PENDING_RECOVERY = "pending_recovery"
 
+    // "true" when the server said at sign-in that account recovery would fail until the codes are regenerated
+    const val RECOVERY_OUTDATED = "recovery_outdated"
+
     // Icon library — local-first encrypted blob with last server-ack'd version.
     // Empty (absent) when the user hasn't written a library yet.
     const val ICON_LIBRARY_CIPHERTEXT = "icon_library_ciphertext"         // base64 of nonce||ciphertext||tag

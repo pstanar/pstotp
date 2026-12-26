@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.repository
 
 import java.util.Base64
+import kotlinx.coroutines.flow.Flow
 import io.github.pstanar.pstotp.core.crypto.AesGcm
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
@@ -259,6 +260,8 @@ class VaultRepository(private val db: AppDatabase) {
     // --- Settings ---
 
     suspend fun getSetting(key: String): String? = settingsDao.get(key)
+
+    fun observeSetting(key: String): Flow<String?> = settingsDao.observe(key)
 
     suspend fun setSetting(key: String, value: String) {
         settingsDao.set(SettingsEntity(key, value))

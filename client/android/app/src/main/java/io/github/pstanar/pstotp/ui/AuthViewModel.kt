@@ -4,8 +4,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
@@ -69,6 +72,15 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastSyncAt = MutableStateFlow<String?>(null)
     val lastSyncAt: StateFlow<String?> = _lastSyncAt.asStateFlow()
+
+    /**
+     * Account recovery would fail until new codes are made. The setting can also be there while not connected (an
+     * abandoned passkey sign-in), when there is nothing to ask for.
+     */
+    val recoveryOutdated: StateFlow<Boolean> =
+        combine(repository.observeSetting(SettingsKeys.RECOVERY_OUTDATED), connectionState) { outdated, connection ->
+            outdated == "true" && connection == ConnectionState.Connected
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Set by MainActivity to reload vault entries after sync. */
     var onSyncComplete: (() -> Unit)? = null
