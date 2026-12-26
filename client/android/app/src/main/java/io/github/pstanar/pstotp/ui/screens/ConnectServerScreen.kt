@@ -102,7 +102,7 @@ fun ConnectServerScreen(
                     email = email.trim(),
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
-                    unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
+                    unlockVault = vaultViewModel::unlockWithKey,
                     onSuccess = {
                         authViewModel.syncNow()
                         onConnected()
@@ -169,8 +169,8 @@ fun ConnectServerScreen(
 
                 Button(
                     onClick = {
-                        val localKey = vaultViewModel.getVaultKey()
-                        if (localKey == null) {
+                        // Without the vault's own key its accounts could not move to the account's key.
+                        if (!vaultViewModel.isUnlocked.value) {
                             authViewModel.setError("Vault is locked. Unlock it first.")
                             return@Button
                         }
@@ -179,12 +179,14 @@ fun ConnectServerScreen(
                             email = email.trim(),
                             password = password,
                             signIn = passkeySignIn!!,
-                            // A locally set-up vault moves to the account's key, as with a password connect.
-                            localVaultKey = localKey,
-                            unlockVault = { vaultKey -> vaultViewModel.unlockWithKey(vaultKey) },
+                            onAdopted = vaultViewModel::reloadAfterKeyChange,
                             onSuccess = {
                                 authViewModel.syncNow()
                                 onConnected()
+                            },
+                            onSignInOver = {
+                                passkeySignIn = null
+                                password = ""
                             },
                         )
                     },
@@ -272,23 +274,12 @@ fun ConnectServerScreen(
 
                 Button(
                     onClick = {
-                        val vaultKey = vaultViewModel.getVaultKey()
-                        if (vaultKey == null) {
-                            authViewModel.setError("Vault is locked. Unlock it first.")
-                            return@Button
-                        }
                         networkGate.run(serverUrl) {
                             authViewModel.connect(
                                 serverUrl = serverUrl.trim(),
                                 email = email.trim(),
                                 password = password,
-                                vaultKey = vaultKey,
-                                // When joining an existing account the server's
-                                // key differs from the local setup key; adopt it
-                                // so decryption of synced entries succeeds. Gating
-                                // onSuccess on this lets AuthViewModel refuse to
-                                // flip to Connected if the key doesn't decrypt.
-                                unlockVault = { serverVaultKey -> vaultViewModel.unlockWithKey(serverVaultKey) },
+                                onAdopted = vaultViewModel::reloadAfterKeyChange,
                                 onSuccess = {
                                     authViewModel.syncNow()
                                     onConnected()

@@ -2,7 +2,7 @@ package io.github.pstanar.pstotp.core.model
 
 /**
  * Preset durations for auto-lock after backgrounding. NEVER uses
- * Long.MAX_VALUE so the `duration > timeout` check in MainActivity never
+ * Long.MAX_VALUE so the `duration > timeout` check in VaultViewModel never
  * fires; no special-case needed elsewhere.
  */
 enum class LockTimeout(val millis: Long, val label: String) {

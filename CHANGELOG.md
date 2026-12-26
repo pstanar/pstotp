@@ -91,6 +91,14 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   this device's own vault key: the next sync could upload unreadable entries, and new recovery codes could not open the
   vault. The app now stores nothing until it has the account's vault key, and a sign-in that fails there no longer ends
   the earlier session.
+- **Android: accounts added right after registration could become unreadable** if the recovery codes screen was left
+  without confirming it. The app now uses the new account's vault key as soon as the registration is done.
+- Android: locking the vault while the app connects to a server cancels the connect and leaves the phone as it was: the
+  accounts are still there, and the old password still opens them. A registration that is already under way still
+  finishes, and the vault stays locked.
+- Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
+- Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons
+  are now added to them.
 - **Web: locking the vault while something was still running could expose or lose accounts.** An import went on after the
   lock and uploaded the remaining accounts encrypted with an empty key, which the server could read, and the vault could
   not be opened again. A password change, new recovery codes or a device approval in progress could store an empty key

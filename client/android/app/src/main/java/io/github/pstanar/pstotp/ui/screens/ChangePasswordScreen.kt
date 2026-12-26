@@ -40,6 +40,8 @@ import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
 
+private const val NOT_READY = "Not connected or vault locked"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChangePasswordScreen(
@@ -127,21 +129,29 @@ fun ChangePasswordScreen(
                         return@Button
                     }
                     val email = authViewModel.email.value
-                    val vaultKey = vaultViewModel.getVaultKey()
-                    if (email.isBlank() || vaultKey == null) {
-                        error = "Not connected or vault locked"
+                    if (email.isBlank()) {
+                        error = NOT_READY
                         return@Button
                     }
 
                     loading = true; error = null
                     scope.launch {
                         try {
-                            authViewModel.authService.changePassword(
-                                email = email,
-                                currentPassword = currentPassword,
-                                newPassword = newPassword,
-                                vaultKey = vaultKey,
-                            )
+                            val vaultKey = vaultViewModel.getVaultKey()
+                            if (vaultKey == null) {
+                                error = NOT_READY
+                                return@launch
+                            }
+                            try {
+                                authViewModel.authService.changePassword(
+                                    email = email,
+                                    currentPassword = currentPassword,
+                                    newPassword = newPassword,
+                                    vaultKey = vaultKey,
+                                )
+                            } finally {
+                                vaultKey.fill(0)
+                            }
                             Toast.makeText(context, "Password changed", Toast.LENGTH_SHORT).show()
                             if (forced) authViewModel.syncNow()
                             onBack()

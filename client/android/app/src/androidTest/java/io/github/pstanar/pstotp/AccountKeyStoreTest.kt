@@ -1,0 +1,265 @@
+package io.github.pstanar.pstotp
+
+import android.database.Cursor
+import androidx.room.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pstanar.pstotp.core.crypto.Argon2
+import io.github.pstanar.pstotp.core.crypto.KeyDerivation
+import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
+import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
+import io.github.pstanar.pstotp.core.db.AppDatabase
+import io.github.pstanar.pstotp.core.db.SettingsEntity
+import io.github.pstanar.pstotp.core.db.SettingsKeys
+import io.github.pstanar.pstotp.core.model.LibraryIcon
+import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
+import io.github.pstanar.pstotp.core.repository.AccountKeyStore
+import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
+import io.github.pstanar.pstotp.core.repository.LocalPassword
+import io.github.pstanar.pstotp.core.repository.SessionDetails
+import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.SignInCancelledException
+import io.github.pstanar.pstotp.core.session.VaultSession
+import io.github.pstanar.pstotp.util.BiometricHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.Base64
+
+/**
+ * Replacing the vault key in the database: everything moves to the new key, or nothing changes at all.
+ *
+ * Run on an emulator only: it replaces the app's biometric key, and Gradle uninstalls the app afterwards.
+ */
+class AccountKeyStoreTest {
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+    private val repository = VaultRepository(db)
+    private val session = VaultSession()
+    private val icons = IconLibraryRepository(db, session)
+    private val store = AccountKeyStore(db)
+
+    private val newKey = KeyDerivation.generateVaultKey()
+    private val salt = KeyDerivation.generateSalt()
+    private val password = LocalPassword(salt, Argon2.hash(NEW_PASSWORD, salt))
+    private lateinit var oldKey: ByteArray
+
+    /**
+     * A connected vault that the server already has: two entries, a deleted one and an icon library. Biometric unlock is
+     * enabled.
+     */
+    @Before
+    fun setUp() = runBlocking {
+        oldKey = repository.setupPassword("Old-Passw0rd")
+        addSyncedEntry("Bank")
+        addSyncedEntry("Mail")
+        val deleted = addSyncedEntry("Shop")
+        repository.deleteEntry(deleted)
+        db.vaultEntryDao().markSynced(deleted, 2, "2026-01-02T00:00:00Z")
+        val icon = LibraryIcon("i", "Logo", "data:image/png;base64,AAAA", "2026-01-01T00:00:00Z")
+        session.open(session.begin(), oldKey)
+        session.begin().use { icons.save(it, listOf(icon)) }
+        icons.clearDirtyFlag()
+        for ((key, value) in EARLIER_SETTINGS) db.settingsDao().set(SettingsEntity(key, value))
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        KeystoreHelper.deleteKey()
+    }
+
+    @Test
+    fun entriesTombstonesAndIconsMoveToTheNewKey() = runBlocking {
+        replace(oldKey)
+
+        assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(newKey).map { it.issuer })
+        val stored = db.vaultEntryDao().getAllIncludingDeleted()
+        assertEquals(3, stored.size)
+        assertTrue(stored.all { VaultKeyChange.decryptsWith(it.id, it.encryptedPayload, newKey) })
+        assertTrue(stored.all { it.pendingSync })
+        assertEquals("true", setting(SettingsKeys.PENDING_REORDER))
+        assertEquals("Logo", icons.loadLocal(newKey).icons.single().label)
+        assertEquals("true", setting(SettingsKeys.ICON_LIBRARY_DIRTY))
+        assertArrayEquals(newKey, repository.unlockVault(NEW_PASSWORD))
+        assertEquals("false", setting(SettingsKeys.BIOMETRIC_ENABLED))
+        assertEquals("", setting(SettingsKeys.BIOMETRIC_IV))
+        assertEquals("", setting(SettingsKeys.BIOMETRIC_ENCRYPTED_KEY))
+    }
+
+    /** It counts the earlier account's library. With it, the next push would replace the new account's icons. */
+    @Test
+    fun aKeyChangeForgetsTheIconLibrarysServerVersion() = runBlocking {
+        replace(oldKey)
+
+        assertNull(setting(SettingsKeys.ICON_LIBRARY_SERVER_VERSION))
+    }
+
+    @Test
+    fun aKeyChangeForgetsTheServerVersionAlsoWithoutAnIconLibrary() = runBlocking {
+        db.settingsDao().delete(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)
+
+        replace(oldKey)
+
+        assertNull(setting(SettingsKeys.ICON_LIBRARY_SERVER_VERSION))
+    }
+
+    @Test
+    fun anUnknownOldKeyKeepsTheIconLibrarysServerVersion() = runBlocking {
+        store.replace(null, oldKey, password, SESSION) {}
+
+        assertEquals("3", setting(SettingsKeys.ICON_LIBRARY_SERVER_VERSION))
+    }
+
+    @Test
+    fun theSameKeyKeepsTheBiometricRowsAndQueuesNothing() = runBlocking {
+        store.replace(oldKey, oldKey, password, SESSION) {}
+
+        assertArrayEquals(oldKey, repository.unlockVault(NEW_PASSWORD))
+        assertEquals("true", setting(SettingsKeys.BIOMETRIC_ENABLED))
+        assertEquals("wrapped", setting(SettingsKeys.BIOMETRIC_ENCRYPTED_KEY))
+        assertTrue(db.vaultEntryDao().getPendingSync().isEmpty())
+        assertEquals("3", setting(SettingsKeys.ICON_LIBRARY_SERVER_VERSION))
+    }
+
+    @Test
+    fun anUnreadableEntryIsLeftAsItIsAndNotQueued() = runBlocking {
+        val id = addSyncedEntry("Broken")
+        val broken = db.vaultEntryDao().getById(id)!!.copy(encryptedPayload = ByteArray(40) { 7 })
+        db.vaultEntryDao().upsert(broken)
+
+        replace(oldKey)
+
+        val stored = db.vaultEntryDao().getById(id)!!
+        assertArrayEquals(broken.encryptedPayload, stored.encryptedPayload)
+        assertFalse(stored.pendingSync)
+        assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(newKey).map { it.issuer })
+    }
+
+    @Test
+    fun theModeIsStandaloneUntilMarkedConnected() = runBlocking {
+        replace(oldKey)
+
+        assertEquals(SettingsKeys.MODE_STANDALONE, setting(SettingsKeys.MODE))
+        assertEquals(SESSION.serverUrl, setting(SettingsKeys.SERVER_URL))
+        assertEquals(SESSION.userId, setting(SettingsKeys.USER_ID))
+        assertEquals(SESSION.deviceId, setting(SettingsKeys.DEVICE_ID))
+        assertEquals(SESSION.email, setting(SettingsKeys.EMAIL))
+        assertEquals("true", setting(SettingsKeys.RECOVERY_OUTDATED))
+
+        store.markConnected()
+
+        assertEquals(SettingsKeys.MODE_CONNECTED, setting(SettingsKeys.MODE))
+    }
+
+    @Test
+    fun aKeyThatDoesNotOpenTheVaultChangesNothing() = runBlocking {
+        assertMismatchChangesNothing(oldKey = null)
+    }
+
+    @Test
+    fun aWrongOldKeyChangesNothing() = runBlocking {
+        assertMismatchChangesNothing(oldKey = ByteArray(32))
+    }
+
+    @Test
+    fun aRefusalBeforeCommitChangesNothing() = runBlocking {
+        val before = snapshot()
+
+        val error = runCatching { replace(oldKey) { throw SignInCancelledException() } }.exceptionOrNull()
+
+        assertTrue("was $error", error is SignInCancelledException)
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun leavingTheScreenDoesNotMakeACommittedChangeFail() = runBlocking {
+        var result: Result<Unit>? = null
+
+        launch(Dispatchers.Default) {
+            result = runCatching { replace(oldKey) { this@launch.cancel() } }
+        }.join()
+
+        assertEquals(Result.success(Unit), result)
+        assertArrayEquals(newKey, repository.unlockVault(NEW_PASSWORD))
+    }
+
+    @Test
+    fun anEnrolledFingerprintSurvivesARefusal() = runBlocking {
+        assumeTrue("no fingerprint is enrolled", BiometricHelper.isAvailable(context))
+        KeystoreHelper.generateKey()
+
+        runCatching { replace(oldKey) { throw SignInCancelledException() } }
+        assertTrue(KeystoreHelper.hasValidKey())
+
+        replace(oldKey)
+        assertFalse(KeystoreHelper.hasValidKey())
+    }
+
+    private suspend fun assertMismatchChangesNothing(oldKey: ByteArray?) {
+        val before = snapshot()
+
+        val error = runCatching { replace(oldKey) }.exceptionOrNull()
+
+        assertTrue("was $error", error is AccountKeyMismatchException)
+        assertEquals("This account's key does not open the accounts on this phone. Nothing was changed.", error?.message)
+        assertEquals(before, snapshot())
+    }
+
+    private suspend fun replace(oldKey: ByteArray?, beforeCommit: () -> Unit = {}) =
+        store.replace(oldKey, newKey, password, SESSION, beforeCommit)
+
+    private suspend fun addSyncedEntry(issuer: String): String {
+        val id = repository.addEntry(oldKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP")).id
+        db.vaultEntryDao().markSynced(id, 1, "2026-01-01T00:00:00Z")
+        return id
+    }
+
+    private suspend fun setting(key: String): String? = db.settingsDao().get(key)
+
+    /** Every column of every settings row and entry. */
+    private fun snapshot(): List<String> =
+        listOf("SELECT * FROM settings ORDER BY `key`", "SELECT * FROM vault_entries ORDER BY id").flatMap { sql ->
+            db.query(sql, null).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(row(cursor)) }
+            }
+        }
+
+    private fun row(cursor: Cursor): String = (0 until cursor.columnCount).joinToString { column ->
+        val value = when (cursor.getType(column)) {
+            Cursor.FIELD_TYPE_BLOB -> Base64.getEncoder().encodeToString(cursor.getBlob(column))
+            else -> cursor.getString(column)
+        }
+        "${cursor.getColumnName(column)}=$value"
+    }
+
+    private companion object {
+        const val NEW_PASSWORD = "Account-Passw0rd"
+
+        val SESSION = SessionDetails("https://new.example.com/api", "new user", "new device", "new@example.com", recoveryOutdated = true)
+
+        val EARLIER_SETTINGS = mapOf(
+            SettingsKeys.MODE to SettingsKeys.MODE_CONNECTED,
+            SettingsKeys.SERVER_URL to "https://earlier.example.com/api",
+            SettingsKeys.USER_ID to "earlier user",
+            SettingsKeys.DEVICE_ID to "earlier device",
+            SettingsKeys.EMAIL to "earlier@example.com",
+            SettingsKeys.RECOVERY_OUTDATED to "false",
+            SettingsKeys.BIOMETRIC_ENABLED to "true",
+            SettingsKeys.BIOMETRIC_IV to "iv",
+            SettingsKeys.BIOMETRIC_ENCRYPTED_KEY to "wrapped",
+            SettingsKeys.ICON_LIBRARY_SERVER_VERSION to "3",
+        )
+    }
+}

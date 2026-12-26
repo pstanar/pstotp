@@ -31,6 +31,16 @@ import io.github.pstanar.pstotp.core.model.api.PasswordVerifierDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
 import io.github.pstanar.pstotp.core.model.api.RecoveryRedeemResponse
+import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
+import io.github.pstanar.pstotp.core.repository.AccountKeyStore
+import io.github.pstanar.pstotp.core.repository.LocalPassword
+import io.github.pstanar.pstotp.core.repository.SessionDetails
+import io.github.pstanar.pstotp.core.session.SignInCancelledException
+import io.github.pstanar.pstotp.core.session.VaultSession
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.security.KeyPair
 import java.util.Base64
 
@@ -50,8 +60,10 @@ class AuthService(
     private val db: AppDatabase,
     private val apiClient: ApiClient,
     private val authApi: AuthApi,
+    private val session: VaultSession,
 ) {
     private val settingsDao = db.settingsDao()
+    private val keyStore = AccountKeyStore(db)
 
     /**
      * The key the local password envelope is built from. Offline unlock (and the local verifier) always derive the
@@ -77,7 +89,7 @@ class AuthService(
     }
 
     /**
-     * Persist the session metadata that every successful auth flow writes:
+     * Persist the session metadata of a passkey-only sign-in or a recovery:
      * server URL + user/device IDs + email + MODE. Only for a sign-in whose
      * vault key is open: before that (pending approval, need password) nothing
      * may be stored, or this device's vault key would be used with the new
@@ -128,46 +140,77 @@ class AuthService(
     }
 
     /**
-     * Makes [newVaultKey] this device's vault key. When the device already held local accounts under another key
-     * ([oldVaultKey]), everything encrypted under it (every entry, tombstones included, and the icon library) is
-     * re-encrypted first and queued for sync, in the same transaction as the new password envelope: otherwise the
-     * local entries would be left unreadable, and pushed as such to every other device.
+     * Makes [vaultKey] this device's vault key, in the database and in memory, then starts the account's session. What
+     * is stored under the [ticket]'s key moves to the new one.
      *
-     * An entry that cannot be decrypted with the old key is left as it is and not queued (nothing can be done
-     * with it, and pushing it would only hand garbage to the other devices).
+     * The tokens come after the key: with them, a sync could push entries that are still under the old key. Once
+     * started, the caller being cancelled doesn't stop it half-way.
+     *
+     * @param cancelOnLock whether a lock since the [ticket] cancels it.
+     * @throws SignInCancelledException if a lock cancelled it. Nothing has changed.
+     * @throws AccountKeyMismatchException if the vault would not open with [vaultKey]. Nothing has changed.
      */
-    private suspend fun adoptVaultKey(
-        oldVaultKey: ByteArray?,
-        newVaultKey: ByteArray,
-        salt: ByteArray,
-        authKey: ByteArray,
-    ) {
-        db.withTransaction {
-            if (oldVaultKey != null && !oldVaultKey.contentEquals(newVaultKey)) {
-                val entryDao = db.vaultEntryDao()
-                for (entity in entryDao.getAllIncludingDeleted()) {
-                    val moved = try {
-                        VaultKeyChange.reencryptEntry(entity.id, entity.encryptedPayload, oldVaultKey, newVaultKey)
-                    } catch (_: Exception) {
-                        continue
-                    }
-                    entryDao.upsert(entity.copy(encryptedPayload = moved, pendingSync = true))
-                }
-                settingsDao.set(SettingsEntity(SettingsKeys.PENDING_REORDER, "true"))
-
-                val library = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)
-                if (!library.isNullOrEmpty()) {
-                    try {
-                        val moved = VaultKeyChange.reencryptIconLibrary(Base64.getDecoder().decode(library), oldVaultKey, newVaultKey)
-                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, Base64.getEncoder().encodeToString(moved)))
-                        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
-                    } catch (_: Exception) {
-                        // Unreadable with the old key: leave it alone.
-                    }
-                }
-            }
-            persistPasswordEnvelope(salt, authKey, newVaultKey, clearBiometric = VaultKeyChange.biometricKeyIsStale(oldVaultKey, newVaultKey))
+    private suspend fun adoptAccount(
+        ticket: VaultSession.Ticket,
+        vaultKey: ByteArray,
+        cancelOnLock: Boolean,
+        password: LocalPassword,
+        details: SessionDetails,
+        accessToken: String?,
+        refreshToken: String?,
+        forcePasswordReset: Boolean = false,
+    ) = withContext(NonCancellable) {
+        session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
+            keyStore.replace(ticket.key, vaultKey, password, details, beforeCommit)
         }
+        if (accessToken != null && refreshToken != null) {
+            // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
+            apiClient.baseUrl = details.serverUrl.trimEnd('/')
+            persistTokens(accessToken, refreshToken)
+        }
+        if (forcePasswordReset) apiClient.requirePasswordReset()
+        keyStore.markConnected()
+    }
+
+    /**
+     * The end of a sign-in with a password, once [vaultKey] is open: the device moves to the account.
+     *
+     * @return null, or why it was refused. Then nothing has changed here, and the sign-in's session is ended on the server.
+     */
+    private suspend fun finishSignIn(
+        serverUrl: String,
+        email: String,
+        signIn: LoginCompleteResponse,
+        ticket: VaultSession.Ticket,
+        vaultKey: ByteArray,
+        password: LocalPassword,
+        ecdhKeyPair: KeyPair,
+    ): String? {
+        val details = SessionDetails(
+            serverUrl = serverUrl,
+            userId = signIn.userId,
+            deviceId = signIn.device.deviceId,
+            email = email,
+            recoveryOutdated = signIn.envelopes?.recoveryOutdated == true,
+        )
+        val refusal = try {
+            adoptAccount(
+                ticket, vaultKey, cancelOnLock = true, password, details,
+                signIn.accessToken, signIn.refreshToken, signIn.forcePasswordReset,
+            )
+            null
+        } catch (e: SignInCancelledException) {
+            e.message
+        } catch (e: AccountKeyMismatchException) {
+            e.message
+        }
+        if (refusal != null) {
+            authApi.logout(signIn.refreshToken)
+        } else {
+            // For future passkey sign-ins, which have no password.
+            rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+        }
+        return refusal
     }
 
     /**
@@ -203,20 +246,20 @@ class AuthService(
     suspend fun getDeviceId(): String? = settingsDao.get(SettingsKeys.DEVICE_ID)
 
     /**
-     * Log in to the server and retrieve the vault key.
+     * Log in to the server and move this device to the account's vault key.
      *
      * @param serverUrl Base URL (e.g., "https://totp.example.com/api")
      * @param email User's email
      * @param password User's password
-     * @param localVaultKey Current local vault key: the entries and icon library encrypted under it are moved to the
-     *   account's key when it differs
-     * @return LoginResult with status and vault key from server
+     * @param ticket Taken when the user asked to connect. What is stored under its key moves to the account's key, and
+     *   locking the vault after it was taken cancels the sign-in
+     * @return Approved once the account's key and session are in use
      */
     suspend fun login(
         serverUrl: String,
         email: String,
         password: String,
-        localVaultKey: ByteArray,
+        ticket: VaultSession.Ticket,
     ): LoginResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -256,18 +299,15 @@ class AuthService(
             return LoginResult.Error("No envelope available to decrypt vault key")
         }
 
-        startSession(serverUrl, email, result)
-
-        // Adopt the server's vault key locally so offline password/biometric
-        // unlocks unwrap to the same key that sync'd entries are encrypted
-        // with. When joining an existing account from a device that had its
-        // own local vault, the server returns a different key than local setup.
-        adoptVaultKey(localVaultKey, serverVaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
-
-        // Rebuild device envelope for future passkey/device logins
-        rebuildDeviceEnvelope(serverVaultKey, ecdhKeyPair)
-
-        return LoginResult.Approved(serverVaultKey)
+        // Step 7: Offline password and biometric unlocks have to give the key that synced entries are encrypted with.
+        // A device that had its own local vault gets a different key from the server than it has now.
+        try {
+            val localPassword = LocalPassword(salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
+            val refusal = finishSignIn(serverUrl, email, result, ticket, serverVaultKey, localPassword, ecdhKeyPair)
+            return if (refusal == null) LoginResult.Approved else LoginResult.Error(refusal)
+        } finally {
+            serverVaultKey.fill(0)
+        }
     }
 
     // --- Passkey login ---
@@ -327,7 +367,7 @@ class AuthService(
         return PasskeyLoginResult.Error("No envelope available to decrypt vault key")
     }
 
-    /** Stores the session of a sign-in, once its vault key is open. */
+    /** Stores the session of a passkey-only sign-in, once its vault key is open. */
     private suspend fun startSession(serverUrl: String, email: String, result: LoginCompleteResponse) {
         if (result.accessToken != null && result.refreshToken != null) {
             persistTokens(result.accessToken, result.refreshToken)
@@ -340,13 +380,16 @@ class AuthService(
     /**
      * Complete passkey login when user provides password for password envelope decryption.
      * Called with the response from PasskeyLoginResult.NeedPassword.
+     *
+     * @param ticket As in [login], except that it may come from a locked vault. The device's own key is unknown then, so
+     *   the account's key has to open the vault as it is.
      */
     suspend fun passkeyUnlockWithPassword(
         serverUrl: String,
         email: String,
         password: String,
         signIn: LoginCompleteResponse,
-        localVaultKey: ByteArray? = null,
+        ticket: VaultSession.Ticket,
     ): PasskeyLoginResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -363,11 +406,13 @@ class AuthService(
         val vaultKey = openPasswordEnvelope(signIn.envelopes, authKey)
             ?: return PasskeyLoginResult.Error("Incorrect password")
 
-        startSession(serverUrl, email, signIn)
-        // A device that already has local accounts keeps them: they move to the account's key (as in login).
-        adoptVaultKey(localVaultKey, vaultKey, salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
-        rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
-        return PasskeyLoginResult.Approved(vaultKey)
+        try {
+            val localPassword = LocalPassword(salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
+            val refusal = finishSignIn(serverUrl, email, signIn, ticket, vaultKey, localPassword, ecdhKeyPair)
+            return if (refusal == null) PasskeyLoginResult.Adopted else PasskeyLoginResult.Error(refusal, signInOver = true)
+        } finally {
+            vaultKey.fill(0)
+        }
     }
 
     /**
@@ -387,8 +432,12 @@ class AuthService(
      * Register a new account on the server.
      *
      * Generates all cryptographic material: vault key, password verifier,
-     * password envelope, device envelope, recovery codes + envelope.
+     * password envelope, device envelope, recovery codes + envelope. When it
+     * returns, the new account's vault key is this device's key.
      *
+     * Neither a lock nor leaving the screen stops it once the request is sent: the server may already have the account.
+     *
+     * @param ticket What is stored under its key moves to the new account's key
      * @return RegistrationResult with recovery codes to display to the user
      */
     suspend fun register(
@@ -396,71 +445,70 @@ class AuthService(
         email: String,
         password: String,
         registrationSessionId: String?,
-        localVaultKey: ByteArray? = null,
+        ticket: VaultSession.Ticket,
     ): RegistrationResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
         // Generate vault key and salt
         val vaultKey = KeyDerivation.generateVaultKey()
-        val salt = KeyDerivation.generateSalt()
+        try {
+            val salt = KeyDerivation.generateSalt()
 
-        // Derive password material
-        val authKey = KeyDerivation.derivePasswordAuthKey(password, salt)
-        val verifier = KeyDerivation.deriveVerifier(authKey)
-        val envelopeKey = KeyDerivation.deriveEnvelopeKey(authKey)
+            // Derive password material
+            val authKey = KeyDerivation.derivePasswordAuthKey(password, salt)
+            val verifier = KeyDerivation.deriveVerifier(authKey)
+            val envelopeKey = KeyDerivation.deriveEnvelopeKey(authKey)
 
-        val kdfConfig = KdfConfig.default(Base64.getEncoder().encodeToString(salt))
+            val kdfConfig = KdfConfig.default(Base64.getEncoder().encodeToString(salt))
 
-        val passwordVerifier = PasswordVerifierDto(
-            verifier = Base64.getEncoder().encodeToString(verifier),
-            kdf = kdfConfig,
-        )
+            val passwordVerifier = PasswordVerifierDto(
+                verifier = Base64.getEncoder().encodeToString(verifier),
+                kdf = kdfConfig,
+            )
 
-        // Password envelope: encrypt vault key with envelope key
-        val passwordEnvelope = EnvelopeHelper.encrypt(envelopeKey, vaultKey)
+            // Password envelope: encrypt vault key with envelope key
+            val passwordEnvelope = EnvelopeHelper.encrypt(envelopeKey, vaultKey)
 
-        // ECDH device envelope
-        val ecdhKeyPair = Ecdh.generateKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
-        val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
+            // ECDH device envelope
+            val ecdhKeyPair = Ecdh.generateKeyPair()
+            val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
+            val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
+            val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+            val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
 
-        // Recovery codes (hashed under their own salt, not the password's) and the recovery envelope. The
-        // envelope is wrapped under a key derived from the password, so recovery can open it with the same
-        // password (proven via step-up auth during the recovery flow).
-        val recoveryCodeSet = RecoveryCodes.generate()
-        val recovery = recoveryCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
+            // Recovery codes (hashed under their own salt, not the password's) and the recovery envelope. The
+            // envelope is wrapped under a key derived from the password, so recovery can open it with the same
+            // password (proven via step-up auth during the recovery flow).
+            val recoveryCodeSet = RecoveryCodes.generate()
+            val recovery = recoveryCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
-        // Call server
-        val result = authApi.register(
-            registrationSessionId = registrationSessionId,
-            email = email,
-            passwordVerifier = passwordVerifier,
-            passwordEnvelope = passwordEnvelope,
-            device = device,
-            deviceEnvelope = deviceEnvelope,
-            recovery = recovery,
-        )
-        saveRecoveryOutdated(false)
+            currentCoroutineContext().ensureActive()
+            // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
+            withContext(NonCancellable) {
+                val result = authApi.register(
+                    registrationSessionId = registrationSessionId,
+                    email = email,
+                    passwordVerifier = passwordVerifier,
+                    passwordEnvelope = passwordEnvelope,
+                    device = device,
+                    deviceEnvelope = deviceEnvelope,
+                    recovery = recovery,
+                )
+                // First of all: without the device's key, a later sign-in from this phone would be a new device that waits
+                // for an approval nobody can give.
+                persistEcdhKeyPair(ecdhKeyPair)
+                adoptAccount(
+                    ticket, vaultKey, cancelOnLock = false, LocalPassword(salt, authKey),
+                    SessionDetails(serverUrl, result.userId, result.deviceId, email, recoveryOutdated = false),
+                    result.accessToken, result.refreshToken,
+                )
+            }
 
-        // Store tokens atomically
-        if (result.accessToken != null && result.refreshToken != null) {
-            persistTokens(result.accessToken, result.refreshToken)
+            return RegistrationResult(recoveryCodeSet.codes)
+        } finally {
+            vaultKey.fill(0)
         }
-
-        persistSession(serverUrl, result.userId, result.deviceId, email)
-        // A device that already has local accounts keeps them: they move to the new account's key.
-        adoptVaultKey(localVaultKey, vaultKey, salt, authKey)
-
-        // Persist ECDH key pair
-        persistEcdhKeyPair(ecdhKeyPair)
-
-        return RegistrationResult(
-            vaultKey = vaultKey,
-            recoveryCodes = recoveryCodeSet.codes,
-        )
     }
 
     /**
@@ -794,7 +842,8 @@ class AuthService(
 }
 
 sealed class LoginResult {
-    data class Approved(val serverVaultKey: ByteArray) : LoginResult()
+    /** The account's vault key and session are in use. */
+    data object Approved : LoginResult()
     data class PendingApproval(val approvalRequestId: String) : LoginResult()
     data class Error(val message: String) : LoginResult()
 }
@@ -810,13 +859,18 @@ data class RecoveryResult(
 )
 
 data class RegistrationResult(
-    val vaultKey: ByteArray,
     val recoveryCodes: List<String>,
 )
 
 sealed class PasskeyLoginResult {
+    /** Signed in with the passkey alone: the vault still has to be opened with this key. */
     data class Approved(val serverVaultKey: ByteArray) : PasskeyLoginResult()
+
+    /** Signed in with the passkey and the password: the account's vault key and session are in use. */
+    data object Adopted : PasskeyLoginResult()
     data class NeedPassword(val signIn: LoginCompleteResponse) : PasskeyLoginResult()
     data class PendingApproval(val approvalRequestId: String) : PasskeyLoginResult()
-    data class Error(val message: String) : PasskeyLoginResult()
+
+    /** @param signInOver its session was ended on the server, so trying again needs a new passkey sign-in. */
+    data class Error(val message: String, val signInOver: Boolean = false) : PasskeyLoginResult()
 }

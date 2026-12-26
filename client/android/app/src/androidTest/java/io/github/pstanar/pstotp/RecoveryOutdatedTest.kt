@@ -17,6 +17,7 @@ import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
@@ -44,7 +45,8 @@ class RecoveryOutdatedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val client = ApiClient("")
-    private val auth = AuthService(context, db, client, AuthApi(client))
+    private val session = VaultSession()
+    private val auth = AuthService(context, db, client, AuthApi(client), session)
 
     private val salt = KeyDerivation.generateSalt()
     private val vaultKey = KeyDerivation.generateVaultKey()
@@ -84,6 +86,7 @@ class RecoveryOutdatedTest {
     fun setUp() {
         SecureStore.clear(context)
         server.start()
+        session.begin().use { session.open(it, vaultKey) }
     }
 
     @After
@@ -124,9 +127,9 @@ class RecoveryOutdatedTest {
         serverSaysOutdated = true
 
         val waiting = auth.passkeyLogin(url, EMAIL, "{}", "c") as PasskeyLoginResult.NeedPassword
-        val result = auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, waiting.signIn, vaultKey)
+        val result = session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, waiting.signIn, it) }
 
-        assertTrue("expected Approved, got $result", result is PasskeyLoginResult.Approved)
+        assertEquals(PasskeyLoginResult.Adopted, result)
         assertEquals("true", flag())
     }
 
@@ -175,7 +178,7 @@ class RecoveryOutdatedTest {
     fun registeringClearsIt() = runBlocking {
         earlierFlag()
 
-        auth.register(url, EMAIL, PASSWORD, null)
+        session.begin().use { auth.register(url, EMAIL, PASSWORD, null, it) }
 
         assertNotEquals("true", flag())
     }
@@ -213,8 +216,8 @@ class RecoveryOutdatedTest {
     }
 
     private suspend fun signIn() {
-        val result = auth.login(url, EMAIL, PASSWORD, vaultKey)
-        assertTrue("expected Approved, got $result", result is LoginResult.Approved)
+        val result = session.begin().use { auth.login(url, EMAIL, PASSWORD, it) }
+        assertEquals(LoginResult.Approved, result)
     }
 
     /** A signed-in client, without going through a sign-in that would write the flag itself. */

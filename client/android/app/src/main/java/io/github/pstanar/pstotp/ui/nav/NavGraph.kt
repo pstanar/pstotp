@@ -13,6 +13,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import kotlinx.coroutines.launch
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -171,23 +172,14 @@ fun AppNavGraph(
         composable(Routes.REGISTER) { backStackEntry ->
             val serverUrl = backStackEntry.arguments?.getString("serverUrl")
                 ?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: return@composable
-            val scope = rememberCoroutineScope()
             RegisterScreen(
                 authViewModel = authViewModel,
                 serverUrl = serverUrl,
-                localVaultKey = { viewModel.getVaultKey() },
-                onRegistered = { vaultKey ->
-                    scope.launch {
-                        try {
-                            viewModel.unlockWithKey(vaultKey)
-                            authViewModel.syncNow()
-                            navController.navigate(Routes.VAULT) {
-                                popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
-                            }
-                        } catch (_: Exception) {
-                            // Error surfaced via viewModel.error (shown on
-                            // whatever screen navigates next).
-                        }
+                onAdopted = viewModel::reloadAfterKeyChange,
+                onRegistered = {
+                    authViewModel.syncNow()
+                    navController.navigate(Routes.VAULT) {
+                        popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
                     }
                 },
                 onBack = { navController.popBackStack() },
@@ -212,7 +204,7 @@ fun AppNavGraph(
                 onRecovered = { vaultKey ->
                     scope.launch {
                         try {
-                            viewModel.unlockWithKey(vaultKey)
+                            VaultSession.shared.begin().use { viewModel.unlockWithKey(it, vaultKey) }
                             authViewModel.syncNow()
                             navController.navigate(Routes.VAULT) {
                                 popUpTo(Routes.CONNECT_SERVER) { inclusive = true }

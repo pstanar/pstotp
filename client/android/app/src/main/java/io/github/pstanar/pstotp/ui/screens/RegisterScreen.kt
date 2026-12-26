@@ -42,9 +42,9 @@ import io.github.pstanar.pstotp.ui.AuthViewModel
 fun RegisterScreen(
     authViewModel: AuthViewModel,
     serverUrl: String,
-    /** The device's current vault key, so local accounts move to the new account's key instead of being orphaned. */
-    localVaultKey: () -> ByteArray?,
-    onRegistered: (vaultKey: ByteArray) -> Unit,
+    /** Runs as soon as the account exists and its vault key is in use, while the recovery codes are still to be shown. */
+    onAdopted: suspend () -> Unit,
+    onRegistered: () -> Unit,
     onBack: () -> Unit,
 ) {
     var step by remember { mutableIntStateOf(0) } // 0=email, 1=verify, 2=password, 3=processing, 4=recovery codes
@@ -54,10 +54,6 @@ fun RegisterScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var registrationSessionId by remember { mutableStateOf<String?>(null) }
     var recoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
-    // Freshly-generated vault key returned by the server — handed to the
-    // caller when the user finishes the recovery-codes step so
-    // VaultViewModel is unlocked in memory immediately.
-    var registeredVaultKey by remember { mutableStateOf<ByteArray?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -213,16 +209,13 @@ fun RegisterScreen(
                             loading = true; error = null
                             scope.launch {
                                 try {
-                                    val result = authViewModel.authService.register(
+                                    recoveryCodes = authViewModel.register(
                                         serverUrl = serverUrl,
                                         email = email.trim(),
                                         password = password,
                                         registrationSessionId = registrationSessionId,
-                                        localVaultKey = localVaultKey(),
+                                        onAdopted = onAdopted,
                                     )
-                                    recoveryCodes = result.recoveryCodes
-                                    registeredVaultKey = result.vaultKey
-                                    authViewModel.markConnected(serverUrl.trimEnd('/'), email.trim())
                                     step = 4
                                 } catch (e: Exception) {
                                     error = e.message ?: "Registration failed"
@@ -276,10 +269,7 @@ fun RegisterScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Button(
-                        onClick = {
-                            registeredVaultKey?.let { onRegistered(it) }
-                        },
-                        enabled = registeredVaultKey != null,
+                        onClick = onRegistered,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("I've Saved My Codes") }
                 }

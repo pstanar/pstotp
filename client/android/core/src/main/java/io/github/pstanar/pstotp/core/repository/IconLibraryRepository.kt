@@ -9,6 +9,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.MAX_LIBRARY_ICONS
+import io.github.pstanar.pstotp.core.session.VaultSession
 import java.util.Base64
 import java.util.UUID
 
@@ -24,28 +25,55 @@ import java.util.UUID
  *     the server's copy; any local unpushed changes can be pushed
  *     afterwards (last-write-wins per project policy).
  */
-class IconLibraryRepository(db: AppDatabase) {
+class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) {
 
     private val settingsDao = db.settingsDao()
 
     /** Read + decrypt the local blob. Returns empty when no library exists yet. */
     suspend fun loadLocal(vaultKey: ByteArray): IconLibraryBlob {
-        val cipherB64 = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)
-            ?: return IconLibraryBlob()
-        if (cipherB64.isEmpty()) return IconLibraryBlob()
+        val cipherB64 = localCiphertext() ?: return IconLibraryBlob()
         return try {
-            val payload = Base64.getDecoder().decode(cipherB64)
-            val blob = IconLibraryCrypto.decrypt(vaultKey, payload)
-            // Backfill dataHash for legacy icons that predate content hashing
-            // (in-memory; persisted on the next save). sourceHash can't be
-            // recovered — the original pre-resize bytes are gone.
-            blob.copy(icons = IconDedup.backfillHashes(blob.icons))
+            decrypt(vaultKey, cipherB64)
         } catch (_: Exception) {
             // Wrong key / corrupted blob — treat as empty rather than crashing.
             // The caller should surface a warning if this matters.
             IconLibraryBlob()
         }
     }
+
+    /** Null when no library exists yet. */
+    private suspend fun localCiphertext(): String? =
+        settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)?.ifEmpty { null }
+
+    /** Throws if [vaultKey] can't read it. */
+    private fun decrypt(vaultKey: ByteArray, cipherB64: String): IconLibraryBlob {
+        val blob = IconLibraryCrypto.decrypt(vaultKey, Base64.getDecoder().decode(cipherB64))
+        // Backfill dataHash for legacy icons that predate content hashing
+        // (in-memory; persisted on the next save). sourceHash can't be
+        // recovered — the original pre-resize bytes are gone.
+        return blob.copy(icons = IconDedup.backfillHashes(blob.icons))
+    }
+
+    /**
+     * The local library [cipherB64], or null if it is lost: the vault's
+     * current key can't read it, so no one can. Throws if [vaultKey] can't
+     * read it but was replaced, or the vault is locked: then another key may.
+     */
+    private suspend fun decryptLocal(vaultKey: ByteArray, cipherB64: String): IconLibraryBlob? =
+        try {
+            decrypt(vaultKey, cipherB64)
+        } catch (e: Exception) {
+            if (!isCurrentKey(vaultKey)) throw e
+            null
+        }
+
+    /**
+     * Asks inside a [VaultSession.write], which waits for a key change to
+     * finish: until then the old key is still the current one, although the
+     * library is already stored under the new key.
+     */
+    private suspend fun isCurrentKey(vaultKey: ByteArray): Boolean =
+        session.begin().use { ticket -> session.write(ticket) { it.contentEquals(vaultKey) } }
 
     /** Current server-acknowledged version, or 0 if the library hasn't been pushed. */
     suspend fun getServerVersion(): Int =
@@ -60,20 +88,29 @@ class IconLibraryRepository(db: AppDatabase) {
      * server immediately; on 409 refetch + retry once, matching the
      * web client's last-write-wins policy. Returns the updated blob
      * after the operation.
+     *
+     * The local part is a [VaultSession.write], so don't call this from
+     * one. The push comes after it, unless the vault key was replaced
+     * since the [ticket]: then [icons] may lack what the new account
+     * already has. The library stays dirty and the next [pushIfDirty]
+     * brings the two together.
      */
     suspend fun save(
-        vaultKey: ByteArray,
+        ticket: VaultSession.Ticket,
         icons: List<LibraryIcon>,
         api: IconLibraryApi? = null,
     ): IconLibraryBlob {
         val blob = IconLibraryBlob(version = 1, icons = icons)
-        val payload = IconLibraryCrypto.encrypt(vaultKey, blob)
-        val payloadB64 = Base64.getEncoder().encodeToString(payload)
+        var sameKey = false
+        val payloadB64 = session.write(ticket) { key ->
+            sameKey = ticket.key?.contentEquals(key) == true
+            val encrypted = Base64.getEncoder().encodeToString(IconLibraryCrypto.encrypt(key, blob))
+            settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, encrypted))
+            settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
+            encrypted
+        }
 
-        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, payloadB64))
-        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
-
-        if (api != null) {
+        if (api != null && sameKey) {
             runCatching { pushCiphertext(api, payloadB64) }
                 // Push failure (network, 5xx, etc.) — local stays dirty, next
                 // successful push catches up. Don't throw: the mutation still
@@ -85,29 +122,38 @@ class IconLibraryRepository(db: AppDatabase) {
     /**
      * Fetch the server's copy and replace local with it. Intended to
      * run on sign-in and/or sync. Returns the adopted blob.
+     *
+     * Throws, with nothing changed, if [vaultKey] can't read the library:
+     * an unreadable one must not pass for an empty one, which the caller
+     * would then save and push over the real one. Only a local library that
+     * is lost for good (see [decryptLocal]) counts as empty.
      */
     suspend fun pullFromServer(vaultKey: ByteArray, api: IconLibraryApi): IconLibraryBlob {
         val response = api.fetch()
         if (response.version == 0 || response.encryptedPayload.isEmpty()) {
             // Server has nothing yet — if we have local content, leave it
             // alone (it'll get pushed next save); otherwise just return empty.
-            return loadLocal(vaultKey)
+            return localCiphertext()?.let { decryptLocal(vaultKey, it) } ?: IconLibraryBlob()
         }
+        val blob = decrypt(vaultKey, response.encryptedPayload)
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, response.encryptedPayload))
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, response.version.toString()))
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
-        return loadLocal(vaultKey)
+        return blob
     }
 
     /**
      * Push local changes if the dirty flag is set. Safe to call opportunistically
      * (e.g. after reconnecting, after a manual sync). Returns true when a push
      * actually happened.
+     *
+     * A library that is lost (see [decryptLocal]) is not pushed: no device
+     * could read it. Throws if it is only [vaultKey] that can't read it.
      */
     suspend fun pushIfDirty(api: IconLibraryApi, vaultKey: ByteArray): Boolean {
         if (!hasUnpushedChanges()) return false
-        val cipherB64 = settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT) ?: return false
-        if (cipherB64.isEmpty()) return false
+        val cipherB64 = localCiphertext() ?: return false
+        val local = decryptLocal(vaultKey, cipherB64) ?: return false
 
         // A device that has never synced the library (it was used standalone, or belonged to another account) is
         // dirty because of its own icons. Pushing them with the server's current version would replace the
@@ -117,7 +163,7 @@ class IconLibraryRepository(db: AppDatabase) {
             val server = api.fetch()
             if (server.version > 0 && server.encryptedPayload.isNotEmpty()) {
                 val serverBlob = IconLibraryCrypto.decrypt(vaultKey, Base64.getDecoder().decode(server.encryptedPayload))
-                val merged = IconDedup.merge(serverBlob.icons, loadLocal(vaultKey).icons)
+                val merged = IconDedup.merge(serverBlob.icons, local.icons)
                 val mergedB64 = Base64.getEncoder().encodeToString(
                     IconLibraryCrypto.encrypt(vaultKey, IconLibraryBlob(version = 1, icons = merged)),
                 )
@@ -173,7 +219,7 @@ class IconLibraryRepository(db: AppDatabase) {
      * byte cap would be exceeded.
      */
     suspend fun addIcon(
-        vaultKey: ByteArray,
+        ticket: VaultSession.Ticket,
         current: List<LibraryIcon>,
         label: String,
         dataUrl: String,
@@ -186,7 +232,7 @@ class IconLibraryRepository(db: AppDatabase) {
                 throw IllegalStateException("Icon library is full ($MAX_LIBRARY_ICONS max). Delete some icons first.")
             is IconDedup.AddPlan.ByteCapExceeded ->
                 throw IllegalStateException("Icon library is full (size limit). Delete some icons first.")
-            is IconDedup.AddPlan.Added -> save(vaultKey, plan.icons, api).icons
+            is IconDedup.AddPlan.Added -> save(ticket, plan.icons, api).icons
         }
     }
 
@@ -196,13 +242,13 @@ class IconLibraryRepository(db: AppDatabase) {
      * icons as overflow. Returns the resulting list and a tally.
      */
     suspend fun addIconsBatch(
-        vaultKey: ByteArray,
+        ticket: VaultSession.Ticket,
         current: List<LibraryIcon>,
         items: List<IconInput>,
         api: IconLibraryApi?,
     ): Pair<List<LibraryIcon>, BatchResult> {
         val (next, result) = IconDedup.planBatch(current, items, { newIconId() }, { nowIso() })
-        if (result.added > 0) save(vaultKey, next, api)
+        if (result.added > 0) save(ticket, next, api)
         return next to result
     }
 

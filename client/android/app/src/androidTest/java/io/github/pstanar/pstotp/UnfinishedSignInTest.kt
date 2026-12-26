@@ -14,6 +14,9 @@ import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
+import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
@@ -28,12 +31,13 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 /**
- * A sign-in that stops before the account's vault key is known must leave the earlier session as it was: with the new
+ * A sign-in that stops before the account's vault key is in use must leave the earlier session as it was: with the new
  * account's session and the old vault key, a sync or new recovery codes would damage the new account.
  *
  * Run on an emulator only: it replaces the app's stored tokens and device key, and Gradle uninstalls the app afterwards.
@@ -43,7 +47,8 @@ class UnfinishedSignInTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val client = ApiClient("")
-    private val auth = AuthService(context, db, client, AuthApi(client))
+    private val session = VaultSession()
+    private val auth = AuthService(context, db, client, AuthApi(client), session)
     private val sync = SyncService(db, client, VaultApi(client))
 
     private val salt = KeyDerivation.generateSalt()
@@ -51,12 +56,17 @@ class UnfinishedSignInTest {
     private var deviceStatus = "approved"
     private var sendsEnvelope = true
     private var forcePasswordReset = false
+    @Volatile private var revokedRefreshToken: String? = null
 
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.target) {
                 "/api/auth/login" -> ok(challenge(salt))
                 "/api/auth/login/complete", "/api/webauthn/assert/complete" -> ok(loginResponse())
+                "/api/auth/logout" -> {
+                    revokedRefreshToken = JSONObject(request.body!!.utf8()).optString("refreshToken")
+                    ok(JSONObject())
+                }
                 else -> ok(JSONObject())
             }
         }
@@ -70,6 +80,7 @@ class UnfinishedSignInTest {
         server.start()
         for ((key, value) in EARLIER_SESSION) db.settingsDao().set(SettingsEntity(key, value))
         SecureStore.setAll(context, EARLIER_TOKENS)
+        session.begin().use { assertTrue(session.open(it, KeyDerivation.generateVaultKey())) }
     }
 
     @After
@@ -111,9 +122,32 @@ class UnfinishedSignInTest {
     fun aWrongPasswordAfterThePasskeyChangesNothing() = runBlocking {
         val waiting = passkeyLogin() as PasskeyLoginResult.NeedPassword
 
-        val result = auth.passkeyUnlockWithPassword(url, EMAIL, "wrong", waiting.signIn, KeyDerivation.generateVaultKey())
+        val result = passkeyUnlock("wrong", waiting)
 
         assertTrue("expected Error, got $result", result is PasskeyLoginResult.Error)
+        assertEarlierSession()
+    }
+
+    @Test
+    fun aKeyThatDoesNotOpenTheVaultKeepsTheEarlierSession() = runBlocking {
+        val repository = VaultRepository(db)
+        val otherKey = KeyDerivation.generateVaultKey()
+        for (issuer in listOf("Bank", "Mail")) {
+            repository.addEntry(otherKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP"))
+        }
+        session.lock()
+        val waiting = passkeyLogin() as PasskeyLoginResult.NeedPassword
+
+        val result = passkeyUnlock(PASSWORD, waiting)
+
+        assertTrue("expected Error, got $result", result is PasskeyLoginResult.Error)
+        assertEquals(
+            "This account's key does not open the accounts on this phone. Nothing was changed.",
+            (result as PasskeyLoginResult.Error).message,
+        )
+        assertEquals("r", revokedRefreshToken)
+        assertFalse(session.isUnlocked.value)
+        assertEquals(2, repository.getAllEntries(otherKey).size)
         assertEarlierSession()
     }
 
@@ -122,9 +156,10 @@ class UnfinishedSignInTest {
         forcePasswordReset = true
         val waiting = passkeyLogin() as PasskeyLoginResult.NeedPassword
 
-        val result = auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, waiting.signIn, KeyDerivation.generateVaultKey())
+        val result = passkeyUnlock(PASSWORD, waiting)
 
-        assertArrayEquals(accountKey, (result as PasskeyLoginResult.Approved).serverVaultKey)
+        assertEquals(PasskeyLoginResult.Adopted, result)
+        assertArrayEquals(accountKey, session.begin().key)
         assertTrue(auth.isConnected())
         assertEquals(url, auth.getServerUrl())
         assertEquals("d", auth.getDeviceId())
@@ -134,10 +169,28 @@ class UnfinishedSignInTest {
     }
 
     @Test
+    fun theRightPasswordAfterThePasskeyOpensALockedVault() = runBlocking {
+        val repository = VaultRepository(db)
+        repository.addEntry(accountKey, VaultEntryPlaintext("Bank", "me", "JBSWY3DPEHPK3PXP"))
+        session.lock()
+        val waiting = passkeyLogin() as PasskeyLoginResult.NeedPassword
+
+        val result = passkeyUnlock(PASSWORD, waiting)
+
+        assertEquals(PasskeyLoginResult.Adopted, result)
+        assertTrue(session.isUnlocked.value)
+        assertArrayEquals(accountKey, session.begin().key)
+        assertArrayEquals(accountKey, repository.unlockVault(PASSWORD))
+        assertEquals("Bank", repository.getAllEntries(accountKey).single().issuer)
+        assertTrue(auth.isConnected())
+        assertEquals("r", client.refreshToken)
+    }
+
+    @Test
     fun aPasswordSignInWaitingForApprovalChangesNothing() = runBlocking {
         deviceStatus = "pending"
 
-        val result = auth.login(url, EMAIL, PASSWORD, KeyDerivation.generateVaultKey())
+        val result = session.begin().use { auth.login(url, EMAIL, PASSWORD, it) }
 
         assertTrue("expected PendingApproval, got $result", result is LoginResult.PendingApproval)
         assertEarlierSession()
@@ -147,7 +200,7 @@ class UnfinishedSignInTest {
     fun aPasswordSignInWithoutAnEnvelopeChangesNothing() = runBlocking {
         sendsEnvelope = false
 
-        val result = auth.login(url, EMAIL, PASSWORD, KeyDerivation.generateVaultKey())
+        val result = session.begin().use { auth.login(url, EMAIL, PASSWORD, it) }
 
         assertTrue("expected Error, got $result", result is LoginResult.Error)
         assertEarlierSession()
@@ -165,6 +218,9 @@ class UnfinishedSignInTest {
     }
 
     private suspend fun passkeyLogin() = auth.passkeyLogin(url, EMAIL, "{}", "c")
+
+    private suspend fun passkeyUnlock(password: String, waiting: PasskeyLoginResult.NeedPassword) =
+        session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, password, waiting.signIn, it) }
 
     /** On the device, and in the client that sync uses until the app restarts. */
     private suspend fun assertEarlierSession() {

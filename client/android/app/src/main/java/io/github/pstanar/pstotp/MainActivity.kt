@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
 import io.github.pstanar.pstotp.core.db.SettingsKeys
@@ -24,13 +23,10 @@ import io.github.pstanar.pstotp.ui.nav.AppNavGraph
 import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
 import io.github.pstanar.pstotp.ui.theme.PsTotpTheme
-import io.github.pstanar.pstotp.util.AppLifecycleObserver
 import io.github.pstanar.pstotp.util.LocalServerAccessGate
 import io.github.pstanar.pstotp.util.rememberLocalNetworkGate
 
 class MainActivity : FragmentActivity() {
-
-    private var lifecycleObserver: AppLifecycleObserver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,21 +54,6 @@ class MainActivity : FragmentActivity() {
                 val isSetUp by viewModel.isSetUp.collectAsStateWithLifecycle()
 
                 val isUnlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
-
-                // Register lifecycle observer for auto-lock
-                if (lifecycleObserver == null) {
-                    lifecycleObserver = AppLifecycleObserver(
-                        onBackground = { /* timestamp recorded automatically */ },
-                        onForeground = {
-                            val duration = lifecycleObserver?.getBackgroundDurationMs() ?: 0
-                            val timeout = viewModel.lockTimeoutMs.value
-                            if (duration > timeout && viewModel.isUnlocked.value) {
-                                viewModel.lock()
-                            }
-                        },
-                    )
-                    ProcessLifecycleOwner.get().lifecycle.addObserver(lifecycleObserver!!)
-                }
 
                 when (isSetUp) {
                     null -> {
