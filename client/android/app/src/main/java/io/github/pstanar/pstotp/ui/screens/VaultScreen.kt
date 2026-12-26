@@ -67,6 +67,7 @@ import io.github.pstanar.pstotp.core.model.VaultEntry
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.components.QrCodeDialog
+import io.github.pstanar.pstotp.ui.components.RecoveryOutdatedBanner
 import io.github.pstanar.pstotp.ui.components.TotpCard
 import io.github.pstanar.pstotp.ui.components.TotpGridDetail
 import io.github.pstanar.pstotp.ui.components.TotpGridTile
@@ -79,6 +80,8 @@ fun VaultScreen(
     onEditAccount: (String) -> Unit,
     onSettings: () -> Unit,
     onLock: () -> Unit,
+    recoveryOutdated: Boolean,
+    onRegenerateCodes: () -> Unit,
 ) {
     val entries by viewModel.entries.collectAsStateWithLifecycle()
     val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
@@ -123,113 +126,116 @@ fun VaultScreen(
 
     Scaffold(
         topBar = {
-            if (showSearch) {
-                TopAppBar(
-                    title = {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search accounts...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            trailingIcon = if (searchQuery.isNotEmpty()) {
-                                {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+            Column {
+                if (showSearch) {
+                    TopAppBar(
+                        title = {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search accounts...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                trailingIcon = if (searchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                        }
                                     }
-                                }
-                            } else null,
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { showSearch = false; searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Close search")
-                        }
-                    },
-                )
-            } else {
-                TopAppBar(
-                    title = { Text("PsTotp") },
-                    actions = {
-                        IconButton(onClick = {
-                            viewModel.setLayoutMode(
-                                if (layoutMode == LayoutMode.LIST) LayoutMode.GRID else LayoutMode.LIST,
+                                } else null,
                             )
-                        }) {
-                            Icon(
-                                if (layoutMode == LayoutMode.LIST)
-                                    Icons.Default.GridView
-                                else Icons.AutoMirrored.Filled.List,
-                                contentDescription =
-                                    if (layoutMode == LayoutMode.LIST) "Grid view" else "List view",
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { sortMenuOpen = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { showSearch = false; searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close search")
                             }
-                            DropdownMenu(
-                                expanded = sortMenuOpen,
-                                onDismissRequest = { sortMenuOpen = false },
-                            ) {
-                                SortMode.entries.forEach { mode ->
+                        },
+                    )
+                } else {
+                    TopAppBar(
+                        title = { Text("PsTotp") },
+                        actions = {
+                            IconButton(onClick = {
+                                viewModel.setLayoutMode(
+                                    if (layoutMode == LayoutMode.LIST) LayoutMode.GRID else LayoutMode.LIST,
+                                )
+                            }) {
+                                Icon(
+                                    if (layoutMode == LayoutMode.LIST)
+                                        Icons.Default.GridView
+                                    else Icons.AutoMirrored.Filled.List,
+                                    contentDescription =
+                                        if (layoutMode == LayoutMode.LIST) "Grid view" else "List view",
+                                )
+                            }
+                            Box {
+                                IconButton(onClick = { sortMenuOpen = true }) {
+                                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort")
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenuOpen,
+                                    onDismissRequest = { sortMenuOpen = false },
+                                ) {
+                                    SortMode.entries.forEach { mode ->
+                                        DropdownMenuItem(
+                                            text = { Text(mode.label) },
+                                            leadingIcon = if (mode == sortMode) {
+                                                { Icon(Icons.Default.Check, contentDescription = null) }
+                                            } else null,
+                                            onClick = { viewModel.setSortMode(mode); sortMenuOpen = false },
+                                        )
+                                    }
+                                    // Direction selector. Matches the mode rows'
+                                    // visual pattern — leading Check when
+                                    // selected — so the active direction is
+                                    // glanceable. The arrow goes in the trailing
+                                    // slot as a direction cue that's always
+                                    // visible. Disabled for MANUAL.
+                                    HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text(mode.label) },
-                                        leadingIcon = if (mode == sortMode) {
+                                        text = { Text("Natural") },
+                                        leadingIcon = if (!sortReversed) {
                                             { Icon(Icons.Default.Check, contentDescription = null) }
                                         } else null,
-                                        onClick = { viewModel.setSortMode(mode); sortMenuOpen = false },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Default.ArrowDownward,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        enabled = sortMode != SortMode.MANUAL,
+                                        onClick = { viewModel.setSortReversed(false); sortMenuOpen = false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reversed") },
+                                        leadingIcon = if (sortReversed) {
+                                            { Icon(Icons.Default.Check, contentDescription = null) }
+                                        } else null,
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Default.ArrowUpward,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        enabled = sortMode != SortMode.MANUAL,
+                                        onClick = { viewModel.setSortReversed(true); sortMenuOpen = false },
                                     )
                                 }
-                                // Direction selector. Matches the mode rows'
-                                // visual pattern — leading Check when
-                                // selected — so the active direction is
-                                // glanceable. The arrow goes in the trailing
-                                // slot as a direction cue that's always
-                                // visible. Disabled for MANUAL.
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Natural") },
-                                    leadingIcon = if (!sortReversed) {
-                                        { Icon(Icons.Default.Check, contentDescription = null) }
-                                    } else null,
-                                    trailingIcon = {
-                                        Icon(
-                                            Icons.Default.ArrowDownward,
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    enabled = sortMode != SortMode.MANUAL,
-                                    onClick = { viewModel.setSortReversed(false); sortMenuOpen = false },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Reversed") },
-                                    leadingIcon = if (sortReversed) {
-                                        { Icon(Icons.Default.Check, contentDescription = null) }
-                                    } else null,
-                                    trailingIcon = {
-                                        Icon(
-                                            Icons.Default.ArrowUpward,
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    enabled = sortMode != SortMode.MANUAL,
-                                    onClick = { viewModel.setSortReversed(true); sortMenuOpen = false },
-                                )
                             }
-                        }
-                        IconButton(onClick = { showSearch = true }) {
-                            Icon(Icons.Default.Search, contentDescription = "Search")
-                        }
-                        IconButton(onClick = onLock) {
-                            Icon(Icons.Default.Lock, contentDescription = "Lock")
-                        }
-                        IconButton(onClick = onSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings")
-                        }
-                    },
-                )
+                            IconButton(onClick = { showSearch = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
+                            }
+                            IconButton(onClick = onLock) {
+                                Icon(Icons.Default.Lock, contentDescription = "Lock")
+                            }
+                            IconButton(onClick = onSettings) {
+                                Icon(Icons.Default.Settings, contentDescription = "Settings")
+                            }
+                        },
+                    )
+                }
+                if (recoveryOutdated) RecoveryOutdatedBanner(onClick = onRegenerateCodes)
             }
         },
         floatingActionButton = {
