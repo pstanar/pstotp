@@ -10,8 +10,8 @@ import { buildRecoveryEnvelope } from "@/features/recovery/utils/recovery-envelo
 import type { Envelope, KdfConfig, PasswordVerifierDto } from "@/types/api-types";
 
 /**
- * Everything the server stores for a new password. The vault key stays the same, but both envelopes that open with the
- * password have to be made again, the recovery one included.
+ * Everything the server stores for a password, at registration, change or reset. Both envelopes that open with it are
+ * made together, the recovery one included, so that a changed password never leaves a stale one.
  */
 export async function buildNewPasswordMaterial(password: string, vaultKey: Uint8Array): Promise<{
   verifier: PasswordVerifierDto;
