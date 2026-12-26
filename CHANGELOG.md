@@ -73,7 +73,9 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - **A password reset ("Forgot password") broke account recovery.** The recovery envelope was not replaced, so recovery
   could not open the vault with the new password. It now is. Accounts already affected are not repaired by the
   upgrade: the web app shows a notice after sign-in until the user regenerates the recovery codes or changes the
-  password. The login response says so in `envelopes.recoveryOutdated`.
+  password. The login response says so in `envelopes.recoveryOutdated`. Until then, starting an account recovery is
+  refused with an explanation, instead of using up a recovery code and failing after the hold period. The audit log
+  shows it as `recovery_refused_outdated`.
 - Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
   open it. It now does.
 - **Android 17: the app could not reach a server on the local network**; every request timed out. Android now requires

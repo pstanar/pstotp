@@ -166,6 +166,15 @@ describe("a recovery that waits out the hold", { timeout: 60_000 }, () => {
     expect(loadPendingRecovery()).toEqual(newer);
   });
 
+  it("shows the server's reason when it can't go on, and is kept", async () => {
+    await startAndReopen();
+    mocks.material.mockRejectedValue(new ApiError(409, "Recovery codes can't open this vault."));
+    await continueWith(PASSWORD);
+
+    expect(await screen.findByText("Recovery codes can't open this vault.")).toBeInTheDocument();
+    expect(await continueButton()).toBeEnabled();
+  });
+
   it("is kept when the server can't be reached", async () => {
     await startAndReopen();
     mocks.material.mockRejectedValue(new Error("Could not reach the server."));
@@ -218,6 +227,16 @@ describe("a recovery without a hold", { timeout: 60_000 }, () => {
     expect(mocks.complete.mock.calls[0][0]).toBe(SESSION_ID);
   });
 });
+
+it("shows the reason when the server refuses to start a recovery, and does not remember it", async () => {
+  mocks.redeem.mockRejectedValue(new ApiError(409, "Recovery codes can't open this vault."));
+  await start();
+
+  expect(await screen.findByText("Recovery codes can't open this vault.", {}, SLOW)).toBeInTheDocument();
+  expect(screen.getByLabelText("Recovery Code")).toHaveValue(CODE);
+  expect(loadPendingRecovery()).toBeNull();
+  expect(mocks.material).not.toHaveBeenCalled();
+}, 60_000);
 
 it("shows the new codes even if the vault can't be loaded afterwards", async () => {
   mocks.material.mockResolvedValue(await ready());

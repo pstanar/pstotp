@@ -109,6 +109,96 @@ public class RecoveryOutdatedTests : IntegrationTestBase
         Assert.IsFalse(await RecoveryOutdatedAsync(user.UserId));
     }
 
+    /// <summary>Until the check, the code was spent and the user learned only after the hold that the vault can't be opened.</summary>
+    [TestMethod]
+    public async Task Recovery_Is_Refused_While_Outdated_Without_Spending_The_Code()
+    {
+        var email = NewEmail();
+        var (user, client) = await RegisterTestUserAsync(email);
+        await ReplacePasswordEnvelopeOnlyAsync(user.UserId);
+
+        var refused = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0]);
+
+        await AssertRefusedAsOutdatedAsync(refused);
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            var id = Guid.Parse(user.UserId);
+            Assert.IsFalse(await db.RecoveryCodes.AnyAsync(c => c.UserId == id && c.UsedAt != null, TestContext.CancellationToken));
+            Assert.IsFalse(await db.RecoverySessions.AnyAsync(s => s.UserId == id, TestContext.CancellationToken));
+            Assert.IsTrue(await db.AuditEvents.AnyAsync(
+                e => e.UserId == id && e.EventType == "recovery_refused_outdated", TestContext.CancellationToken));
+        }
+
+        await RegenerateTestCodesAsync(client, email);
+        await StartRecoveryAsync(email);
+    }
+
+    /// <summary>Its codes were hashed with the password's salt, so after a reset the right code looks like a wrong one.</summary>
+    [TestMethod]
+    public async Task An_Account_Without_A_Separate_Code_Salt_Gets_The_Same_Explanation()
+    {
+        var email = NewEmail();
+        var (user, _) = await RegisterTestUserAsync(email);
+        await ReplacePasswordEnvelopeOnlyAsync(user.UserId);
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            var account = await db.Users.SingleAsync(u => u.Email == email, TestContext.CancellationToken);
+            Assert.IsNull(account.RecoveryCodeSalt);
+            account.PasswordKdfConfig = account.PasswordKdfConfig.Replace(
+                TestDataHelper.TestSaltBase64, Convert.ToBase64String(new byte[16]), StringComparison.Ordinal);
+            Assert.DoesNotContain(TestDataHelper.TestSaltBase64, account.PasswordKdfConfig);
+            await db.SaveChangesAsync(TestContext.CancellationToken);
+        }
+
+        await AssertRefusedAsOutdatedAsync(await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0]));
+    }
+
+    /// <summary>Its code is spent already, and it can still be finished once the envelope is renewed.</summary>
+    [TestMethod]
+    public async Task A_Running_Recovery_Is_Held_Up_Until_The_Envelope_Is_Renewed()
+    {
+        var email = NewEmail();
+        var (user, client) = await RegisterTestUserAsync(email);
+        var sessionId = await StartRecoveryAsync(email);
+        await ReplacePasswordEnvelopeOnlyAsync(user.UserId);
+
+        var resume = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0]);
+        await AssertRefusedAsOutdatedAsync(resume);
+        Assert.Contains("This attempt used no code", await resume.Content.ReadAsStringAsync(TestContext.CancellationToken));
+        await AssertRefusedAsOutdatedAsync(await GetRecoveryMaterialAsync(sessionId));
+
+        await RegenerateTestCodesAsync(client, email);
+        Assert.AreEqual(HttpStatusCode.OK, (await GetRecoveryMaterialAsync(sessionId)).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Only_Someone_With_The_Password_Learns_That_Recovery_Is_Outdated()
+    {
+        var email = NewEmail();
+        var (user, _) = await RegisterTestUserAsync(email);
+        await ReplacePasswordEnvelopeOnlyAsync(user.UserId);
+
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0], wrongPassword: true);
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    private async Task AssertRefusedAsOutdatedAsync(HttpResponseMessage response)
+    {
+        Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("password was reset or changed", await response.Content.ReadAsStringAsync(TestContext.CancellationToken));
+    }
+
+    /// <summary>Renews the envelope, and the codes with the same ones as before.</summary>
+    private async Task RegenerateTestCodesAsync(HttpClient client, string email)
+    {
+        var response = await client.PostAsJsonAsync("/api/recovery/codes/regenerate",
+            RegenerateBody(await GetStepUpProofAsync(email), TestDataHelper.TestRecoveryCodeHashes), TestContext.CancellationToken);
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+    }
+
     /// <summary>What a password reset did before it renewed the recovery envelope too.</summary>
     private async Task ReplacePasswordEnvelopeOnlyAsync(string userId)
     {

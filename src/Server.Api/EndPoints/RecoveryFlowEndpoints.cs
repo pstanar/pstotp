@@ -38,6 +38,11 @@ public static class RecoveryFlowEndpoints
         if (user is null)
             return Results.Unauthorized();
 
+        // Said before the code is looked at: otherwise it is spent, and the user learns after the hold that the vault
+        // can't be opened. On accounts without a separate code salt the right code wouldn't even match any more.
+        if (await RefuseIfOutdatedAsync(db, audit, httpContext, user.Id) is { } outdated)
+            return outdated;
+
         // Serializable transaction prevents concurrent creation of multiple active sessions
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
@@ -130,6 +135,28 @@ public static class RecoveryFlowEndpoints
             recoverySession.ReleaseEarliestAt));
     }
 
+    /// <summary>Refuses a recovery that can't open the vault; null when it can go on.</summary>
+    /// <param name="sessionId">The recovery being continued, or null when a code was entered.</param>
+    private static async Task<IResult?> RefuseIfOutdatedAsync(
+        AppDbContext db, IAuditService audit, HttpContext httpContext, Guid userId, Guid? sessionId = null)
+    {
+        if (!await EnvelopeHelper.IsRecoveryOutdatedAsync(db, userId))
+            return null;
+
+        audit.LogEvent(AuditEvents.RecoveryRefusedOutdated, userId,
+            eventData: sessionId is null ? null : new { RecoverySessionId = sessionId },
+            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        await db.SaveChangesAsync();
+
+        return Results.Conflict(new
+        {
+            Error = "Recovery codes can't open this vault, because the password was reset or changed after they were made. "
+                    + (sessionId is null ? "This attempt used no code. " : "")
+                    + "Sign in on a device or browser where you have used this account before, and regenerate the recovery "
+                    + "codes in the settings.",
+        });
+    }
+
     /// <summary>
     /// Continues a recovery under a new session ID, with the same hold and expiry. The old ID stops working and the
     /// passkey is asked for again: otherwise someone who started the recovery with a stolen password and code would
@@ -180,6 +207,11 @@ public static class RecoveryFlowEndpoints
 
         if (session is null)
             return Results.NotFound();
+
+        // A recovery from before the check at the start, which would fail only after the hold. It can go on once the
+        // envelope is renewed.
+        if (await RefuseIfOutdatedAsync(db, audit, httpContext, session.UserId, session.Id) is { } outdated)
+            return outdated;
 
         if (session.RequiresWebAuthn && !session.WebAuthnCompleted)
             return Results.Ok(new RecoveryMaterialResponse("webauthn_required", null, null, null));
