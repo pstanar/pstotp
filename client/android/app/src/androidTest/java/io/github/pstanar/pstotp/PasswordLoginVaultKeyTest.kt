@@ -2,11 +2,13 @@ package io.github.pstanar.pstotp
 
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pstanar.pstotp.FakeAuthServer.challenge
+import io.github.pstanar.pstotp.FakeAuthServer.deviceEnvelope
+import io.github.pstanar.pstotp.FakeAuthServer.json
+import io.github.pstanar.pstotp.FakeAuthServer.ok
+import io.github.pstanar.pstotp.FakeAuthServer.passwordEnvelope
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
-import io.github.pstanar.pstotp.core.crypto.Argon2
-import io.github.pstanar.pstotp.core.crypto.Ecdh
-import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
@@ -15,7 +17,6 @@ import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
-import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -55,7 +56,7 @@ class PasswordLoginVaultKeyTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.target) {
                 "/api/auth/login" -> {
                     devicePublicKey = JSONObject(request.body!!.utf8()).getJSONObject("device").getString("devicePublicKey")
-                    ok(challenge())
+                    ok(challenge(salt))
                 }
                 "/api/auth/login/complete" -> ok(loginResponse())
                 "/api/auth/logout" -> {
@@ -83,7 +84,7 @@ class PasswordLoginVaultKeyTest {
     @Test
     fun theKeyComesFromThePasswordEnvelope() = runBlocking {
         val accountKey = KeyDerivation.generateVaultKey()
-        passwordEnvelope = envelopeFor(PASSWORD, accountKey)
+        passwordEnvelope = passwordEnvelope(PASSWORD, salt, accountKey)
         deviceEnvelopeKey = KeyDerivation.generateVaultKey()
         val localKey = localVault()
 
@@ -102,7 +103,7 @@ class PasswordLoginVaultKeyTest {
 
     @Test
     fun aPasswordEnvelopeThatDoesNotOpenIsRefused() = runBlocking {
-        passwordEnvelope = envelopeFor("another password", KeyDerivation.generateVaultKey())
+        passwordEnvelope = passwordEnvelope("another password", salt, KeyDerivation.generateVaultKey())
         deviceEnvelopeKey = KeyDerivation.generateVaultKey()
 
         assertLoginIsRefused()
@@ -125,9 +126,6 @@ class PasswordLoginVaultKeyTest {
         assertFalse(auth.isConnected())
     }
 
-    private fun envelopeFor(password: String, vaultKey: ByteArray) =
-        EnvelopeHelper.encrypt(KeyDerivation.deriveEnvelopeKey(Argon2.hash(password, salt)), vaultKey)
-
     private suspend fun localVault(): ByteArray {
         val key = repository.setupPassword(LOCAL_PASSWORD)
         repository.addEntry(key, VaultEntryPlaintext("Bank", "me", "JBSWY3DPEHPK3PXP"))
@@ -137,33 +135,15 @@ class PasswordLoginVaultKeyTest {
     private suspend fun login(localKey: ByteArray) =
         auth.login("http://127.0.0.1:${server.port}/api", "a@example.com", PASSWORD, localKey)
 
-    private fun challenge() = JSONObject()
-        .put("loginSessionId", "0f8fad5b-d9cb-469f-a165-70867728950e")
-        .put("challenge", JSONObject()
-            .put("nonce", base64(ByteArray(32)))
-            .put("kdf", JSONObject().put("algorithm", "argon2id").put("memoryMb", 64).put("iterations", 3)
-                .put("parallelism", 4).put("salt", base64(salt))))
-
     private fun loginResponse(): JSONObject {
         val envelopes = JSONObject()
-        passwordEnvelope?.let { envelopes.put("password", json(it.ciphertext, it.nonce)) }
+        passwordEnvelope?.let { envelopes.put("password", json(it)) }
         // Anyone who knows the device's public key, the server included, can seal a key of their choice to it.
-        deviceEnvelopeKey?.let { key ->
-            val sealed = Ecdh.packDeviceEnvelope(key, Ecdh.importPublicKey(Base64.getDecoder().decode(devicePublicKey)))
-            envelopes.put("device", json(sealed.ciphertext, sealed.nonce))
-        }
+        deviceEnvelopeKey?.let { envelopes.put("device", json(deviceEnvelope(it, devicePublicKey))) }
         return JSONObject().put("userId", "u").put("accessToken", "a").put("refreshToken", "r")
             .put("device", JSONObject().put("deviceId", "d").put("status", "approved"))
             .put("envelopes", envelopes)
     }
-
-    private fun json(ciphertext: String, nonce: String) =
-        JSONObject().put("ciphertext", ciphertext).put("nonce", nonce).put("version", 1)
-
-    private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
-
-    private fun ok(body: JSONObject) =
-        MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(body.toString()).build()
 
     private companion object {
         const val PASSWORD = "Account-Passw0rd"

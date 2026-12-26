@@ -68,11 +68,14 @@ data class LoginDeviceInfo(
 data class LoginEnvelopes(
     val password: Envelope?,
     val device: Envelope?,
+    /** True when account recovery would fail until the recovery codes are regenerated. */
+    val recoveryOutdated: Boolean = false,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = LoginEnvelopes(
             password = json.optJSONObject("password")?.let { Envelope.fromJson(it) },
             device = json.optJSONObject("device")?.let { Envelope.fromJson(it) },
+            recoveryOutdated = json.optBoolean("recoveryOutdated", false),
         )
     }
 }
