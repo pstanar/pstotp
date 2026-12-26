@@ -4,6 +4,7 @@ import {
   toBase64,
   fromBase64,
 } from "@/lib/crypto";
+import { withEntryDefaults } from "./entry-validation";
 import type { VaultEntryPlaintext } from "@/types/vault-types";
 
 const NONCE_LENGTH = 12;
@@ -45,5 +46,5 @@ export async function decryptEntry(
   const ad = new TextEncoder().encode(entryId);
 
   const json = await aesGcmDecrypt(vaultKey, ciphertextWithTag, nonce, ad);
-  return JSON.parse(new TextDecoder().decode(json)) as VaultEntryPlaintext;
+  return withEntryDefaults(JSON.parse(new TextDecoder().decode(json)));
 }

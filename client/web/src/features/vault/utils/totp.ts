@@ -1,3 +1,7 @@
+import { decodeSecret, SUPPORTED_ALGORITHMS } from "./base32";
+import { validatedEntry } from "./entry-validation";
+import type { VaultEntryPlaintext } from "@/types/vault-types";
+
 /**
  * Generate a TOTP code using the Web Crypto API.
  * Implements RFC 6238 / RFC 4226.
@@ -9,11 +13,27 @@ export function generateTotp(
   period = 30,
   timestamp?: number,
 ): string {
+  // Digits 1..10, not the 4..10 asked of new entries: an old entry that still produces a code keeps working.
+  if (!Number.isInteger(digits) || digits < 1 || digits > 10) throw new Error(`Unsupported digits: ${digits}`);
+  if (!Number.isInteger(period) || period <= 0) throw new Error(`Invalid period: ${period}`);
+  const hash = algorithm.toUpperCase();
+  if (!SUPPORTED_ALGORITHMS.includes(hash)) throw new Error(`Unsupported algorithm: ${algorithm}`);
   const time = timestamp ?? Math.floor(Date.now() / 1000);
   const counter = Math.floor(time / period);
-  const key = base32Decode(secret);
-  const hmac = hmacSha(algorithm, key, counterToBytes(counter));
+  const hmac = hmacSha(hash, decodeSecret(secret), counterToBytes(counter));
   return truncate(hmac, digits);
+}
+
+/**
+ * Like generateTotp, but null for an entry that cannot produce a code. A stored entry can be unusable (saved before
+ * entries were checked, or synced from another client), and must show an error instead of breaking the page.
+ */
+export function generateTotpOrNull(...args: Parameters<typeof generateTotp>): string | null {
+  try {
+    return generateTotp(...args);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -44,14 +64,7 @@ export function resolveOtpauthLabel(
 /**
  * Parse an otpauth:// URI into its components.
  */
-export function parseOtpauthUri(uri: string): {
-  issuer: string;
-  accountName: string;
-  secret: string;
-  algorithm: string;
-  digits: number;
-  period: number;
-} {
+export function parseOtpauthUri(uri: string): VaultEntryPlaintext {
   const url = new URL(uri);
 
   if (url.protocol !== "otpauth:") {
@@ -71,22 +84,14 @@ export function parseOtpauthUri(uri: string): {
 
   const { issuer, accountName } = resolveOtpauthLabel(path, params.get("issuer"));
 
-  const algorithm = (params.get("algorithm") ?? "SHA1").toUpperCase();
-  // Whole numbers only: parseInt reads "30abc" as 30, and gives NaN for "abc", which slips through every range check.
+  // Whole numbers only: parseInt reads "30abc" as 30, and gives NaN for "abc".
   const digits = wholeNumber(params.get("digits"), 6, "Unsupported digits");
   const period = wholeNumber(params.get("period"), 30, "Invalid period");
 
-  if (!["SHA1", "SHA256", "SHA512"].includes(algorithm)) {
-    throw new Error(`Unsupported algorithm: ${algorithm}`);
-  }
-  if (digits < 4 || digits > 10) {
-    throw new Error(`Unsupported digits: ${digits}`);
-  }
-  if (period <= 0) {
-    throw new Error(`Invalid period: ${period}`);
-  }
-
-  return { issuer, accountName, secret: secret.toUpperCase(), algorithm, digits, period };
+  return validatedEntry({
+    issuer, accountName, secret, digits, period,
+    algorithm: params.get("algorithm") ?? "SHA1",
+  });
 }
 
 // --- Internal helpers ---
@@ -96,42 +101,6 @@ function wholeNumber(raw: string | null, fallback: number, errorPrefix: string):
   if (raw === null) return fallback;
   if (!/^\d+$/.test(raw.trim())) throw new Error(`${errorPrefix}: ${raw}`);
   return parseInt(raw, 10);
-}
-
-const BASE32_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function base32Decode(input: string): Uint8Array {
-  const cleaned = input.replace(/[= ]/g, "").toUpperCase();
-  const bits: number[] = [];
-
-  for (const char of cleaned) {
-    const val = BASE32_CHARS.indexOf(char);
-    if (val === -1) throw new Error(`Invalid base32 character: ${char}`);
-    bits.push(...toBits(val, 5));
-  }
-
-  const bytes = new Uint8Array(Math.floor(bits.length / 8));
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = fromBits(bits.slice(i * 8, i * 8 + 8));
-  }
-
-  return bytes;
-}
-
-function toBits(value: number, count: number): number[] {
-  const bits: number[] = [];
-  for (let i = count - 1; i >= 0; i--) {
-    bits.push((value >> i) & 1);
-  }
-  return bits;
-}
-
-function fromBits(bits: number[]): number {
-  let value = 0;
-  for (const bit of bits) {
-    value = (value << 1) | bit;
-  }
-  return value;
 }
 
 function counterToBytes(counter: number): Uint8Array {

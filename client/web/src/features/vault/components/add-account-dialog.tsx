@@ -10,6 +10,8 @@ import { ImportPreview } from "@/features/vault/components/import-preview";
 import { buildCandidates } from "@/features/vault/utils/import-candidates";
 import type { ImportCandidate } from "@/features/vault/utils/import-candidates";
 import { tryParseGoogleAuthMigration } from "@/features/vault/utils/external-imports";
+import { partitionImport, validatedEntry } from "@/features/vault/utils/entry-validation";
+import type { SkippedEntry } from "@/features/vault/utils/entry-validation";
 import { useVaultStore } from "@/stores/useVaultStore";
 
 interface AddAccountDialogProps {
@@ -24,6 +26,9 @@ interface AddAccountDialogProps {
     period: number;
   }) => void;
 }
+
+const qrError = (err: unknown) =>
+  `QR code can't be used: ${err instanceof Error ? err.message : "not a valid otpauth:// URI"}`;
 
 type Mode = "scan" | "image" | "uri" | "manual";
 
@@ -43,6 +48,8 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
   // Set when a Google Authenticator migration code was scanned: its accounts are reviewed before they are added.
   const [candidates, setCandidates] = useState<ImportCandidate[] | null>(null);
 
+  const [skipped, setSkipped] = useState<SkippedEntry[]>([]);
+
   const reset = useCallback(() => {
     setCandidates(null);
     setUri(""); setIssuer(""); setAccountName(""); setSecret("");
@@ -60,7 +67,10 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
     if (code.startsWith("otpauth-migration://")) {
       const parsed = tryParseGoogleAuthMigration(code);
       if (!parsed || parsed.length === 0) throw new Error("No accounts found in this Google Authenticator code");
-      setCandidates(buildCandidates(parsed, entries));
+      const { valid, skipped } = partitionImport(parsed);
+      if (valid.length === 0) throw new Error(`${skipped[0].name}: ${skipped[0].reason}`);
+      setSkipped(skipped);
+      setCandidates(buildCandidates(valid, entries));
       return false;
     }
     onAdd(parseOtpauthUri(code));
@@ -69,7 +79,7 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
 
   const handleQrResult = useCallback((data: string) => {
     try { if (handleAdd(data)) { reset(); onClose(); } }
-    catch { setError("QR code does not contain a valid otpauth:// URI"); }
+    catch (err) { setError(qrError(err)); }
   }, [handleAdd, reset, onClose]);
 
   const handleQrError = useCallback((msg: string) => setError(msg), []);
@@ -94,7 +104,7 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
       const code = jsQR(imageData.data, imageData.width, imageData.height);
       if (code?.data) {
         try { if (handleAdd(code.data)) { reset(); onClose(); } }
-        catch { setError("QR code does not contain a valid otpauth:// URI"); }
+        catch (err) { setError(qrError(err)); }
       } else {
         setError("No QR code found in image");
       }
@@ -128,7 +138,7 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
   return (
     <Dialog open={open} onClose={handleClose} title="Add Account">
       {candidates ? (
-        <ImportPreview candidates={candidates} onFinished={() => { reset(); onClose(); }} />
+        <ImportPreview candidates={candidates} skipped={skipped} onFinished={() => { reset(); onClose(); }} />
       ) : (
       <>
         <div className="mb-4 flex gap-2 flex-wrap">
@@ -217,18 +227,16 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
         {mode === "manual" && (
           <form onSubmit={(e) => {
             e.preventDefault(); setError(null);
-            const s = secret.trim().replace(/\s/g, "");
-            if (!s) { setError("Secret key is required"); return; }
-            const d = parseInt(digits, 10);
-            if (!d || d < 4 || d > 10) { setError("Digits must be between 4 and 10"); return; }
-            const p = parseInt(period, 10);
-            if (!p || p <= 0) { setError("Period must be a positive number"); return; }
-            onAdd({
-              issuer: issuer.trim() || "Unknown",
-              accountName: accountName.trim(),
-              secret: s.toUpperCase(), algorithm, digits: d, period: p,
-            });
-            reset(); onClose();
+            try {
+              onAdd(validatedEntry({
+                issuer: issuer.trim() || "Unknown",
+                accountName: accountName.trim(),
+                secret, algorithm, digits: Number(digits), period: Number(period),
+              }));
+              reset(); onClose();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Invalid account");
+            }
           }} className="space-y-4">
             <Input id="issuer" type="text" label="Service Name" value={issuer}
               onChange={(e) => setIssuer(e.target.value)} placeholder="Google, GitHub, etc." autoFocus />

@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useSettingsStore } from "@/stores/useSettingsStore";
-import { generateTotp } from "@/features/vault/utils/totp";
+import { generateTotpOrNull } from "@/features/vault/utils/totp";
 import { buildOtpauthUri } from "@/features/vault/utils/otpauth-uri";
 import { EntryIcon } from "./entry-icon";
 import { CountdownRing } from "./countdown-ring";
@@ -34,7 +34,11 @@ export function TotpCard({ entry, onEdit, onDelete }: TotpCardProps) {
     const useNext = showNextCode && state.timeLeft <= 3 && state.nextCode.length > 0;
     const code = useNext
       ? state.nextCode
-      : state.code || generateTotp(entry.secret, entry.algorithm, entry.digits, entry.period);
+      : state.code || generateTotpOrNull(entry.secret, entry.algorithm, entry.digits, entry.period);
+    if (!code) {
+      toast("Can't generate a code for this account", "error");
+      return;
+    }
     await navigator.clipboard.writeText(code);
     recordUse(entry.id);
     setCopied(true);

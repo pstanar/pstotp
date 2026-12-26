@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import jsQR from "jsqr";
 import { AddAccountDialog } from "@/features/vault/components/add-account-dialog";
 import { useVaultStore } from "@/stores/useVaultStore";
 import { generateVaultKey } from "@/lib/crypto";
 import type { VaultEntry } from "@/types/vault-types";
 
+vi.mock("jsqr", () => ({ default: vi.fn() }));
 // The camera is not available here; the dialog is driven through its "Paste URI" mode, which shares the code path
 // that a scanned code takes.
 vi.mock("@/features/vault/hooks/use-qr-scanner", () => ({
@@ -113,5 +115,28 @@ describe("a Google Authenticator migration code in Add Account", () => {
     expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ issuer: "GitHub", accountName: "alice" }));
     expect(onClose).toHaveBeenCalled();
     expect(screen.queryByText(/entries found/)).not.toBeInTheDocument();
+  });
+});
+
+describe("a refused code from an image", () => {
+  it("says why", async () => {
+    vi.mocked(jsQR).mockReturnValue({ data: "otpauth://totp/a?secret=ABC1-08" } as ReturnType<typeof jsQR>);
+    vi.stubGlobal("Image", class {
+      width = 1; height = 1; onload?: () => void;
+      set src(_: string) { setTimeout(() => this.onload?.()); }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: () => {}, getImageData: () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }),
+    } as unknown as ReturnType<HTMLCanvasElement["getContext"]>);
+    Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} });
+    const user = userEvent.setup();
+    render(<AddAccountDialog open onClose={vi.fn()} onAdd={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "From Image" }));
+
+    await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, new File(["x"], "qr.png", { type: "image/png" }));
+
+    expect(await screen.findByText(/not valid Base32/)).toBeInTheDocument();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });

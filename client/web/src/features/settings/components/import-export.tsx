@@ -24,6 +24,8 @@ import {
 import { ImportPreview } from "@/features/vault/components/import-preview";
 import { buildCandidates } from "@/features/vault/utils/import-candidates";
 import type { ImportCandidate } from "@/features/vault/utils/import-candidates";
+import { partitionImport } from "@/features/vault/utils/entry-validation";
+import type { SkippedEntry } from "@/features/vault/utils/entry-validation";
 import { apiClient } from "@/lib/api-client";
 import { downloadIconAsDataUrl, isIconUrl, resizeImageBytesToDataUrl } from "@/lib/icon-fetch";
 import type { KdfConfig } from "@/types/api-types";
@@ -121,6 +123,7 @@ export function ImportExport() {
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
   const [importCandidates, setImportCandidates] = useState<ImportCandidate[] | null>(null);
+  const [skipped, setSkipped] = useState<SkippedEntry[]>([]);
   const [iconProgress, setIconProgress] = useState<{ done: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Original pre-resize bytes for icons resolved during the current import,
@@ -188,6 +191,22 @@ export function ImportExport() {
     }
   };
 
+  /** Checks the parsed accounts, fetches their icons and opens the preview. False when none is usable. */
+  const preview = async (parsed: unknown[], rejected: SkippedEntry[] = []): Promise<boolean> => {
+    const checked = partitionImport(parsed);
+    const allSkipped = [...rejected, ...checked.skipped];
+    if (checked.valid.length === 0) {
+      const first = allSkipped[0];
+      toast(first ? `Nothing to import. ${first.name}: ${first.reason}` : "Nothing to import", "error");
+      return false;
+    }
+    const resolved = await resolveIcons(checked.valid, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
+    setIconProgress(null);
+    setSkipped(allSkipped);
+    setImportCandidates(buildCandidates(resolved, entries));
+    return true;
+  };
+
   const handleImportFile = async (file?: File) => {
     const f = file ?? importFile;
     if (!f) return;
@@ -205,19 +224,23 @@ export function ImportExport() {
           toast("No TOTP accounts found in Google Authenticator export", "error");
           return;
         }
-        const resolved = await resolveIcons(parsed, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-        setIconProgress(null);
-        setImportCandidates(buildCandidates(resolved, entries));
+        await preview(parsed);
         return;
       }
 
       // Plain otpauth:// URI list (one per line)
       if (trimmed.startsWith("otpauth://")) {
         const lines = trimmed.split("\n").filter(l => l.trim().startsWith("otpauth://"));
-        const parsed = lines.map(line => parseOtpauthUri(line.trim()));
-        const resolved = await resolveIcons(parsed, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-        setIconProgress(null);
-        setImportCandidates(buildCandidates(resolved, entries));
+        const parsed: VaultEntryPlaintext[] = [];
+        const rejected: SkippedEntry[] = [];
+        lines.forEach((line, i) => {
+          try {
+            parsed.push(parseOtpauthUri(line.trim()));
+          } catch (err) {
+            rejected.push({ name: `Link ${i + 1}`, reason: err instanceof Error ? err.message : "Invalid URI" });
+          }
+        });
+        await preview(parsed, rejected);
         return;
       }
 
@@ -237,25 +260,19 @@ export function ImportExport() {
         return;
       }
       if (asRecord.format === "pstotp-plain" && Array.isArray(asRecord.entries)) {
-        const resolved = await resolveIcons(asRecord.entries as VaultEntryPlaintext[], iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-        setIconProgress(null);
-        setImportCandidates(buildCandidates(resolved, entries));
+        await preview(asRecord.entries);
         return;
       }
 
       const aegis = tryParseAegis(json);
       if (aegis) {
-        const resolved = await resolveIcons(aegis, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-        setIconProgress(null);
-        setImportCandidates(buildCandidates(resolved, entries));
+        await preview(aegis);
         return;
       }
 
       const twoFas = tryParse2Fas(json);
       if (twoFas) {
-        const resolved = await resolveIcons(twoFas, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-        setIconProgress(null);
-        setImportCandidates(buildCandidates(resolved, entries));
+        await preview(twoFas);
         return;
       }
 
@@ -279,11 +296,8 @@ export function ImportExport() {
       const ciphertext = fromBase64(json.ciphertext);
       const nonce = fromBase64(json.nonce);
       const plainBytes = await aesGcmDecrypt(encKey, ciphertext, nonce);
-      const decrypted: VaultEntryPlaintext[] = JSON.parse(new TextDecoder().decode(plainBytes));
-      const resolved = await resolveIcons(decrypted, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
-      setIconProgress(null);
-      setImportCandidates(buildCandidates(resolved, entries));
-      setShowImportDialog(false);
+      const decrypted: unknown[] = JSON.parse(new TextDecoder().decode(plainBytes));
+      if (await preview(decrypted)) setShowImportDialog(false);
     } catch {
       toast("Incorrect password or corrupted file", "error");
     } finally {
@@ -318,6 +332,7 @@ export function ImportExport() {
       {importCandidates && (
         <ImportPreview
           candidates={importCandidates}
+          skipped={skipped}
           iconSourceBytes={iconSourceBytes}
           onFinished={() => { setImportCandidates(null); setImportFile(null); }}
         />
