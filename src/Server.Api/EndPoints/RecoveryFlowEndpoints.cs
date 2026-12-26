@@ -87,6 +87,7 @@ public static class RecoveryFlowEndpoints
             audit.LogEvent(AuditEvents.RecoveryCodeFailed, user.Id,
                 ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.BadRequest(new { Error = "Invalid recovery code" });
         }
 
@@ -122,12 +123,11 @@ public static class RecoveryFlowEndpoints
         };
 
         db.RecoverySessions.Add(recoverySession);
-        await db.SaveChangesAsync();
-        await transaction.CommitAsync();
-
         audit.LogEvent(AuditEvents.RecoveryCodeRedeemed, user.Id,
             eventData: new { RecoverySessionId = recoverySession.Id, matchingCode.CodeSlot },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return Results.Ok(new RecoveryRedeemResponse(
             recoverySession.Id,

@@ -150,5 +150,37 @@ public class AuditLogWrittenTests : IntegrationTestBase
         Assert.IsGreaterThanOrEqualTo(2, events.GetArrayLength()); // at least account_created + login_success
     }
 
+    [TestMethod]
+    public async Task Redeeming_A_Recovery_Code_Creates_Audit_Event()
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+
+        var response = await RedeemRecoveryCodeAsync(email, TestDataHelper.TestRecoveryCodes[0]);
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        await AssertOneEventAsync(email, "recovery_code_redeemed");
+    }
+
+    [TestMethod]
+    public async Task A_Wrong_Recovery_Code_Creates_Audit_Event()
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+
+        var response = await RedeemRecoveryCodeAsync(email, "WRONG-CODE");
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertOneEventAsync(email, "recovery_code_failed");
+    }
+
+    private async Task AssertOneEventAsync(string email, string eventType)
+    {
+        var (scope, db) = GetDbContext();
+        using (scope)
+            Assert.AreEqual(1, await db.AuditEvents.CountAsync(
+                e => e.User!.Email == email && e.EventType == eventType, TestContext.CancellationToken));
+    }
+
     public TestContext TestContext { get; set; } = null!;
 }
