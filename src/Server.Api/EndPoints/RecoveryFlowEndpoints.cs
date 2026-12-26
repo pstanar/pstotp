@@ -14,6 +14,8 @@ namespace PsTotp.Server.Api.EndPoints;
 /// </summary>
 public static class RecoveryFlowEndpoints
 {
+    private const int HoursToFinishRecovery = 48;
+
     public static async Task<IResult> RedeemCode(
         RecoveryRedeemRequest request,
         AppDbContext db,
@@ -109,6 +111,7 @@ public static class RecoveryFlowEndpoints
         matchingCode.UsedAt = DateTime.UtcNow;
 
         var holdHours = configuration.GetValue("Recovery:HoldPeriodHours", 24);
+        var releaseAt = DateTime.UtcNow.AddHours(holdHours);
         var recoverySession = new RecoverySession
         {
             Id = Guid.NewGuid(),
@@ -118,8 +121,9 @@ public static class RecoveryFlowEndpoints
                 c.UserId == user.Id && c.RevokedAt == null),
             WebAuthnCompleted = false,
             CreatedAt = DateTime.UtcNow,
-            ReleaseEarliestAt = DateTime.UtcNow.AddHours(holdHours),
-            ExpiresAt = DateTime.UtcNow.AddHours(72),
+            ReleaseEarliestAt = releaseAt,
+            // Counted from the release, so that a long hold can't use up the time there is to finish.
+            ExpiresAt = releaseAt.AddHours(HoursToFinishRecovery),
         };
 
         db.RecoverySessions.Add(recoverySession);

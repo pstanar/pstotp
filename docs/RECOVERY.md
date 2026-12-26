@@ -1,12 +1,17 @@
 # PsTotp — Recovery
 
 This document is for end users who can't reach their vault: lost
-password, lost every device, lost both. PsTotp offers two different
-paths, and picking the right one matters because they have different
-prerequisites.
+password, or lost every device. PsTotp offers two different paths, and
+they have different prerequisites:
 
-Read the first section to pick the right flow. Then follow the
-matching walkthrough.
+- **Password reset** replaces a forgotten password. It works only in a
+  browser where you have signed in before.
+- **Account recovery** gets you in when you have no signed-in device
+  left. It needs a recovery code **and your current password**.
+
+So if you have forgotten your password and have no such browser, neither
+path works. Read the first section to pick the right flow, then follow
+the matching walkthrough.
 
 > **Admin-facing recovery-session handling** — how an admin cancels a
 > stuck session, what to look for in the audit log, when to intervene —
@@ -17,14 +22,11 @@ matching walkthrough.
 
 | Your situation | What you want | Why |
 | --- | --- | --- |
-| "I forgot my password but I'm still signed in on my phone / browser" | **Password reset** | The shortcut — your trusted device rewraps the vault key with the new password. Instant. |
-| "I forgot my password and I'm not signed in anywhere" | **Password reset** via email verification | Server emails a verification code; you supply it + a new password. Requires at least one device with your vault still wrapped for it. |
-| "I lost every device I was signed in on but I kept my recovery codes" | **Recovery codes** | The zero-knowledge last-resort path. There's a 24-hour hold period by design. |
-| "I lost every device AND my recovery codes" | **Unrecoverable.** | By design. There is no admin escape hatch. See *Worst case* at the bottom. |
-
-Short rule of thumb: **if you still remember your password on any
-device, use password reset**. Recovery codes are for the day you wake
-up and everything is gone.
+| "I know my password and want a different one" | **Change Password** | Done in the app or on the web, while signed in. |
+| "I forgot my password, and I have a browser I've signed in with before" | **Password reset** | That browser holds a key that opens your vault. |
+| "I lost every device, but I know my password and kept a recovery code" | **Account recovery** | There's a 24-hour hold period by design. |
+| "I forgot my password and have no browser I signed in with before" | **Unrecoverable**, also with recovery codes | A recovery code doesn't replace the password. See *Worst case*. |
+| "I lost every device and my recovery codes" | **Unrecoverable** | By design. There is no admin escape hatch. See *Worst case*. |
 
 ## What recovery codes are
 
@@ -50,8 +52,8 @@ R4CB6PMWVY
   cancelled, start again with a fresh one.
 - Stored on the server only as **Argon2id hashes**. The server never
   holds the plaintext.
-- Regenerable at any time from **Settings → Recovery Management** on
-  any signed-in device. New codes invalidate all previous ones in one
+- Regenerable at any time from **Settings → Account → Recovery Codes** (in the
+  Android app, **Recovery Codes** in the settings) on any signed-in device. New codes invalidate all previous ones in one
   atomic operation — you can't have "half" old and "half" new.
 
 **Where to keep them.** Not on a device that uses PsTotp. Common good
@@ -64,30 +66,30 @@ supposed to cover.
 
 ## Password reset
 
-This is the flow you want when you forgot the password but **still
-have at least one approved device**.
+### Change the password while signed in
 
-### From a device that's signed in
+This needs your current password, so it is not for a forgotten one.
 
-1. Go to **Settings → Account → Change Password**.
+1. Go to **Settings → Account → Change Password** (in the Android app,
+   **Change Password**).
 2. Enter the current password, new password, confirm new password.
-3. Done. Other approved devices will accept the new password on their
-   next login; access tokens stay valid on this device.
+3. Done. This device stays signed in. Others have to sign in again with
+   the new password.
 
-Under the hood: the client decrypts the vault key with the current
-password, re-wraps it with a fresh password-derived key, and the
-server rotates the password verifier. No admin involvement. No email
-round-trip.
+Under the hood: the client re-wraps the vault key with a key derived
+from the new password, and the server replaces the password verifier. No
+admin involvement. No email round-trip.
 
-### From the sign-in screen (Forgot Password)
+### From the sign-in screen (Forgot password)
 
-1. On the sign-in screen click **Forgot password?**.
+Web only, and only in a browser where you have signed in before.
+
+1. On the sign-in page click **Forgot password?**.
 2. Enter your email address. The server mails you a 6-digit code
    (valid 15 minutes; rate-limited).
 3. Enter the code.
-4. Enter a new password.
-5. One of your other approved devices rewraps the vault key for the
-   new password, transparent to you.
+4. Enter a new password. The browser opens your vault with the key it
+   kept and wraps it for the new password.
 
 Prerequisites for this flow to finish:
 
@@ -97,9 +99,9 @@ Prerequisites for this flow to finish:
   *Password reset without email*). Only a server that listens on
   loopback alone shows the code on the page, to a browser on the same
   machine.
-- **At least one approved device** must still be online with the
-  vault wrapped for password login. If you've lost every device, this
-  path can't re-derive your vault key — go to recovery codes instead.
+- **The browser must still hold its device key.** In another browser,
+  or after clearing site data, the page says that it doesn't have your
+  device key. No other device can do this step for you.
 
 Your recovery codes keep working after a reset, together with the new
 password. Resets made with versions before this was fixed broke them:
@@ -118,62 +120,56 @@ codes somewhere else, the banner stays until the phone signs in again.
 
 ## Recovery codes (last-device recovery)
 
-This is the flow for the day everything is gone and all you have is
-one of those eight codes you (hopefully) wrote down.
+This is the flow for the day every signed-in device is gone and you have
+your password and one of those eight codes.
 
 ### What will happen
 
-You will go through five steps:
-
-1. **Start.** Enter your email + one recovery code on the recovery
-   page.
-2. **Pass WebAuthn step-up, if applicable.** If you have any passkeys
-   registered, the server requires a passkey assertion at this point
-   before it will arm the session. This prevents a stolen recovery
-   code alone from authorising vault-material release.
+1. **Start.** Enter your email, password and one recovery code.
+2. **Pass the passkey check, if applicable.** If you have any passkeys
+   registered, the server requires one before it releases anything. This
+   prevents a stolen password and code from being enough.
 3. **Wait out the hold period.** Default is 24 hours. The server
    refuses to release vault material until that window expires. This
    exists so that if you're not the one running the flow, you
    (or an admin) have time to notice and cancel it.
-4. **Come back and complete.** After the hold, set a new password
-   and register the device you're on now.
-5. **Save your new recovery codes.** The server mints fresh codes as
-   part of completion and invalidates the one you just used. Write
-   them down again.
+4. **Come back and complete.** You have 48 hours after the hold ends.
+   Enter your password again; the server registers the device you're on.
+5. **Save your new recovery codes.** The server replaces all eight as
+   part of completion. Write them down.
+
+Recovery does not change your password. To change it, do so after you
+are back in.
 
 ### Running it
 
-1. On the sign-in screen, click **Forgot password?** → **I have a
-   recovery code**. Or go directly to `https://<your-host>/recovery`.
-2. Enter your email address and one recovery code. Click **Start
-   recovery**.
-3. If the code is valid, you'll see **"Recovery session started. Your
-   vault will be available in 24 hours."** and a timestamp for when
-   the material can be released. Write that timestamp down.
-4. If the server requires WebAuthn step-up (you had passkeys
-   registered before losing your devices, and you still have one of
-   those passkeys available — e.g. a YubiKey — or access to one of
-   the platform authenticators you registered), complete the passkey
-   prompt now. The session's hold timer is already running; step-up
-   just clears the WebAuthn gate.
-5. **Close the browser and wait.** The recovery page in the same
-   browser remembers the recovery and shows when the hold ends.
-6. Once the hold passes, come back and enter your password. In another
-   browser, or if the browser data was cleared, enter the email,
+1. On the web sign-in page, click **Recover account** (or go to
+   `https://<your-host>/recovery`). In the Android app, tap **Lost
+   access? Recover account** on the screen where you connect to the
+   server.
+2. Enter your email address, password and one recovery code, then click
+   **Recover Account**.
+3. If you have passkeys, you're asked for one now. A roaming
+   authenticator such as a YubiKey works; so does a platform
+   authenticator you registered and still have.
+4. The page shows **Recovery Hold Period** and the time after which your
+   account can be recovered. Write that time down.
+5. **Close the page and wait.** The same browser, or the Android app,
+   remembers the recovery.
+6. Once the hold passes, come back, enter your password and continue. In
+   another browser, or if the browser data was cleared, enter the email,
    password and **the same recovery code** again: it continues the
-   recovery that is already running, without restarting the hold. If
-   you have passkeys, you'll be asked for one again, and the first
-   browser has to do the same if you go back to it. You'll be prompted to set a new password and the
-   server will register the device you're using now.
+   recovery that is already running, without restarting the hold. If you
+   have passkeys, you'll be asked for one again, and the first browser
+   has to do the same if you go back to it.
 7. On completion you'll see **eight new recovery codes.** Write them
-   down immediately. The old code you just used is burnt, and if you
-   had seven other codes from before, those are burnt too.
+   down immediately. All the old ones stop working.
 
 ### Rate limits
 
-You can start at most **3 recovery attempts per email per hour**.
-Past that the endpoint returns HTTP 429 and you wait. This is a
-brute-force defence on the recovery-code space.
+Three wrong recovery codes for one email within an hour, or five wrong
+passwords for one email from one address within 15 minutes, and the server answers
+HTTP 429 until the time has passed.
 
 ### "It's been 24 hours and still pending"
 
@@ -199,7 +195,7 @@ it anyway and investigate.
 ## WebAuthn step-up
 
 If you had passkeys registered before losing your devices, the server
-requires a passkey assertion to arm the recovery session. This
+requires a passkey assertion before it releases anything. This
 matters when:
 
 - You used a **roaming authenticator** (YubiKey, cross-device passkey
@@ -227,21 +223,28 @@ After a successful recovery, do this in order:
    server the listed devices should no longer be allowed to sync even
    if they turn up later.
 3. **Decide about passkeys.** Any passkeys on lost devices should be
-   revoked from **Settings → Passkeys**. If the passkey was on a
+   revoked under **Settings → Account → Passkeys & Security Keys**. If the passkey was on a
    roaming authenticator you still hold, it's still valid and worth
    keeping.
-4. **Check the audit log.** **Settings → Audit** shows
-   `recovery_code_redeemed` and `recovery_completed` events for the
-   flow you just finished, plus a new-device login. Confirm they
-   match what you did.
+4. **Check the audit log.** **Settings → Audit** shows the
+   **Recovery Code Redeemed** and **Recovery Completed** events for the
+   flow you just finished. Confirm they match what you did.
 
-## Worst case: no codes, no devices
+## Worst case: nothing left that opens the vault
 
-There's no way out. This is not a limitation we can paper over — the
-server stores only ciphertext, and the ciphertext can only be
-decrypted by someone holding either a password-wrapped envelope, a
-device-wrapped envelope, or a recovery-code-wrapped envelope. Without
-any of those, the vault's contents are information-theoretically lost.
+This applies if you have lost your devices and your recovery codes, or
+if you have forgotten your password and have no browser you signed in
+with before, with or without codes.
+
+**First check your phone.** If the Android app still unlocks with your
+fingerprint or face, unlock it and export your accounts from the
+settings. That needs no password.
+
+Otherwise there's no way out. This is not a limitation we can paper over — the
+server stores only ciphertext, and opening it takes your password or a
+device that was signed in. A recovery code only gets the server to hand
+over the data that your password opens. Without either, the vault's
+contents are lost.
 
 No admin can help. Any backdoor would be a zero-knowledge violation
 and would make PsTotp pointless.
@@ -260,7 +263,6 @@ around not hitting this again.
 - [`docs/ADMIN.md`](ADMIN.md) — admin-facing handling of recovery
   sessions (canceling, audit-trail interpretation).
 - [`docs/TROUBLESHOOTING.md`](TROUBLESHOOTING.md) — symptom lookup for
-  "recovery code rejected", "session expired mid-flow", "after
-  recovery, other devices can't decrypt".
+  "recovery code rejected", "session expired mid-flow".
 - [`SECURITY.md`](../SECURITY.md) — threat model and why the worst
   case exists.

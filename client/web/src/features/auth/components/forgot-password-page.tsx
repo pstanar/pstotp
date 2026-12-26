@@ -222,7 +222,7 @@ export function ForgotPasswordPage() {
             This browser doesn't have your device key. Password reset requires the same browser you previously logged in from.
           </div>
           <p className="text-muted-foreground text-sm">
-            If you have recovery codes, you can use account recovery instead.
+            If you do remember your password and have a recovery code, you can use account recovery.
           </p>
           <Link to="/recovery">
             <Button variant="secondary" className="w-full">Go to Account Recovery</Button>

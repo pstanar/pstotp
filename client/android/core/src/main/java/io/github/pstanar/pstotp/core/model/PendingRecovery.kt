@@ -4,8 +4,8 @@ import org.json.JSONObject
 import java.time.Instant
 
 /**
- * An account recovery that has been started and is waiting out the server's hold period (24 h by default, and the
- * session lives for 72 h). It is saved so that leaving the screen, rotating the device or losing the process does
+ * An account recovery that has been started and is waiting out the server's hold period (24 h by default, and there
+ * are 48 h after it to finish). It is saved so that leaving the screen, rotating the device or losing the process does
  * not lose the session: the server refuses a second redeem while one is active, so without it the user could
  * neither resume nor start again until it expired.
  *
