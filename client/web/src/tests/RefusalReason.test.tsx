@@ -23,7 +23,7 @@ describe("a change the server refuses", () => {
   beforeEach(() => {
     cleanup();
     useAuthStore.getState().login({ userId: "u", email: "a@example.com", deviceId: "d", deviceStatus: "approved", role: null });
-    useVaultStore.getState().setVaultKey(new Uint8Array(32));
+    useVaultStore.getState().setVaultKey(new Uint8Array(32).fill(7));
     mocks.changePassword.mockRejectedValue(refusal);
     mocks.regenerate.mockRejectedValue(refusal);
   });

@@ -1,4 +1,4 @@
-import { aesGcmEncrypt, deriveRecoveryUnlockKey, toBase64 } from "@/lib/crypto";
+import { deriveRecoveryUnlockKey, toBase64, wrapVaultKey } from "@/lib/crypto";
 import type { Envelope } from "@/types/api-types";
 
 /**
@@ -8,6 +8,6 @@ import type { Envelope } from "@/types/api-types";
  */
 export async function buildRecoveryEnvelope(authKey: Uint8Array, vaultKey: Uint8Array): Promise<Envelope> {
   const recoveryUnlockKey = await deriveRecoveryUnlockKey(authKey);
-  const { ciphertext, nonce } = await aesGcmEncrypt(recoveryUnlockKey, vaultKey);
+  const { ciphertext, nonce } = await wrapVaultKey(recoveryUnlockKey, vaultKey);
   return { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce), version: 1 };
 }

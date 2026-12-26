@@ -44,7 +44,7 @@ describe("RecoveryOutdatedNotice", () => {
 
   it("goes away once the codes are regenerated", async () => {
     useAuthStore.getState().login({ ...SESSION, recoveryOutdated: true });
-    useVaultStore.getState().setVaultKey(new Uint8Array(32));
+    useVaultStore.getState().setVaultKey(new Uint8Array(32).fill(7));
     render(<><RecoveryOutdatedNotice /><RecoveryManagement /></>);
     expect(notice()).not.toBeNull();
 
@@ -58,7 +58,7 @@ describe("RecoveryOutdatedNotice", () => {
 
   it("goes away once the password is changed", { timeout: 30_000 }, async () => {
     useAuthStore.getState().login({ ...SESSION, recoveryOutdated: true });
-    useVaultStore.getState().setVaultKey(new Uint8Array(32));
+    useVaultStore.getState().setVaultKey(new Uint8Array(32).fill(7));
     render(<><RecoveryOutdatedNotice /><ChangePasswordForm /></>);
 
     await userEvent.type(screen.getByLabelText("Current Password"), "Old-Passw0rd-2026");

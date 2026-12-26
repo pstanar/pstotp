@@ -10,7 +10,7 @@ import {
   derivePasswordAuthKey,
   derivePasswordVerifier,
   derivePasswordEnvelopeKey,
-  aesGcmEncrypt,
+  wrapVaultKey,
   generateSalt,
   generateVaultKey,
   packEcdhDeviceEnvelope,
@@ -73,7 +73,7 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
     const envelopeKey = await derivePasswordEnvelopeKey(passwordAuthKey);
 
     setStatus("registering");
-    const pwEnvelope = await aesGcmEncrypt(envelopeKey, vaultKey);
+    const pwEnvelope = await wrapVaultKey(envelopeKey, vaultKey);
     const devEnvelope = await packEcdhDeviceEnvelope(vaultKey, keyPair.publicKey);
     // Recovery envelope encrypted with password-derived key so recovery
     // can decrypt using the same password (proven via step-up auth)
