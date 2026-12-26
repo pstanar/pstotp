@@ -58,7 +58,8 @@ internal object ExternalImports {
         // The Google export encodes data with standard base64 but often URL-encodes the padding characters. Only
         // the %XX escapes are decoded: URLDecoder would also turn a literal "+" (a valid base64 digit) into a
         // space, which breaks a hand-edited or re-encoded URI.
-        val b64 = URLDecoder.decode(dataParam.replace("+", "%2B"), Charsets.UTF_8)
+        // The overload that takes a Charset needs Android 13.
+        val b64 = URLDecoder.decode(dataParam.replace("+", "%2B"), "UTF-8")
         val payload = Base64.getDecoder().decode(b64)
         return parseMigrationPayload(payload)
     }
