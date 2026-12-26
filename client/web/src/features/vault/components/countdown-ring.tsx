@@ -11,7 +11,9 @@ interface CountdownRingProps {
 
 export function CountdownRing({ period, size, radius, strokeWidth = 2.5, children }: CountdownRingProps) {
   const epoch = useTotpClock();
-  const timeLeft = getTimeLeft(epoch, period);
+  // A stored entry can have any period. Without a usable one the ring stands still.
+  const ticking = period > 0;
+  const timeLeft = ticking ? getTimeLeft(epoch, period) : 0;
   const circumference = 2 * Math.PI * radius;
   const circleRef = useRef<SVGCircleElement>(null);
   const lastPeriodStart = useRef(-1);
@@ -19,7 +21,7 @@ export function CountdownRing({ period, size, radius, strokeWidth = 2.5, childre
   // Sync animation only at period boundaries or on mount
   useEffect(() => {
     const el = circleRef.current;
-    if (!el) return;
+    if (!el || !ticking) return;
 
     const periodStart = Math.floor(epoch / period) * period;
     if (periodStart === lastPeriodStart.current) return;
@@ -34,9 +36,9 @@ export function CountdownRing({ period, size, radius, strokeWidth = 2.5, childre
     // stroke-dashoffset, which is expensive and pointless for a 1 Hz countdown.
     el.style.animation = `countdown-ring ${period}s steps(${period}) infinite`;
     el.style.animationDelay = `-${elapsed}s`;
-  }, [epoch, period]);
+  }, [epoch, period, ticking]);
 
-  const isUrgent = timeLeft <= 5;
+  const isUrgent = ticking && timeLeft <= 5;
   const cx = size / 2;
   const cy = size / 2;
 

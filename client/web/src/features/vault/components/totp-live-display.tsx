@@ -34,7 +34,7 @@ export function TotpLiveDisplay({
   liveRef,
   showNextCode,
 }: TotpLiveDisplayProps) {
-  const { code, nextCode, timeLeft } = useTotpCode(secret, algorithm, digits, period);
+  const { code, nextCode, timeLeft, failed } = useTotpCode(secret, algorithm, digits, period);
   // useLayoutEffect (vs useEffect) runs synchronously after DOM mutation,
   // before the browser paints. That keeps the "copy exactly what's on
   // screen" guarantee — a click right after a period boundary still sees
@@ -45,6 +45,7 @@ export function TotpLiveDisplay({
   const mid = Math.ceil(code.length / 2);
   const previewVisible = Boolean(showNextCode) && timeLeft <= 10 && nextCode.length > 0;
   const nextMid = nextCode.length > 0 ? Math.ceil(nextCode.length / 2) : 0;
+  if (failed) return <span className="text-destructive text-sm font-medium">Can't generate code</span>;
   return (
     <div className="flex flex-col items-end">
       <div className="flex items-baseline gap-2">

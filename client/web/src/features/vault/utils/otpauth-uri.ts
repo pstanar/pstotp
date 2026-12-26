@@ -1,4 +1,5 @@
 import type { VaultEntryPlaintext } from "@/types/vault-types";
+import { normalizeSecret } from "./base32";
 
 /**
  * The label to write for an entry. Normally just the account name (the issuer travels in the `issuer` parameter).
@@ -18,7 +19,7 @@ export function buildOtpauthUri(entry: VaultEntryPlaintext): string {
   const label = encodeURIComponent(otpauthLabel(entry));
 
   const params = new URLSearchParams();
-  params.set("secret", entry.secret);
+  params.set("secret", normalizeSecret(entry.secret));
   if (entry.issuer) params.set("issuer", entry.issuer);
   params.set("algorithm", entry.algorithm || "SHA1");
   params.set("digits", String(entry.digits || 6));

@@ -11,7 +11,7 @@ interface TotpGridDetailProps {
 }
 
 export function TotpGridDetail({ entry }: TotpGridDetailProps) {
-  const { code, nextCode, timeLeft } = useTotpCode(entry.secret, entry.algorithm, entry.digits, entry.period);
+  const { code, nextCode, timeLeft, failed } = useTotpCode(entry.secret, entry.algorithm, entry.digits, entry.period);
   const [copied, setCopied] = useState(false);
   const showNextCode = useSettingsStore((s) => s.showNextCode);
   const { toast } = useToast();
@@ -29,6 +29,16 @@ export function TotpGridDetail({ entry }: TotpGridDetailProps) {
 
   const previewVisible = showNextCode && timeLeft <= 10 && nextCode.length > 0;
   const nextMid = nextCode.length > 0 ? Math.ceil(nextCode.length / 2) : 0;
+
+  if (failed) {
+    return (
+      <div className="border-border mb-4 flex flex-col items-center rounded-lg border py-6">
+        <EntryIcon icon={entry.icon} issuer={entry.issuer} size="lg" />
+        <p className="mt-2 text-sm font-semibold text-muted-foreground">{entry.issuer}</p>
+        <p className="text-destructive mt-3 text-sm font-medium">Can't generate code</p>
+      </div>
+    );
+  }
 
   return (
     <div className="border-border mb-4 flex flex-col items-center rounded-lg border py-6">

@@ -11,12 +11,15 @@ import { useIconLibraryStore } from "@/stores/useIconLibraryStore";
 import type { IconInput } from "@/stores/useIconLibraryStore";
 import type { VaultEntry } from "@/types/vault-types";
 import { cn } from "@/lib/css-utils";
+import type { SkippedEntry } from "@/features/vault/utils/entry-validation";
 import { makeUniqueName } from "@/features/vault/utils/import-candidates";
 import type { ImportAction, ImportCandidate } from "@/features/vault/utils/import-candidates";
 
 interface ImportPreviewProps {
   /** What was found, already matched against the vault. */
   candidates: ImportCandidate[];
+  /** Accounts left out because no codes could be generated for them. */
+  skipped?: SkippedEntry[];
   /** Original pre-resize bytes of the icons in [candidates], keyed by data URL (for the icon library's hashes). */
   iconSourceBytes?: RefObject<Map<string, Uint8Array>>;
   /** Called after the import finished or was cancelled. */
@@ -27,7 +30,7 @@ interface ImportPreviewProps {
  * Shows what an import found, lets the user resolve duplicates, and saves the result. Used by the file import in
  * Settings and for a Google Authenticator migration QR code scanned in Add Account.
  */
-export function ImportPreview({ candidates: initial, iconSourceBytes, onFinished }: ImportPreviewProps) {
+export function ImportPreview({ candidates: initial, skipped = [], iconSourceBytes, onFinished }: ImportPreviewProps) {
   const { toast } = useToast();
   const entries = useVaultStore((s) => s.entries);
   const vaultKey = useVaultStore((s) => s.vaultKey);
@@ -147,6 +150,13 @@ export function ImportPreview({ candidates: initial, iconSourceBytes, onFinished
           </span>
         )}
       </p>
+
+      {skipped.length > 0 && (
+        <div className="text-destructive max-h-24 overflow-y-auto text-xs">
+          <p className="font-medium">{skipped.length} skipped:</p>
+          {skipped.map((s, i) => <p key={i}>{s.name}: {s.reason}</p>)}
+        </div>
+      )}
 
       {duplicates.length > 0 && (
         <div className="flex items-center gap-2 text-xs">

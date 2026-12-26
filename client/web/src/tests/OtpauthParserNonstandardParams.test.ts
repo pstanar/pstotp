@@ -23,7 +23,7 @@ describe("parseOtpauthUri - non-standard parameters", () => {
       parseOtpauthUri(
         "otpauth://totp/Test:user?secret=JBSWY3DPEHPK3PXP&digits=2",
       ),
-    ).toThrow("Unsupported digits");
+    ).toThrow("Digits must be");
   });
 
   it("rejects invalid period", () => {
@@ -31,6 +31,6 @@ describe("parseOtpauthUri - non-standard parameters", () => {
       parseOtpauthUri(
         "otpauth://totp/Test:user?secret=JBSWY3DPEHPK3PXP&period=0",
       ),
-    ).toThrow("Invalid period");
+    ).toThrow("Period must be");
   });
 });

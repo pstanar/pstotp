@@ -7,6 +7,7 @@ import { useInactivityLock } from "@/hooks/use-inactivity-lock";
 import { encryptEntry } from "@/features/vault/utils/vault-crypto";
 import { isWiped } from "@/lib/crypto";
 import { buildOtpauthUri } from "@/features/vault/utils/otpauth-uri";
+import { generateTotpOrNull } from "@/features/vault/utils/totp";
 import { upsertEntry, deleteEntry as deleteEntryApi, reorderEntries } from "@/features/vault/api/vault-api";
 import { getSystemInfo, shutdownServer, type SystemInfo } from "@/lib/system-api";
 import {
@@ -131,8 +132,11 @@ export function VaultPage() {
   const handleGridCopyCode = useCallback(async () => {
     const entry = entries.find((e) => e.id === gridMenuEntryId);
     if (!entry) return;
-    const { generateTotp } = await import("@/features/vault/utils/totp");
-    const code = generateTotp(entry.secret, entry.algorithm, entry.digits, entry.period);
+    const code = generateTotpOrNull(entry.secret, entry.algorithm, entry.digits, entry.period);
+    if (!code) {
+      toast("Can't generate a code for this account", "error");
+      return;
+    }
     await navigator.clipboard.writeText(code);
     recordUse(entry.id);
     toast("Code copied");
