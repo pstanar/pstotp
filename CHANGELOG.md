@@ -87,6 +87,7 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   this device's own vault key: the next sync could upload unreadable entries, and new recovery codes could not open the
   vault. The app now stores nothing until it has the account's vault key, and a sign-in that fails there no longer ends
   the earlier session.
+- Android 8 to 12: importing accounts from Google Authenticator crashed the app.
 - Android: an expired session was reported as "Incorrect password" on the recovery-code and change-password
   screens; both screens now also say so when the server throttles the request.
 

@@ -34,4 +34,4 @@ jobs:
       - uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5
 
       # assembleRelease is here because R8 only runs for release and nothing else builds it.
-      - run: ./gradlew testDebugUnitTest :core:test :app:assembleDebug :app:lintDebug :app:assembleRelease --no-daemon
+      - run: ./gradlew testDebugUnitTest :core:test :app:assembleDebug :core:lintDebug :app:lintDebug :app:assembleRelease --no-daemon
