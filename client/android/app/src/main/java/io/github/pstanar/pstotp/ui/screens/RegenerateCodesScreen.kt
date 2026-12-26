@@ -94,15 +94,20 @@ fun RegenerateCodesScreen(
 
                     Button(
                         onClick = {
-                            val vaultKey = vaultViewModel.getVaultKey()
-                            if (vaultKey == null) {
-                                error = "Vault is locked"
-                                return@Button
-                            }
                             step = 1; error = null
                             scope.launch {
                                 try {
-                                    codes = authViewModel.authService.regenerateRecoveryCodes(email, password, vaultKey)
+                                    val vaultKey = vaultViewModel.getVaultKey()
+                                    if (vaultKey == null) {
+                                        error = "Vault is locked"
+                                        step = 0
+                                        return@launch
+                                    }
+                                    codes = try {
+                                        authViewModel.authService.regenerateRecoveryCodes(email, password, vaultKey)
+                                    } finally {
+                                        vaultKey.fill(0)
+                                    }
                                     step = 2
                                 } catch (e: Exception) {
                                     error = when {

@@ -15,6 +15,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import kotlinx.coroutines.runBlocking
@@ -42,7 +43,8 @@ class PasswordLoginVaultKeyTest {
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val repository = VaultRepository(db)
     private val client = ApiClient("")
-    private val auth = AuthService(context, db, client, AuthApi(client))
+    private val session = VaultSession()
+    private val auth = AuthService(context, db, client, AuthApi(client), session)
 
     private val salt = KeyDerivation.generateSalt()
     private var passwordEnvelope: Envelope? = null
@@ -85,11 +87,12 @@ class PasswordLoginVaultKeyTest {
         val accountKey = KeyDerivation.generateVaultKey()
         passwordEnvelope = passwordEnvelope(PASSWORD, salt, accountKey)
         deviceEnvelopeKey = KeyDerivation.generateVaultKey()
-        val localKey = localVault()
+        localVault()
 
-        val result = login(localKey)
+        val result = login()
 
-        assertArrayEquals(accountKey, (result as LoginResult.Approved).serverVaultKey)
+        assertEquals(LoginResult.Approved, result)
+        assertArrayEquals(accountKey, session.begin().key)
         assertEquals("Bank", repository.getAllEntries(accountKey).single().issuer)
     }
 
@@ -113,11 +116,12 @@ class PasswordLoginVaultKeyTest {
         // Left over from an earlier session.
         SecureStore.setAll(context, mapOf(SecureStore.ACCESS_TOKEN to "old", SecureStore.REFRESH_TOKEN to "old"))
 
-        val result = login(localKey)
+        val result = login()
 
         assertTrue("expected a refusal, got $result", result is LoginResult.Error)
         assertEquals("Bank", repository.getAllEntries(localKey).single().issuer)
         assertArrayEquals(localKey, repository.unlockVault(LOCAL_PASSWORD))
+        assertArrayEquals(localKey, session.begin().key)
         // The refused session is left neither here nor on the server, and the earlier one is still stored.
         assertEquals("r", revokedRefreshToken)
         assertEquals("old", SecureStore.get(context, SecureStore.ACCESS_TOKEN))
@@ -129,11 +133,13 @@ class PasswordLoginVaultKeyTest {
     private suspend fun localVault(): ByteArray {
         val key = repository.setupPassword(LOCAL_PASSWORD)
         repository.addEntry(key, VaultEntryPlaintext("Bank", "me", "JBSWY3DPEHPK3PXP"))
+        session.begin().use { session.open(it, key) }
         return key
     }
 
-    private suspend fun login(localKey: ByteArray) =
-        auth.login("http://127.0.0.1:${server.port}/api", "a@example.com", PASSWORD, localKey)
+    private suspend fun login() = session.begin().use { ticket ->
+        auth.login("http://127.0.0.1:${server.port}/api", "a@example.com", PASSWORD, ticket)
+    }
 
     private fun loginResponse(): JSONObject {
         val envelopes = JSONObject()

@@ -138,10 +138,14 @@ fun DevicesScreen(
                             scope.launch {
                                 actionInProgress = true
                                 try {
-                                    val vaultKey = vaultViewModel.getVaultKey() ?: return@launch
                                     val pubKeyBytes = Base64.getDecoder().decode(device.devicePublicKey)
                                     val recipientPub = Ecdh.importPublicKey(pubKeyBytes)
-                                    val envelope = Ecdh.packDeviceEnvelope(vaultKey, recipientPub)
+                                    val vaultKey = vaultViewModel.getVaultKey() ?: return@launch
+                                    val envelope = try {
+                                        Ecdh.packDeviceEnvelope(vaultKey, recipientPub)
+                                    } finally {
+                                        vaultKey.fill(0)
+                                    }
                                     devicesApi.approveDevice(
                                         device.deviceId,
                                         device.approvalRequestId ?: device.deviceId,

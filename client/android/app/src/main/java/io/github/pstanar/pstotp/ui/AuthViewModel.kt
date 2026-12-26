@@ -3,6 +3,7 @@ package io.github.pstanar.pstotp.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.DevicesApi
@@ -21,6 +23,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.api.WebAuthnApi
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
@@ -50,7 +53,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val authApi = AuthApi(apiClient)
     private val vaultApi = VaultApi(apiClient)
-    val authService = AuthService(application, db, apiClient, authApi)
+    private val session = VaultSession.shared
+    val authService = AuthService(application, db, apiClient, authApi, session)
     val devicesApi = DevicesApi(apiClient)
     val iconLibraryApi = io.github.pstanar.pstotp.core.api.IconLibraryApi(apiClient)
     val syncService = SyncService(db, apiClient, vaultApi, repository)
@@ -100,42 +104,73 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Signs in with the password and moves the vault to the account's key. Locking the vault meanwhile cancels it.
+     *
+     * @param onAdopted runs once the account's key is in use, to show the vault again. The vault may be locked by then.
+     * @param onSuccess runs only if the vault is unlocked at the end.
+     */
     fun connect(
         serverUrl: String,
         email: String,
         password: String,
-        vaultKey: ByteArray,
-        unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
+        onAdopted: suspend () -> Unit,
         onSuccess: () -> Unit,
         onComplete: () -> Unit = {},
     ) {
-        _connectionState.value = ConnectionState.Connecting
-        _error.value = null
+        val ticket = session.begin()
+        if (ticket.key == null) {
+            ticket.close()
+            _error.value = UNLOCK_FIRST
+            onComplete()
+            return
+        }
+        val before = startConnecting()
 
         viewModelScope.launch {
             try {
-                when (val result = authService.login(serverUrl, email, password, vaultKey)) {
-                    is LoginResult.Approved -> {
-                        if (tryUnlockThenConnect(result.serverVaultKey, unlockVault, serverUrl, email)) {
-                            onSuccess()
-                        }
-                    }
+                when (val result = authService.login(serverUrl, email, password, ticket)) {
+                    is LoginResult.Approved -> finishConnecting(serverUrl, email, onAdopted, onSuccess)
                     is LoginResult.PendingApproval -> {
                         _connectionState.value = ConnectionState.PendingApproval
                         _error.value = "Device is pending approval from an existing device"
                     }
-                    is LoginResult.Error -> {
-                        _connectionState.value = ConnectionState.Error
-                        _error.value = result.message
-                    }
+                    is LoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {
-                _connectionState.value = ConnectionState.Error
-                _error.value = signInError(e, "Connection failed")
+                signInFailed(before, signInError(e, "Connection failed"))
             } finally {
+                ticket.close()
                 onComplete()
             }
         }
+    }
+
+    /** @return the state to go back to if the sign-in fails. */
+    private fun startConnecting(): ConnectionState {
+        val before = _connectionState.value
+        _connectionState.value = ConnectionState.Connecting
+        _error.value = null
+        return before
+    }
+
+    /** A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. */
+    private fun signInFailed(before: ConnectionState, message: String) {
+        _connectionState.value = if (before == ConnectionState.Connected) before else ConnectionState.Error
+        _error.value = message
+    }
+
+    /** The account's key and session are in use, whatever happens to the screen or the vault from here on. */
+    private suspend fun finishConnecting(
+        serverUrl: String,
+        email: String,
+        onAdopted: suspend () -> Unit,
+        onSuccess: () -> Unit,
+        onLocked: () -> Unit = {},
+    ) {
+        onAdopted()
+        markConnected(serverUrl, email)
+        if (session.isUnlocked.value) onSuccess() else onLocked()
     }
 
     /**
@@ -145,13 +180,14 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
      * when the session is now fully established.
      */
     private suspend fun tryUnlockThenConnect(
+        ticket: VaultSession.Ticket,
         serverVaultKey: ByteArray,
-        unlockVault: suspend (ByteArray) -> Unit,
+        unlockVault: suspend (VaultSession.Ticket, ByteArray) -> Unit,
         serverUrl: String,
         email: String,
     ): Boolean {
         try {
-            unlockVault(serverVaultKey)
+            unlockVault(ticket, serverVaultKey)
         } catch (e: Exception) {
             _connectionState.value = ConnectionState.Error
             _error.value = friendlyError(e, "Vault unlock failed")
@@ -160,14 +196,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { authService.logout() }
             return false
         }
-        _connectionState.value = ConnectionState.Connected
-        _serverUrl.value = serverUrl
-        _email.value = email
+        markConnected(serverUrl, email)
         return true
     }
 
-    /** The session a registration just opened: the screens show it as connected without waiting for a restart. */
-    fun markConnected(serverUrl: String, email: String) {
+    private fun markConnected(serverUrl: String, email: String) {
         _connectionState.value = ConnectionState.Connected
         _serverUrl.value = serverUrl
         _email.value = email
@@ -192,80 +225,81 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         email: String,
         ceremonyId: String,
         assertionResponseJson: String,
-        unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
+        unlockVault: suspend (ticket: VaultSession.Ticket, serverVaultKey: ByteArray) -> Unit,
         onSuccess: () -> Unit,
         onNeedPassword: (signIn: LoginCompleteResponse) -> Unit,
         onComplete: () -> Unit = {},
     ) {
-        _connectionState.value = ConnectionState.Connecting
-        _error.value = null
+        val ticket = session.begin()
+        val before = startConnecting()
 
         viewModelScope.launch {
             try {
                 when (val result = authService.passkeyLogin(serverUrl, email, assertionResponseJson, ceremonyId)) {
                     is PasskeyLoginResult.Approved -> {
-                        if (tryUnlockThenConnect(result.serverVaultKey, unlockVault, serverUrl, email)) {
-                            onSuccess()
+                        val connected = try {
+                            tryUnlockThenConnect(ticket, result.serverVaultKey, unlockVault, serverUrl, email)
+                        } finally {
+                            result.serverVaultKey.fill(0)
                         }
+                        if (connected) onSuccess()
                     }
                     is PasskeyLoginResult.NeedPassword -> {
-                        _connectionState.value = ConnectionState.Disconnected
+                        // Nothing is stored yet, so an earlier session still counts.
+                        _connectionState.value =
+                            if (before == ConnectionState.Connected) before else ConnectionState.Disconnected
                         onNeedPassword(result.signIn)
                     }
                     is PasskeyLoginResult.PendingApproval -> {
                         _connectionState.value = ConnectionState.PendingApproval
                         _error.value = "Device is pending approval from an existing device"
                     }
-                    is PasskeyLoginResult.Error -> {
-                        _connectionState.value = ConnectionState.Error
-                        _error.value = result.message
-                    }
+                    is PasskeyLoginResult.Adopted -> signInFailed(before, "Unexpected result")
+                    is PasskeyLoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {
-                _connectionState.value = ConnectionState.Error
-                _error.value = friendlyError(e, "Passkey login failed")
+                signInFailed(before, friendlyError(e, "Passkey login failed"))
             } finally {
+                ticket.close()
                 onComplete()
             }
         }
     }
 
+    /**
+     * Finishes a passkey sign-in that needs the password, as [connect] does. From a locked vault it also unlocks it.
+     *
+     * @param onSignInOver runs if there is nothing left to do with [signIn]: it was refused for good, or it succeeded but
+     *   the vault was locked again. The next password is for unlocking the vault.
+     */
     fun passkeyUnlockWithPassword(
         serverUrl: String,
         email: String,
         password: String,
         signIn: LoginCompleteResponse,
-        unlockVault: suspend (serverVaultKey: ByteArray) -> Unit,
+        onAdopted: suspend () -> Unit,
         onSuccess: () -> Unit,
+        onSignInOver: () -> Unit = {},
         onComplete: () -> Unit = {},
-        localVaultKey: ByteArray? = null,
     ) {
-        _connectionState.value = ConnectionState.Connecting
-        _error.value = null
+        val ticket = session.begin()
+        val before = startConnecting()
 
         viewModelScope.launch {
             try {
-                when (val result = authService.passkeyUnlockWithPassword(
-                    serverUrl, email, password, signIn, localVaultKey,
-                )) {
-                    is PasskeyLoginResult.Approved -> {
-                        if (tryUnlockThenConnect(result.serverVaultKey, unlockVault, serverUrl, email)) {
-                            onSuccess()
-                        }
-                    }
+                when (val result = authService.passkeyUnlockWithPassword(serverUrl, email, password, signIn, ticket)) {
+                    is PasskeyLoginResult.Adopted ->
+                        finishConnecting(serverUrl, email, onAdopted, onSuccess, onLocked = onSignInOver)
                     is PasskeyLoginResult.Error -> {
-                        _connectionState.value = ConnectionState.Error
-                        _error.value = result.message
+                        signInFailed(before, result.message)
+                        if (result.signInOver) onSignInOver()
                     }
-                    else -> {
-                        _connectionState.value = ConnectionState.Error
-                        _error.value = "Unexpected result"
-                    }
+                    else -> signInFailed(before, "Unexpected result")
                 }
             } catch (e: Exception) {
-                _connectionState.value = ConnectionState.Error
-                _error.value = signInError(e, "Password unlock failed")
+                signInFailed(before, signInError(e, "Password unlock failed"))
             } finally {
+                ticket.close()
                 onComplete()
             }
         }
@@ -345,6 +379,29 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Creates the account and moves the vault to its key. Once the request is sent, neither a lock nor cancelling the
+     * caller stops it, the update of the connection state included.
+     *
+     * @param onAdopted runs once the account's key is in use, to show the vault again. The vault may be locked by then.
+     * @return the recovery codes to show.
+     */
+    suspend fun register(
+        serverUrl: String,
+        email: String,
+        password: String,
+        registrationSessionId: String?,
+        onAdopted: suspend () -> Unit,
+    ): List<String> = session.begin().use { ticket ->
+        // Without the old key the accounts on this phone could not move, and the new account would exist all the same.
+        check(ticket.key != null) { UNLOCK_FIRST }
+        val result = authService.register(serverUrl, email, password, registrationSessionId, ticket)
+        withContext(NonCancellable) {
+            onAdopted()
+            markConnected(serverUrl.trimEnd('/'), email)
+        }
+        result.recoveryCodes
+    }
 
     // --- Recovery ---
 
@@ -397,14 +454,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 _connectionState.value = ConnectionState.Connected
                 _serverUrl.value = serverUrl
                 _email.value = email
-                // See comment on register(): the recovered vault key must
-                // be adopted by VaultViewModel via unlockWithKey or any
-                // subsequent sync/decrypt silently produces empty entries.
+                // The caller has to open the vault with the recovered key
+                // (VaultViewModel.unlockWithKey): it may differ from the one
+                // in memory, which can't read what the next sync brings.
                 onApproved(result.vaultKey)
             } catch (e: Exception) {
                 _error.value = e.message ?: "Recovery failed"
             }
         }
+    }
+
+    private companion object {
+        const val UNLOCK_FIRST = "Vault is locked. Unlock it first."
     }
 }
 

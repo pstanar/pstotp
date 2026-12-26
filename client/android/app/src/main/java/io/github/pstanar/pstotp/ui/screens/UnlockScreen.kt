@@ -84,6 +84,7 @@ fun UnlockScreen(
     val email by (authViewModel?.email?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf("") })
     val showPasskey = authViewModel != null
+        && !passkeyNeedsPassword
         && connectionState == ConnectionState.Connected
         && serverUrl.isNotBlank() && email.isNotBlank()
 
@@ -113,7 +114,7 @@ fun UnlockScreen(
                     email = email,
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
-                    unlockVault = { vaultKey -> viewModel.unlockWithKey(vaultKey) },
+                    unlockVault = viewModel::unlockWithKey,
                     onSuccess = {
                         authViewModel.syncNow()
                         onUnlocked()
@@ -226,11 +227,16 @@ fun UnlockScreen(
                     email = email,
                     password = password,
                     signIn = passkeySignIn!!,
-                    unlockVault = { vaultKey -> viewModel.unlockWithKey(vaultKey) },
+                    onAdopted = viewModel::reloadAfterKeyChange,
                     onSuccess = {
                         passkeySignIn = null
                         authViewModel.syncNow()
                         onUnlocked()
+                    },
+                    // Back to unlocking with this phone's own password.
+                    onSignInOver = {
+                        passkeySignIn = null
+                        password = ""
                     },
                     onComplete = { loading = false },
                 )

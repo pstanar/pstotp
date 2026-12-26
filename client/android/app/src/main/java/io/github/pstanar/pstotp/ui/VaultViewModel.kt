@@ -2,14 +2,12 @@ package io.github.pstanar.pstotp.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.pstanar.pstotp.core.api.IconLibraryApi
@@ -33,6 +31,9 @@ import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
 import io.github.pstanar.pstotp.core.repository.IconLibrarySync
 import io.github.pstanar.pstotp.core.repository.VaultKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.VaultLockedException
+import io.github.pstanar.pstotp.core.session.VaultSession
+import io.github.pstanar.pstotp.util.AppLifecycleObserver
 
 /**
  * Main ViewModel — holds vault state, handles setup/unlock/CRUD.
@@ -44,7 +45,8 @@ import io.github.pstanar.pstotp.core.repository.VaultRepository
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = VaultRepository(AppDatabase.getInstance(application))
-    private val iconLibraryRepo = IconLibraryRepository(AppDatabase.getInstance(application))
+    private val session = VaultSession.shared
+    private val iconLibraryRepo = IconLibraryRepository(AppDatabase.getInstance(application), session)
 
     /**
      * Optional IconLibraryApi — set by AuthViewModel once the session is
@@ -76,17 +78,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _usage = MutableStateFlow<Map<String, EntryUsageEntity>>(emptyMap())
     val usage: StateFlow<Map<String, EntryUsageEntity>> = _usage.asStateFlow()
 
-    private val _vaultKey = MutableStateFlow<ByteArray?>(null)
     /**
      * Reactive unlock state. Anyone who needs to react to lock() flipping
      * the vault closed (e.g. nav redirecting away from /vault on auto-lock)
      * collects this. Synchronous callers can still read `.value`.
      */
-    val isUnlocked: StateFlow<Boolean> = _vaultKey
-        .map { it != null }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val isUnlocked: StateFlow<Boolean> = session.isUnlocked
 
-    fun getVaultKey(): ByteArray? = _vaultKey.value
+    /** A copy of the vault key, or null when locked. The caller wipes it. */
+    fun getVaultKey(): ByteArray? = session.begin().use { it.key?.copyOf() }
+
+    /**
+     * Launches [block] with a ticket that is taken now and closed when [block] ends. So a lock from here on doesn't take
+     * the key away from it.
+     */
+    private fun launchWithTicket(block: suspend (VaultSession.Ticket) -> Unit) {
+        val ticket = session.begin()
+        viewModelScope.launch { ticket.use { block(it) } }
+    }
 
     private val _lockTimeoutMs = MutableStateFlow(SettingsKeys.DEFAULT_LOCK_TIMEOUT_MS)
     val lockTimeoutMs: StateFlow<Long> = _lockTimeoutMs.asStateFlow()
@@ -110,24 +119,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * encrypted with a different vault key — exactly the silent-drop class
      * of bug we've been chasing. Surface it via _error instead of swallowing.
      */
-    fun reloadEntries() {
-        val key = _vaultKey.value ?: return
-        viewModelScope.launch {
-            try {
-                _entries.value = repository.getAllEntries(key)
-            } catch (e: VaultKeyMismatchException) {
-                _error.value =
-                    "Vault key mismatch: ${e.failed} of ${e.total} entries could not be decrypted."
-            } catch (e: Exception) {
-                _error.value = "Failed to reload vault: ${e.message}"
-            }
+    fun reloadEntries() = launchWithTicket { ticket ->
+        val key = ticket.key ?: return@launchWithTicket
+        try {
+            _entries.value = repository.getAllEntries(key)
+        } catch (e: VaultKeyMismatchException) {
+            _error.value = keyMismatchMessage(e)
+        } catch (e: Exception) {
+            _error.value = "Failed to reload vault: ${e.message}"
         }
     }
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /**
+     * Belongs to the view model and not to the activity: after a rotation in the background it still knows since when the
+     * app was there, and once the screen is closed it no longer locks the shared session by this view model's timeout.
+     */
+    private val autoLock = AppLifecycleObserver(
+        onBackground = { /* timestamp recorded automatically */ },
+        onForeground = ::lockAfterTimeout,
+    )
+
+    private fun lockAfterTimeout() {
+        if (autoLock.getBackgroundDurationMs() > _lockTimeoutMs.value && isUnlocked.value) lock()
+    }
+
     init {
+        // Another screen may have left the shared session open. This one has no entries to show yet, and would pass for
+        // an empty vault.
+        session.lock()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(autoLock)
         viewModelScope.launch {
             _isSetUp.value = repository.isSetUp()
             _useSystemColors.value = repository.getSetting(SettingsKeys.USE_SYSTEM_COLORS) != "false"
@@ -240,9 +263,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * (last-write-wins per project policy).
      */
     fun refreshIconLibraryFromServer() {
-        val key = _vaultKey.value ?: return
         val api = iconLibraryApi ?: return
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            val key = ticket.key ?: return@launchWithTicket
             runCatching {
                 iconLibraryRepo.pushIfDirty(api, key)
                 val blob = iconLibraryRepo.pullFromServer(key, api)
@@ -258,16 +281,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         sourceBytes: ByteArray? = null,
         onError: (String) -> Unit = {},
     ) {
-        val key = _vaultKey.value ?: return
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            val key = ticket.key ?: return@launchWithTicket
             try {
                 if (!ensureIconLibraryAuthoritative(key)) {
                     onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launch
+                    return@launchWithTicket
                 }
                 // Repository de-dups on content and enforces the count/byte caps.
                 _libraryIcons.value =
-                    iconLibraryRepo.addIcon(key, _libraryIcons.value, label, dataUrl, sourceBytes, iconLibraryApi)
+                    iconLibraryRepo.addIcon(ticket, _libraryIcons.value, label, dataUrl, sourceBytes, iconLibraryApi)
             } catch (e: Exception) {
                 onError(e.message ?: "Could not save icon")
             }
@@ -275,15 +298,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeLibraryIcon(id: String, onError: (String) -> Unit = {}) {
-        val key = _vaultKey.value ?: return
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            val key = ticket.key ?: return@launchWithTicket
             try {
                 if (!ensureIconLibraryAuthoritative(key)) {
                     onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launch
+                    return@launchWithTicket
                 }
                 val next = _libraryIcons.value.filterNot { it.id == id }
-                val blob = iconLibraryRepo.save(key, next, iconLibraryApi)
+                val blob = iconLibraryRepo.save(ticket, next, iconLibraryApi)
                 _libraryIcons.value = blob.icons
             } catch (e: Exception) {
                 onError(e.message ?: "Could not remove icon")
@@ -292,17 +315,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renameLibraryIcon(id: String, label: String, onError: (String) -> Unit = {}) {
-        val key = _vaultKey.value ?: return
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            val key = ticket.key ?: return@launchWithTicket
             try {
                 if (!ensureIconLibraryAuthoritative(key)) {
                     onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launch
+                    return@launchWithTicket
                 }
                 val next = _libraryIcons.value.map {
                     if (it.id == id) it.copy(label = label.ifBlank { it.label }) else it
                 }
-                val blob = iconLibraryRepo.save(key, next, iconLibraryApi)
+                val blob = iconLibraryRepo.save(ticket, next, iconLibraryApi)
                 _libraryIcons.value = blob.icons
             } catch (e: Exception) {
                 onError(e.message ?: "Could not rename icon")
@@ -311,51 +334,86 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setupPassword(password: String, onComplete: () -> Unit) {
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
             try {
                 val vaultKey = repository.setupPassword(password)
-                _vaultKey.value = vaultKey
+                try {
+                    openSession(ticket, vaultKey)
+                } finally {
+                    vaultKey.fill(0)
+                    // Also when locked meanwhile: the password is stored, so the vault can be unlocked.
+                    _isSetUp.value = true
+                }
                 _entries.value = emptyList()
-                _isSetUp.value = true
                 onComplete()
             } catch (e: Exception) {
-                _error.value = "Setup failed: ${e.message}"
+                _error.value = failureMessage("Setup failed", e)
             }
         }
     }
 
     /**
-     * Shared tail for every unlock path. Decrypts entries BEFORE touching
-     * _vaultKey / _entries so a wrong-key failure (surfaced as
-     * VaultKeyMismatchException from repository.getAllEntries) doesn't leave
-     * the UI in a "unlocked with no entries" state. On any exception the
-     * error is set and state is untouched.
+     * @throws VaultLockedException if the vault was locked after the [ticket] was taken. It may have been opened again
+     * since, but with another key.
      */
-    private suspend fun completeUnlock(vaultKey: ByteArray) {
+    private fun openSession(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
+        if (session.open(ticket, vaultKey)) return
+        // Also refused when another unlock with the same key got there first. Then the vault is open, as asked.
+        val sameKey = session.begin().use { it.key?.contentEquals(vaultKey) == true }
+        if (!sameKey) throw VaultLockedException()
+    }
+
+    /**
+     * Shared tail for every unlock path. Reads the vault BEFORE opening the
+     * session, so a wrong-key failure (surfaced as VaultKeyMismatchException
+     * from repository.getAllEntries) doesn't leave the UI in a "unlocked with
+     * no entries" state, and a lock in the meantime is not undone. On any
+     * exception the state is untouched.
+     */
+    private suspend fun completeUnlock(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
         val entries = repository.getAllEntries(vaultKey)
-        _vaultKey.value = vaultKey
+        val icons = iconLibraryRepo.loadLocal(vaultKey).icons
+        openSession(ticket, vaultKey)
+        showVault(entries, icons)
+    }
+
+    private fun showVault(entries: List<VaultEntry>, icons: List<LibraryIcon>) {
         _entries.value = entries
         _error.value = null
         // Warm up the icon library from local storage so the picker is
         // populated without waiting on the network. Server pull is opt-in
         // via refreshIconLibraryFromServer() once connected — until then the
         // local cache is NOT authoritative for connected mutations.
-        _libraryIcons.value = iconLibraryRepo.loadLocal(vaultKey).icons
+        _libraryIcons.value = icons
         iconLibraryHydrated = false
     }
 
-    fun unlock(password: String, onSuccess: () -> Unit, onComplete: () -> Unit = {}) {
-        viewModelScope.launch {
+    fun unlock(password: String, onSuccess: () -> Unit, onComplete: () -> Unit = {}) =
+        unlockWith({ repository.unlockVault(password) }, "Incorrect password", "Unlock failed", onSuccess, onComplete)
+
+    /** @param readKey gives the vault key, or null if it was refused, which shows [refused]. */
+    private fun unlockWith(
+        readKey: suspend () -> ByteArray?,
+        refused: String,
+        failed: String,
+        onSuccess: () -> Unit,
+        onComplete: () -> Unit,
+    ) {
+        launchWithTicket { ticket ->
             try {
-                val vaultKey = repository.unlockVault(password)
+                val vaultKey = readKey()
                 if (vaultKey == null) {
-                    _error.value = "Incorrect password"
-                    return@launch
+                    _error.value = refused
+                    return@launchWithTicket
                 }
-                completeUnlock(vaultKey)
+                try {
+                    completeUnlock(ticket, vaultKey)
+                } finally {
+                    vaultKey.fill(0)
+                }
                 onSuccess()
             } catch (e: Exception) {
-                _error.value = "Unlock failed: ${e.message}"
+                _error.value = failureMessage(failed, e)
             } finally {
                 onComplete()
             }
@@ -363,31 +421,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lock() {
-        _vaultKey.value?.fill(0) // Zero out vault key
-        _vaultKey.value = null
+        session.lock()
         _entries.value = emptyList()
         _libraryIcons.value = emptyList()
         iconLibraryHydrated = false
     }
 
+    /** The session is shared, so without this its key would outlive the screens. */
+    override fun onCleared() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(autoLock)
+        lock()
+        super.onCleared()
+    }
+
     /**
-     * Unlock the vault with a key obtained out-of-band (server response from
-     * a password/passkey login, recovery, etc.). Suspending + throwing on
-     * failure so AuthViewModel can gate the "Connected" transition on actual
-     * successful decryption — see AuthViewModel.tryUnlockThenConnect.
+     * Unlock the vault with a key obtained out-of-band (a sign-in with only a
+     * passkey, recovery). Suspending + throwing on failure so AuthViewModel
+     * can gate the "Connected" transition on actual successful decryption —
+     * see AuthViewModel.tryUnlockThenConnect.
      */
-    suspend fun unlockWithKey(vaultKey: ByteArray) {
+    suspend fun unlockWithKey(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
         try {
-            completeUnlock(vaultKey)
+            completeUnlock(ticket, vaultKey)
         } catch (e: VaultKeyMismatchException) {
-            _error.value =
-                "Vault key mismatch: ${e.failed} of ${e.total} entries could not be decrypted."
+            _error.value = keyMismatchMessage(e)
             throw e
         } catch (e: Exception) {
-            _error.value = "Unlock failed: ${e.message}"
+            _error.value = failureMessage("Unlock failed", e)
             throw e
         }
     }
+
+    /**
+     * Shows the vault again after a sign-in or registration replaced its key. The session already has the new key; if
+     * it was locked meanwhile there is nothing to show.
+     */
+    suspend fun reloadAfterKeyChange(): Unit = session.begin().use { ticket ->
+        val key = ticket.key ?: return
+        // Even if reading fails: the library now belongs to an account whose copy hasn't been pulled.
+        iconLibraryHydrated = false
+        try {
+            val entries = repository.getAllEntries(key)
+            val icons = iconLibraryRepo.loadLocal(key).icons
+            if (session.isUnlocked.value) showVault(entries, icons)
+        } catch (e: VaultKeyMismatchException) {
+            _error.value = keyMismatchMessage(e)
+        } catch (e: Exception) {
+            _error.value = "Failed to reload vault: ${e.message}"
+        }
+    }
+
+    private fun keyMismatchMessage(e: VaultKeyMismatchException): String =
+        "Vault key mismatch: ${e.failed} of ${e.total} entries could not be decrypted."
+
+    /** A locked vault explains itself. */
+    private fun failureMessage(what: String, e: Exception): String? =
+        if (e is VaultLockedException) e.message else "$what: ${e.message}"
 
     // --- Biometric ---
 
@@ -415,23 +504,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         cipher: Cipher,
         onSuccess: () -> Unit,
         onComplete: () -> Unit = {},
-    ) {
-        viewModelScope.launch {
-            try {
-                val vaultKey = repository.unlockWithBiometric(cipher)
-                if (vaultKey == null) {
-                    _error.value = "Biometric unlock failed"
-                    return@launch
-                }
-                completeUnlock(vaultKey)
-                onSuccess()
-            } catch (e: Exception) {
-                _error.value = "Biometric unlock failed: ${e.message}"
-            } finally {
-                onComplete()
-            }
-        }
-    }
+    ) = unlockWith(
+        { repository.unlockWithBiometric(cipher) }, "Biometric unlock failed", "Biometric unlock failed", onSuccess, onComplete,
+    )
 
     /** Enable biometric: generate Keystore key, prompt for encrypt, store wrapped vault key. */
     fun getEnableBiometricCipher(): Cipher? {
@@ -446,18 +521,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Store the vault key wrapped by the authenticated encrypt cipher. */
     fun completeBiometricEnrollment(cipher: Cipher) {
-        val key = _vaultKey.value
-        if (key == null) {
-            _error.value = "Vault is locked"
-            return
-        }
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            if (ticket.key == null) {
+                _error.value = "Vault is locked"
+                return@launchWithTicket
+            }
             try {
-                repository.storeBiometricKey(cipher, key)
+                session.write(ticket) { key -> repository.storeBiometricKey(cipher, key) }
                 cachedBiometricIv = repository.getBiometricIv()
                 _isBiometricEnabled.value = true
             } catch (e: Exception) {
-                _error.value = "Failed to enable biometric: ${e.message}"
+                _error.value = failureMessage("Failed to enable biometric", e)
             }
         }
     }
@@ -471,37 +545,35 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addEntry(plaintext: VaultEntryPlaintext, onComplete: () -> Unit) {
-        val key = _vaultKey.value
-        if (key == null) {
-            _error.value = "Vault is locked"
-            return
-        }
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            if (ticket.key == null) {
+                _error.value = "Vault is locked"
+                return@launchWithTicket
+            }
             try {
-                val entry = repository.addEntry(key, plaintext)
+                val entry = session.write(ticket) { key -> repository.addEntry(key, plaintext) }
                 _entries.value = _entries.value + entry
                 onComplete()
                 onSyncNeeded?.invoke()
             } catch (e: Exception) {
-                _error.value = "Failed to add entry: ${e.message}"
+                _error.value = failureMessage("Failed to add entry", e)
             }
         }
     }
 
     fun updateEntry(entry: VaultEntry, onComplete: () -> Unit) {
-        val key = _vaultKey.value
-        if (key == null) {
-            _error.value = "Vault is locked"
-            return
-        }
-        viewModelScope.launch {
+        launchWithTicket { ticket ->
+            if (ticket.key == null) {
+                _error.value = "Vault is locked"
+                return@launchWithTicket
+            }
             try {
-                repository.updateEntry(key, entry)
+                session.write(ticket) { key -> repository.updateEntry(key, entry) }
                 _entries.value = _entries.value.map { if (it.id == entry.id) entry else it }
                 onComplete()
                 onSyncNeeded?.invoke()
             } catch (e: Exception) {
-                _error.value = "Failed to update entry: ${e.message}"
+                _error.value = failureMessage("Failed to update entry", e)
             }
         }
     }
@@ -534,7 +606,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 repository.reorderEntries(fullOrder)
                 onSyncNeeded?.invoke()
             } catch (_: Exception) {
-                _entries.value = repository.getAllEntries(_vaultKey.value ?: return@launch)
+                reloadEntries()
             }
         }
     }
@@ -707,54 +779,53 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * Overwrites update existing entries; add-copies create new entries with deduplicated names.
      */
     fun confirmImport(onComplete: (ImportSummary) -> Unit) {
-        val key = _vaultKey.value
-        val candidates = _importCandidates.value
-        if (key == null || candidates == null) return
-
-        viewModelScope.launch {
+        val candidates = _importCandidates.value ?: return
+        launchWithTicket { ticket ->
+            if (ticket.key == null) return@launchWithTicket
             try {
                 var imported = 0
                 val allEntries = _entries.value.toMutableList() // Track additions for name deduplication
                 // All or nothing: a failure part-way used to leave some accounts imported and report only
-                // "Import failed".
-                repository.inTransaction {
-                    for (candidate in candidates) {
-                        if (candidate.action == ImportAction.SKIP) continue
+                // "Import failed". Reading the result back is part of it, or a retry would add the accounts again.
+                _entries.value = session.write(ticket) { key ->
+                    repository.inTransaction {
+                        for (candidate in candidates) {
+                            if (candidate.action == ImportAction.SKIP) continue
 
-                        val match = candidate.existingMatch
-                        if (candidate.action == ImportAction.OVERWRITE && match != null) {
-                            val updated = match.copy(
-                                issuer = candidate.imported.issuer,
-                                accountName = candidate.imported.accountName,
-                                secret = candidate.imported.secret,
-                                algorithm = candidate.imported.algorithm,
-                                digits = candidate.imported.digits,
-                                period = candidate.imported.period,
-                                icon = candidate.imported.icon,
-                            )
-                            repository.updateEntry(key, updated)
-                        } else {
-                            val plaintext = if (match != null) {
-                                candidate.imported.copy(
-                                    accountName = ImportCandidate.makeUniqueName(
-                                        candidate.imported.accountName,
-                                        candidate.imported.issuer,
-                                        allEntries,
-                                    )
+                            val match = candidate.existingMatch
+                            if (candidate.action == ImportAction.OVERWRITE && match != null) {
+                                val updated = match.copy(
+                                    issuer = candidate.imported.issuer,
+                                    accountName = candidate.imported.accountName,
+                                    secret = candidate.imported.secret,
+                                    algorithm = candidate.imported.algorithm,
+                                    digits = candidate.imported.digits,
+                                    period = candidate.imported.period,
+                                    icon = candidate.imported.icon,
                                 )
+                                repository.updateEntry(key, updated)
                             } else {
-                                candidate.imported
+                                val plaintext = if (match != null) {
+                                    candidate.imported.copy(
+                                        accountName = ImportCandidate.makeUniqueName(
+                                            candidate.imported.accountName,
+                                            candidate.imported.issuer,
+                                            allEntries,
+                                        )
+                                    )
+                                } else {
+                                    candidate.imported
+                                }
+                                val entry = repository.addEntry(key, plaintext)
+                                allEntries.add(entry)
                             }
-                            val entry = repository.addEntry(key, plaintext)
-                            allEntries.add(entry)
+                            imported++
                         }
-                        imported++
+                        repository.getAllEntries(key)
                     }
                 }
 
-                _entries.value = repository.getAllEntries(key)
-
-                val iconResult = maybeAddImportedIconsToLibrary(key, candidates)
+                val iconResult = maybeAddImportedIconsToLibrary(ticket, candidates)
 
                 _importCandidates.value = null
                 onComplete(
@@ -767,7 +838,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 onSyncNeeded?.invoke()
             } catch (e: Exception) {
-                _error.value = "Import failed: ${e.message}"
+                _error.value = failureMessage("Import failed", e)
             }
         }
     }
@@ -778,10 +849,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * failure just yields a null result.
      */
     private suspend fun maybeAddImportedIconsToLibrary(
-        key: ByteArray,
+        ticket: VaultSession.Ticket,
         candidates: List<ImportCandidate>,
     ): IconLibraryRepository.BatchResult? {
         if (!_addIconsToLibrary.value) return null
+        val key = ticket.key ?: return null
         val seen = mutableSetOf<String>()
         val items = mutableListOf<IconLibraryRepository.IconInput>()
         for (c in candidates) {
@@ -804,7 +876,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         // Non-fatal — the entries are already imported.
         if (!ensureIconLibraryAuthoritative(key)) return null
         return runCatching {
-            val (icons, result) = iconLibraryRepo.addIconsBatch(key, _libraryIcons.value, items, iconLibraryApi)
+            val (icons, result) = iconLibraryRepo.addIconsBatch(ticket, _libraryIcons.value, items, iconLibraryApi)
             _libraryIcons.value = icons
             result
         }.getOrNull()
