@@ -6,6 +6,7 @@ import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import java.util.Base64
+import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import org.json.JSONObject
 
@@ -23,8 +24,10 @@ internal object FakeAuthServer {
             .put("kdf", JSONObject().put("algorithm", "argon2id").put("memoryMb", 64).put("iterations", 3)
                 .put("parallelism", 4).put("salt", base64(salt))))
 
-    fun passwordEnvelope(password: String, salt: ByteArray, vaultKey: ByteArray): Envelope =
-        EnvelopeHelper.encrypt(KeyDerivation.deriveEnvelopeKey(Argon2.hash(password, salt)), vaultKey)
+    fun passwordEnvelope(password: String, salt: ByteArray, vaultKey: ByteArray): Envelope {
+        val authKey = runBlocking { Argon2.hash(password, salt) }
+        return EnvelopeHelper.encrypt(KeyDerivation.deriveEnvelopeKey(authKey), vaultKey)
+    }
 
     /** [vaultKey] sealed to a device's public key, which anyone who knows that key can do. */
     fun deviceEnvelope(vaultKey: ByteArray, devicePublicKey: String): Envelope {

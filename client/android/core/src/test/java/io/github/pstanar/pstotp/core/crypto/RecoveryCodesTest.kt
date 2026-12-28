@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.crypto
 
 import io.github.pstanar.pstotp.core.model.api.Envelope
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -18,7 +19,7 @@ class RecoveryCodesTest {
     private val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     @Test
-    fun `a set has the fixed number of distinct codes of the fixed length and alphabet`() {
+    fun `a set has the fixed number of distinct codes of the fixed length and alphabet`() = runBlocking {
         val set = RecoveryCodes.generate(fakeHash)
 
         assertEquals(RecoveryCodes.COUNT, set.codes.size)
@@ -27,7 +28,7 @@ class RecoveryCodesTest {
     }
 
     @Test
-    fun `the dto carries the envelope and one hash per code under the set's own salt`() {
+    fun `the dto carries the envelope and one hash per code under the set's own salt`() = runBlocking {
         val set = RecoveryCodes.generate(fakeHash)
         val envelope = Envelope("ciphertext", "nonce", 1)
 
@@ -43,7 +44,7 @@ class RecoveryCodesTest {
     }
 
     @Test
-    fun `every set gets a fresh salt`() {
+    fun `every set gets a fresh salt`() = runBlocking {
         val a = RecoveryCodes.generate(fakeHash).toDto(Envelope("c", "n"))
         val b = RecoveryCodes.generate(fakeHash).toDto(Envelope("c", "n"))
 

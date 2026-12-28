@@ -16,7 +16,7 @@ object VaultKeyChange {
     }
 
     /** The encrypted icon library under a new vault key. */
-    fun reencryptIconLibrary(payload: ByteArray, oldKey: ByteArray, newKey: ByteArray): ByteArray =
+    suspend fun reencryptIconLibrary(payload: ByteArray, oldKey: ByteArray, newKey: ByteArray): ByteArray =
         IconLibraryCrypto.encrypt(newKey, IconLibraryCrypto.decrypt(oldKey, payload))
 
     /**

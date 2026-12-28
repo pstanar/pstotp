@@ -9,6 +9,7 @@ import io.github.pstanar.pstotp.FakeAuthServer.ok
 import io.github.pstanar.pstotp.FakeAuthServer.passwordEnvelope
 import io.github.pstanar.pstotp.ViewModelTests.app
 import io.github.pstanar.pstotp.ViewModelTests.clean
+import io.github.pstanar.pstotp.ViewModelTests.finish
 import io.github.pstanar.pstotp.ViewModelTests.onMain
 import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
@@ -378,6 +379,21 @@ class LockDuringConnectTest {
         assertEquals(codes, vault.recoveryCodesToSave.value)
     }
 
+    /** The screen can be left and opened again meanwhile. The server completes a recovery only once. */
+    @Test
+    fun aSecondRecoveryWaitsForTheFirst() = runBlocking {
+        answer.countDown()
+        val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
+
+        auth.viewModelScope.finish {
+            repeat(2) { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) }
+        }
+
+        assertEquals(1, requests.count { it == "/api/recovery/session/s/complete" })
+        assertEquals(ConnectionState.Connected, auth.connectionState.value)
+        assertNull(auth.error.value)
+    }
+
     @Test
     fun aLockedVaultIsNotRecovered() {
         onMain { vault.lock() }
@@ -480,7 +496,7 @@ class LockDuringConnectTest {
 
     private fun recover() {
         answer.countDown()
-        val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
+        val envelope = RecoveryEnvelope.build(runBlocking { Argon2.hash(PASSWORD, salt) }, accountKey)
         onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) }
     }
 

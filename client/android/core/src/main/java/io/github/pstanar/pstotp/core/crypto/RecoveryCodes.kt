@@ -35,7 +35,7 @@ object RecoveryCodes {
      * @param hash how a code is hashed; Argon2id in production. Injectable because Argon2 is a native library that
      *   JVM unit tests cannot load.
      */
-    fun generate(hash: (code: String, salt: ByteArray) -> ByteArray = Argon2::hashRecoveryCode): RecoveryCodeSet {
+    suspend fun generate(hash: suspend (code: String, salt: ByteArray) -> ByteArray = Argon2::hashRecoveryCode): RecoveryCodeSet {
         val salt = KeyDerivation.generateSalt()
         val codes = (1..COUNT).map { generateCode() }
         val hashes = codes.map { Base64.getEncoder().encodeToString(hash(it, salt)) }

@@ -113,6 +113,9 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   A single one was left out without a word before. They also no longer make registering or recovering an account fail after the server has finished it, which
   lost the new recovery codes. Damaged accounts are no longer uploaded when connecting.
 - Android: accounts without an account name or issuer, which older web imports could store, were not shown.
+- Android: the app froze while it created, unlocked, connected or recovered a vault, and while making or opening an
+  encrypted export. That work now runs in the background. An export that can't be written shows an error instead of
+  closing the app.
 - Android: nothing is synced until a sign-in is completely finished.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons

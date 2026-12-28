@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.crypto
 
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,14 +63,14 @@ class VaultKeyChangeTest {
     // --- icon library ---
 
     @Test
-    fun `the icon library moves to the new key intact`() {
+    fun `the icon library moves to the new key intact`() = runBlocking<Unit> {
         val blob = IconLibraryBlob(icons = emptyList())
         val encryptedLibrary = IconLibraryCrypto.encrypt(oldKey, blob)
 
         val moved = VaultKeyChange.reencryptIconLibrary(encryptedLibrary, oldKey, newKey)
 
         assertEquals(blob, IconLibraryCrypto.decrypt(newKey, moved))
-        assertThrows(Exception::class.java) { IconLibraryCrypto.decrypt(oldKey, moved) }
+        assertThrows(Exception::class.java) { runBlocking { IconLibraryCrypto.decrypt(oldKey, moved) } }
     }
 
     // --- biometric ---

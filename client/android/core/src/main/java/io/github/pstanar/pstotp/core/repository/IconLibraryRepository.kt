@@ -46,7 +46,7 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
         settingsDao.get(SettingsKeys.ICON_LIBRARY_CIPHERTEXT)?.ifEmpty { null }
 
     /** Throws if [vaultKey] can't read it. */
-    private fun decrypt(vaultKey: ByteArray, cipherB64: String): IconLibraryBlob {
+    private suspend fun decrypt(vaultKey: ByteArray, cipherB64: String): IconLibraryBlob {
         val blob = IconLibraryCrypto.decrypt(vaultKey, Base64.getDecoder().decode(cipherB64))
         // Backfill dataHash for legacy icons that predate content hashing
         // (in-memory; persisted on the next save). sourceHash can't be

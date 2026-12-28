@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.pstanar.pstotp.FakeAuthServer.ok
 import io.github.pstanar.pstotp.ViewModelTests.app
 import io.github.pstanar.pstotp.ViewModelTests.clean
+import io.github.pstanar.pstotp.ViewModelTests.finish
 import io.github.pstanar.pstotp.ViewModelTests.onMain
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.IconLibraryApi
@@ -108,6 +109,76 @@ class VaultKeyUseTest {
         assertFalse(vault.isUnlocked.value)
         assertTrue(vault.entries.value.isEmpty())
         assertEquals(1, entriesAfterUnlocking())
+    }
+
+    @Test
+    fun anExportSurvivesALock() = runBlocking {
+        vault.viewModelScope.finish { vault.addEntry(ACCOUNT) {} }
+        var file: String? = null
+
+        vault.viewModelScope.finish {
+            vault.exportVault("encrypted", PASSWORD, onReady = { file = it }, onFailed = {})
+            vault.lock()
+        }
+
+        assertEquals(listOf(ACCOUNT), VaultExport.importEncrypted(file!!, PASSWORD))
+    }
+
+    /** Otherwise the user would believe there is a backup. */
+    @Test
+    fun anExportThatCannotBeWrittenIsReported() = runBlocking {
+        val failures = mutableListOf<String>()
+
+        vault.viewModelScope.finish {
+            vault.exportVault("plain", null, onReady = { error("disk full") }, onFailed = failures::add)
+        }
+
+        assertEquals(listOf("Export failed: disk full"), failures)
+        assertNull(vault.error.value)
+    }
+
+    /** Decrypting a large vault takes a while, and what it read may be out of date by then. */
+    @Test
+    fun aReloadDoesNotUndoChangesMadeMeanwhile() = runBlocking {
+        val key = showLargeVault()
+
+        repeat(10) {
+            val removed = vault.entries.value.first().id
+            vault.viewModelScope.finish {
+                vault.reloadEntries()
+                vault.addEntry(ACCOUNT) {}
+                vault.deleteEntry(removed)
+            }
+            assertShowsWhatIsStored(key)
+        }
+    }
+
+    @Test
+    fun aReloadDoesNotUndoAReorderMadeMeanwhile() = runBlocking {
+        val key = showLargeVault()
+
+        repeat(10) {
+            val order = vault.entries.value.map { it.id }.reversed()
+            vault.viewModelScope.finish {
+                vault.reloadEntries()
+                vault.reorderEntries(order)
+            }
+            assertShowsWhatIsStored(key)
+        }
+    }
+
+    /** @return the vault key. */
+    private suspend fun showLargeVault(): ByteArray {
+        val key = vault.getVaultKey()!!
+        repository.inTransaction { repeat(300) { repository.addEntry(key, ACCOUNT) } }
+        vault.viewModelScope.finish { vault.reloadEntries() }
+        return key
+    }
+
+    /** Compared before the assertion, whose message would list hundreds of IDs. */
+    private suspend fun assertShowsWhatIsStored(key: ByteArray) {
+        val same = repository.getAllEntries(key).map { it.id } == vault.entries.value.map { it.id }
+        assertTrue("the list differs from what is stored", same)
     }
 
     /** Each open screen has its own copy of the accounts. */
@@ -478,12 +549,14 @@ class VaultKeyUseTest {
     }
 
     private fun encrypted(key: ByteArray, label: String): String =
-        FakeAuthServer.base64(IconLibraryCrypto.encrypt(key, IconLibraryBlob(version = 1, icons = listOf(icon(label)))))
+        FakeAuthServer.base64(
+            runBlocking { IconLibraryCrypto.encrypt(key, IconLibraryBlob(version = 1, icons = listOf(icon(label)))) },
+        )
 
     private fun icon(label: String) = LibraryIcon(label, label, "data:image/png;base64,BBBB", "2026-01-01T00:00:00Z")
 
     private fun labels(key: ByteArray, payload: String): List<String> =
-        IconLibraryCrypto.decrypt(key, Base64.getDecoder().decode(payload)).icons.map { it.label }
+        runBlocking { IconLibraryCrypto.decrypt(key, Base64.getDecoder().decode(payload)) }.icons.map { it.label }
 
     private suspend fun iconSettings(): List<String?> = listOf(
         SettingsKeys.ICON_LIBRARY_CIPHERTEXT, SettingsKeys.ICON_LIBRARY_SERVER_VERSION, SettingsKeys.ICON_LIBRARY_DIRTY,

@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -130,6 +132,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** Set by MainActivity: runs a sync and tells whether it worked. */
     var syncAndWait: (suspend () -> Boolean)? = null
 
+    /** Goes up when a change to the entries is stored, or shown if that comes first. Used on the main thread only. */
+    private var entryChanges = 0
+
+    /** How many new orders are on screen but not stored yet. */
+    private val unsavedOrders = MutableStateFlow(0)
+
+    /** Reads the vault again if an entry was changed meanwhile: showing the older state would undo the change on screen. */
+    private suspend fun readLatestVault(key: ByteArray): VaultContents {
+        while (true) {
+            unsavedOrders.first { it == 0 }
+            val before = entryChanges
+            val vault = repository.readVault(key)
+            if (entryChanges == before) return vault
+        }
+    }
+
     /**
      * Reload entries from the database (call after sync pulls new data).
      *
@@ -140,7 +158,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun reloadEntries() = launchWithTicket { ticket ->
         val key = ticket.key ?: return@launchWithTicket
         try {
-            val vault = repository.readVault(key)
+            val vault = readLatestVault(key)
             if (session.isUnlocked.value) showEntries(vault)
         } catch (e: VaultKeyMismatchException) {
             _error.value = keyMismatchMessage(e)
@@ -506,8 +524,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         try {
             // First: the user needs them even if the entries can't be read.
             showNewRecoveryCodes()
-            val vault = repository.readVault(key)
+            // Before the entries: nothing may come between reading and showing those.
             val icons = iconLibraryRepo.loadLocal(key).icons
+            val vault = readLatestVault(key)
             if (session.isUnlocked.value) showVault(vault, icons)
         } catch (e: VaultKeyMismatchException) {
             _error.value = keyMismatchMessage(e)
@@ -612,6 +631,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val entry = session.write(ticket) { key -> repository.addEntry(key, plaintext) }
+                entryChanges++
                 _entries.showIfUnlocked(_entries.value + entry)
                 onComplete()
                 onSyncNeeded?.invoke()
@@ -629,6 +649,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 session.write(ticket) { key -> repository.updateEntry(key, entry) }
+                entryChanges++
                 _entries.value = _entries.value.map { if (it.id == entry.id) entry else it }
                 onComplete()
                 onSyncNeeded?.invoke()
@@ -642,6 +663,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 repository.deleteEntry(id)
+                entryChanges++
                 _entries.value = _entries.value.filter { it.id != id }
                 onSyncNeeded?.invoke()
             } catch (e: Exception) {
@@ -666,6 +688,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 check(syncAndWait?.invoke() == true)
             }
             val vault = session.write(ticket) { key -> repository.deleteUnreadable(key, ids, onServer = connected) }
+            entryChanges++
             if (session.isUnlocked.value) showEntries(vault)
             onSyncNeeded?.invoke()
             true
@@ -684,12 +707,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val byId = _entries.value.associateBy { it.id }
         val fullOrder = EntryOrdering.reordered(_entries.value.map { it.id }, visibleNewOrder)
         _entries.value = fullOrder.mapNotNull { byId[it] }
+        entryChanges++
+        unsavedOrders.update { it + 1 }
         viewModelScope.launch {
             try {
                 repository.reorderEntries(fullOrder)
                 onSyncNeeded?.invoke()
             } catch (_: Exception) {
                 reloadEntries()
+            } finally {
+                unsavedOrders.update { it - 1 }
             }
         }
     }
@@ -700,20 +727,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _error.value = null
     }
 
-    fun getExportData(format: String, password: String? = null): String? {
-        return try {
-            when (format) {
-                "encrypted" -> {
-                    if (password.isNullOrEmpty()) { _error.value = "Password required"; return null }
-                    VaultExport.exportEncrypted(_entries.value, password)
+    /**
+     * Makes an export file of the entries shown now; neither a lock nor leaving the screen stops it.
+     *
+     * @param onReady gets the file's content. If it throws, the export has failed.
+     * @param onFailed gets a message for the user.
+     */
+    fun exportVault(format: String, password: String?, onReady: (String) -> Unit, onFailed: (String) -> Unit) {
+        val entries = _entries.value
+        viewModelScope.launch {
+            try {
+                val content = when (format) {
+                    "encrypted" -> {
+                        if (password.isNullOrEmpty()) { onFailed("Password required"); return@launch }
+                        VaultExport.exportEncrypted(entries, password)
+                    }
+                    "plain" -> VaultExport.exportPlain(entries)
+                    "otpauth" -> VaultExport.exportOtpauthUris(entries)
+                    else -> return@launch
                 }
-                "plain" -> VaultExport.exportPlain(_entries.value)
-                "otpauth" -> VaultExport.exportOtpauthUris(_entries.value)
-                else -> null
+                onReady(content)
+            } catch (e: Exception) {
+                onFailed("Export failed: ${e.message}")
             }
-        } catch (e: Exception) {
-            _error.value = "Export failed: ${e.message}"
-            null
         }
     }
 
@@ -907,6 +943,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         repository.getAllEntries(key)
                     }
                 }
+                entryChanges++
                 _entries.showIfUnlocked(entries)
 
                 val iconResult = maybeAddImportedIconsToLibrary(ticket, candidates)

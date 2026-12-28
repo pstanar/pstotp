@@ -21,7 +21,7 @@ object VaultExport {
      * Export entries as encrypted JSON.
      * Format: { version, format, salt, ciphertext, nonce }
      */
-    fun exportEncrypted(entries: List<VaultEntry>, password: String): String {
+    suspend fun exportEncrypted(entries: List<VaultEntry>, password: String): String {
         val plainJson = entriesToJsonArray(entries).toString().toByteArray(Charsets.UTF_8)
 
         val salt = KeyDerivation.generateSalt()
@@ -133,7 +133,7 @@ object VaultExport {
     /**
      * Import encrypted export file with password.
      */
-    fun importEncrypted(content: String, password: String): List<VaultEntryPlaintext> {
+    suspend fun importEncrypted(content: String, password: String): List<VaultEntryPlaintext> {
         val json = JSONObject(content)
         val salt = Base64.getDecoder().decode(json.getString("salt"))
         val ciphertext = Base64.getDecoder().decode(json.getString("ciphertext"))

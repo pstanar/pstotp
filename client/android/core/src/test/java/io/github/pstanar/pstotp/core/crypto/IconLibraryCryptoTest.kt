@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.core.crypto
 
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
@@ -31,7 +32,7 @@ class IconLibraryCryptoTest {
     )
 
     @Test
-    fun `roundtrip preserves icons and version`() {
+    fun `roundtrip preserves icons and version`() = runBlocking {
         val key = randomKey()
         val encrypted = IconLibraryCrypto.encrypt(key, sample)
         val decrypted = IconLibraryCrypto.decrypt(key, encrypted)
@@ -43,7 +44,7 @@ class IconLibraryCryptoTest {
     }
 
     @Test
-    fun `fresh nonce every call — same input yields different ciphertext`() {
+    fun `fresh nonce every call — same input yields different ciphertext`() = runBlocking {
         val key = randomKey()
         val a = IconLibraryCrypto.encrypt(key, sample)
         val b = IconLibraryCrypto.encrypt(key, sample)
@@ -52,16 +53,16 @@ class IconLibraryCryptoTest {
     }
 
     @Test
-    fun `decrypt with wrong key fails the MAC`() {
+    fun `decrypt with wrong key fails the MAC`() = runBlocking<Unit> {
         val encrypted = IconLibraryCrypto.encrypt(randomKey(), sample)
         // Any javax.crypto failure is fine; Assert.assertThrows covers them all.
         assertThrows(Exception::class.java) {
-            IconLibraryCrypto.decrypt(randomKey(), encrypted)
+            runBlocking { IconLibraryCrypto.decrypt(randomKey(), encrypted) }
         }
     }
 
     @Test
-    fun `empty library roundtrips cleanly`() {
+    fun `empty library roundtrips cleanly`() = runBlocking {
         val key = randomKey()
         val empty = IconLibraryBlob(version = 1, icons = emptyList())
         val decrypted = IconLibraryCrypto.decrypt(key, IconLibraryCrypto.encrypt(key, empty))
