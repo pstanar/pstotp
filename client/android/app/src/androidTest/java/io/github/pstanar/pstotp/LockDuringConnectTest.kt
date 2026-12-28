@@ -74,6 +74,9 @@ class LockDuringConnectTest {
     private val uploading = CountDownLatch(1)
     private val uploadAnswer = CountDownLatch(1)
 
+    @Volatile private var holdLogout = false
+    private val logoutAnswer = CountDownLatch(1)
+
     @Volatile private var refuseRegeneration = false
 
     private val server = MockWebServer().apply {
@@ -100,6 +103,7 @@ class LockDuringConnectTest {
                         ok(JSONObject())
                     }
                     "/api/auth/logout" -> {
+                        if (holdLogout) logoutAnswer.await(30, TimeUnit.SECONDS)
                         revokedRefreshToken = JSONObject(request.body!!.utf8()).optString("refreshToken")
                         ok(JSONObject())
                     }
@@ -138,6 +142,7 @@ class LockDuringConnectTest {
     fun tearDown() {
         answer.countDown()
         uploadAnswer.countDown()
+        logoutAnswer.countDown()
         onMain {
             vault.viewModelScope.cancel()
             auth.viewModelScope.cancel()
@@ -402,6 +407,47 @@ class LockDuringConnectTest {
 
         assertEquals("Vault is locked. Unlock it first.", auth.error.value)
         assertTrue("was $requests", requests.isEmpty())
+    }
+
+    /** Otherwise the second window would go on with the tokens of the account that the app has left. */
+    @Test
+    fun aSignInInOneWindowCountsInAnother() {
+        lateinit var otherWindow: AuthViewModel
+        onMain { otherWindow = AuthViewModel(app) }
+
+        connectToTheEnd()
+
+        assertEquals("r", otherWindow.apiClient.refreshToken)
+        assertEquals(auth.apiClient.baseUrl, otherWindow.apiClient.baseUrl)
+        onMain { otherWindow.viewModelScope.cancel() }
+    }
+
+    @Test
+    fun aDisconnectShowsThatItIsUnderWay() {
+        connectToTheEnd()
+        holdLogout = true
+
+        onMain { repeat(2) { auth.disconnect() } }
+        until("the server is told") { "/api/auth/logout" in requests }
+        assertTrue(auth.disconnecting.value)
+        assertEquals(ConnectionState.Connected, auth.connectionState.value)
+        logoutAnswer.countDown()
+        until("the disconnect ends") { !auth.disconnecting.value }
+
+        assertEquals(ConnectionState.Disconnected, auth.connectionState.value)
+        assertEquals(1, requests.count { it == "/api/auth/logout" })
+    }
+
+    /** It may have stopped a sync of the account that the app stays with. */
+    @Test
+    fun aRefusedSignInIsFollowedByASync() {
+        connectToTheEnd()
+        fun synced() = requests.any { it.startsWith("/api/vault") }
+        assertFalse(synced())
+
+        finishPasskeySignIn("wrong")
+
+        until("the sync starts") { synced() }
     }
 
     @Test

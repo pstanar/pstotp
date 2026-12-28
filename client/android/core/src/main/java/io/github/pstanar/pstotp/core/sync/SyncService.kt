@@ -11,6 +11,7 @@ import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.db.VaultEntryEntity
 import io.github.pstanar.pstotp.core.model.api.VaultEntryUpsertResponse
+import io.github.pstanar.pstotp.core.session.AccountGate
 import java.util.Base64
 
 /**
@@ -25,6 +26,7 @@ class SyncService(
     private val apiClient: ApiClient,
     private val vaultApi: VaultApi,
     private val repository: io.github.pstanar.pstotp.core.repository.VaultRepository? = null,
+    private val gate: AccountGate = AccountGate.shared,
 ) {
     private val entryDao = db.vaultEntryDao()
     private val settingsDao = db.settingsDao()
@@ -34,22 +36,30 @@ class SyncService(
      * Push-before-pull avoids overwriting local changes with stale server data.
      *
      * Only while connected: a sign-in moves the vault to the account's key before it replaces an earlier account's
-     * tokens. A sync started in between would send entries under the new key to the earlier account.
-     * One that is already running then is not stopped.
+     * tokens. A sync started in between would send entries under the new key to the earlier account. One that is already
+     * running stops before its next request, and the sign-in waits for that (see [AccountGate]).
      */
-    suspend fun fullSync(): SyncResult {
+    suspend fun fullSync(): SyncResult = gate.work {
         val connected = settingsDao.get(SettingsKeys.MODE) == SettingsKeys.MODE_CONNECTED
-        if (!connected || !apiClient.hasTokens()) return SyncResult.NotConnected
+        if (!connected || !apiClient.hasTokens()) return@work SyncResult.NotConnected
 
-        return try {
+        try {
             val push = pushAllPending()
             val pulled = pullVault()
             SyncResult.Success(pulled, push.pushed, describe(push.refused))
+        } catch (_: AccountChangingException) {
+            SyncResult.Stopped
         } catch (_: SessionExpiredException) {
             SyncResult.SessionExpired
         } catch (e: Exception) {
             SyncResult.Error(e.message ?: "Sync failed")
         }
+    }
+
+    private class AccountChangingException : Exception()
+
+    private fun stopIfAccountChanges() {
+        if (gate.isChanging) throw AccountChangingException()
     }
 
     private class PushResult(val pushed: Int, val refused: List<ApiException>)
@@ -64,7 +74,8 @@ class SyncService(
      * Pull vault entries from the server and merge into the local database.
      * Returns the number of entries pulled.
      */
-    suspend fun pullVault(): Int {
+    private suspend fun pullVault(): Int {
+        stopIfAccountChanges()
         val response = vaultApi.fetchVault()
         val localEntries = entryDao.getAllIncludingDeleted().associateBy { it.id }
 
@@ -136,6 +147,7 @@ class SyncService(
         var pushed = 0
 
         for (entity in pending) {
+            stopIfAccountChanges()
             try {
                 if (pushEntry(entity)) pushed++
             } catch (e: ApiException) {
@@ -147,6 +159,7 @@ class SyncService(
         // Push sort order if entries were pushed or reorder is pending
         val reorderPending = repository?.isPendingReorder() == true
         if (pushed > 0 || reorderPending) {
+            stopIfAccountChanges()
             val allLocal = entryDao.getAll()
             vaultApi.reorderEntries(allLocal.map { it.id })
             repository?.clearPendingReorder()
@@ -202,6 +215,7 @@ class SyncService(
     } catch (e: ConflictException) {
         val serverVersion = e.currentVersion
         if (serverVersion == null || serverVersion >= entity.entryVersion) throw e
+        stopIfAccountChanges()
         vaultApi.upsertEntry(entity.id, payload, serverVersion)
     }
 
@@ -216,5 +230,7 @@ sealed class SyncResult {
     data class Success(val pulled: Int, val pushed: Int = 0, val failure: String? = null) : SyncResult()
     data class Error(val message: String) : SyncResult()
     data object NotConnected : SyncResult()
+    /** The account is changing. What was not synced yet stays pending. */
+    data object Stopped : SyncResult()
     data object SessionExpired : SyncResult()
 }

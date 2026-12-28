@@ -1,5 +1,6 @@
 package io.github.pstanar.pstotp.core.repository
 
+import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.api.ApiException
 import io.github.pstanar.pstotp.core.api.IconLibraryApi
 import io.github.pstanar.pstotp.core.crypto.IconLibraryCrypto
@@ -9,6 +10,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.MAX_LIBRARY_ICONS
+import io.github.pstanar.pstotp.core.session.AccountGate
 import io.github.pstanar.pstotp.core.session.VaultSession
 import java.util.Base64
 import java.util.UUID
@@ -18,14 +20,18 @@ import java.util.UUID
  *   - Blob persists in SettingsDao as ciphertext so the on-disk shape
  *     matches what's on the server (same AEAD, same AD, same bytes).
  *   - In standalone mode the library lives only on this device.
- *   - In connected mode every mutation writes through to the server via
- *     [pushIfDirty]. If the server is unreachable the local change
- *     sticks and a dirty flag is set; next successful push catches up.
+ *   - In connected mode the caller uploads every mutation with [push]
+ *     after storing it. If the server is unreachable the library stays
+ *     dirty, and the next successful push catches up.
  *   - On sign-in / sync the caller invokes [pullFromServer] to adopt
  *     the server's copy; any local unpushed changes can be pushed
  *     afterwards (last-write-wins per project policy).
  */
-class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) {
+class IconLibraryRepository(
+    private val db: AppDatabase,
+    private val session: VaultSession,
+    private val gate: AccountGate = AccountGate.shared,
+) {
 
     private val settingsDao = db.settingsDao()
 
@@ -84,39 +90,44 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
 
     /**
      * Encrypt [icons] and write the ciphertext to local settings,
-     * marking the library dirty. If [api] is supplied, push to the
-     * server immediately; on 409 refetch + retry once, matching the
-     * web client's last-write-wins policy. Returns the updated blob
-     * after the operation.
+     * marking the library dirty. While connected, [push] comes next.
      *
-     * The local part is a [VaultSession.write], so don't call this from
-     * one. The push comes after it, unless the vault key was replaced
-     * since the [ticket]: then [icons] may lack what the new account
-     * already has. The library stays dirty and the next [pushIfDirty]
-     * brings the two together.
+     * This is a [VaultSession.write], so don't call it from one.
      */
     suspend fun save(
         ticket: VaultSession.Ticket,
         icons: List<LibraryIcon>,
-        api: IconLibraryApi? = null,
     ): IconLibraryBlob {
         val blob = IconLibraryBlob(version = 1, icons = icons)
-        var sameKey = false
-        val payloadB64 = session.write(ticket) { key ->
-            sameKey = ticket.key?.contentEquals(key) == true
+        session.write(ticket) { key ->
             val encrypted = Base64.getEncoder().encodeToString(IconLibraryCrypto.encrypt(key, blob))
-            settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, encrypted))
-            settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
-            encrypted
-        }
-
-        if (api != null && sameKey) {
-            runCatching { pushCiphertext(api, payloadB64) }
-                // Push failure (network, 5xx, etc.) — local stays dirty, next
-                // successful push catches up. Don't throw: the mutation still
-                // succeeded locally from the user's point of view.
+            db.withTransaction {
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, encrypted))
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "true"))
+            }
         }
         return blob
+    }
+
+    /**
+     * Upload what [save] stored, or a later version of it; on 409 refetch
+     * + retry once, matching the web client's last-write-wins policy.
+     * Doesn't throw: if it fails, the library stays dirty and the next
+     * successful push catches up.
+     *
+     * Does nothing if the vault key was replaced since the [ticket]: then
+     * the library may lack what the new account already has. It stays dirty,
+     * and the next [pushIfDirty] brings the two together.
+     */
+    suspend fun push(ticket: VaultSession.Ticket, api: IconLibraryApi) {
+        runCatching {
+            gate.work {
+                // Asked only here: the account may have changed while this waited.
+                val sameKey = session.write(ticket) { key -> ticket.key.contentEquals(key) }
+                if (!sameKey || !hasUnpushedChanges()) return@work
+                localCiphertext()?.let { pushCiphertext(api, it) }
+            }
+        }
     }
 
     /**
@@ -128,18 +139,18 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
      * would then save and push over the real one. Only a local library that
      * is lost for good (see [decryptLocal]) counts as empty.
      */
-    suspend fun pullFromServer(vaultKey: ByteArray, api: IconLibraryApi): IconLibraryBlob {
+    suspend fun pullFromServer(vaultKey: ByteArray, api: IconLibraryApi): IconLibraryBlob = gate.work {
         val response = api.fetch()
         if (response.version == 0 || response.encryptedPayload.isEmpty()) {
             // Server has nothing yet — if we have local content, leave it
             // alone (it'll get pushed next save); otherwise just return empty.
-            return localCiphertext()?.let { decryptLocal(vaultKey, it) } ?: IconLibraryBlob()
+            return@work localCiphertext()?.let { decryptLocal(vaultKey, it) } ?: IconLibraryBlob()
         }
         val blob = decrypt(vaultKey, response.encryptedPayload)
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, response.encryptedPayload))
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, response.version.toString()))
         settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
-        return blob
+        blob
     }
 
     /**
@@ -150,10 +161,10 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
      * A library that is lost (see [decryptLocal]) is not pushed: no device
      * could read it. Throws if it is only [vaultKey] that can't read it.
      */
-    suspend fun pushIfDirty(api: IconLibraryApi, vaultKey: ByteArray): Boolean {
-        if (!hasUnpushedChanges()) return false
-        val cipherB64 = localCiphertext() ?: return false
-        val local = decryptLocal(vaultKey, cipherB64) ?: return false
+    suspend fun pushIfDirty(api: IconLibraryApi, vaultKey: ByteArray): Boolean = gate.work {
+        if (!hasUnpushedChanges()) return@work false
+        val cipherB64 = localCiphertext() ?: return@work false
+        val local = decryptLocal(vaultKey, cipherB64) ?: return@work false
 
         // A device that has never synced the library (it was used standalone, or belonged to another account) is
         // dirty because of its own icons. Pushing them with the server's current version would replace the
@@ -171,11 +182,11 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
                 settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_CIPHERTEXT, mergedB64))
                 settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, result.version.toString()))
                 settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
-                return true
+                return@work true
             }
         }
         pushCiphertext(api, cipherB64)
-        return true
+        true
     }
 
     /**
@@ -192,7 +203,8 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
     /**
      * Internal: PUT with the current server version; on 409 refetch the
      * current version and retry once. On success records the new
-     * version and clears the dirty flag.
+     * version and clears the dirty flag, unless the library was changed
+     * meanwhile: a [save] doesn't wait for this.
      */
     private suspend fun pushCiphertext(api: IconLibraryApi, payloadB64: String) {
         val v1 = getServerVersion()
@@ -203,8 +215,12 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
             val fresh = api.fetch()
             api.update(payloadB64, fresh.version)
         }
-        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, result.version.toString()))
-        settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
+        db.withTransaction {
+            settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, result.version.toString()))
+            if (localCiphertext() == payloadB64) {
+                settingsDao.set(SettingsEntity(SettingsKeys.ICON_LIBRARY_DIRTY, "false"))
+            }
+        }
     }
 
     private fun isVersionConflict(e: Exception): Boolean =
@@ -224,7 +240,6 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
         label: String,
         dataUrl: String,
         sourceBytes: ByteArray?,
-        api: IconLibraryApi?,
     ): List<LibraryIcon> {
         return when (val plan = IconDedup.planAdd(current, label, dataUrl, sourceBytes, { newIconId() }, { nowIso() })) {
             is IconDedup.AddPlan.Duplicate -> current
@@ -232,7 +247,7 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
                 throw IllegalStateException("Icon library is full ($MAX_LIBRARY_ICONS max). Delete some icons first.")
             is IconDedup.AddPlan.ByteCapExceeded ->
                 throw IllegalStateException("Icon library is full (size limit). Delete some icons first.")
-            is IconDedup.AddPlan.Added -> save(ticket, plan.icons, api).icons
+            is IconDedup.AddPlan.Added -> save(ticket, plan.icons).icons
         }
     }
 
@@ -245,10 +260,9 @@ class IconLibraryRepository(db: AppDatabase, private val session: VaultSession) 
         ticket: VaultSession.Ticket,
         current: List<LibraryIcon>,
         items: List<IconInput>,
-        api: IconLibraryApi?,
     ): Pair<List<LibraryIcon>, BatchResult> {
         val (next, result) = IconDedup.planBatch(current, items, { newIconId() }, { nowIso() })
-        if (result.added > 0) save(ticket, next, api)
+        if (result.added > 0) save(ticket, next)
         return next to result
     }
 

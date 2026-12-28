@@ -33,6 +33,7 @@ import io.github.pstanar.pstotp.core.repository.AccountKeyStore
 import io.github.pstanar.pstotp.core.repository.LocalPassword
 import io.github.pstanar.pstotp.core.repository.SessionDetails
 import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
+import io.github.pstanar.pstotp.core.session.AccountGate
 import io.github.pstanar.pstotp.core.session.SignInCancelledException
 import io.github.pstanar.pstotp.core.session.VaultLockedException
 import io.github.pstanar.pstotp.core.session.VaultSession
@@ -61,6 +62,7 @@ class AuthService(
     private val apiClient: ApiClient,
     private val authApi: AuthApi,
     private val session: VaultSession,
+    private val gate: AccountGate = AccountGate.shared,
 ) {
     private val settingsDao = db.settingsDao()
     private val keyStore = AccountKeyStore(db)
@@ -91,7 +93,7 @@ class AuthService(
      * is stored under the [ticket]'s key moves to the new one.
      *
      * The tokens come after the key: with them, a sync could push entries that are still under the old key. Once
-     * started, the caller being cancelled doesn't stop it half-way.
+     * started, the caller being cancelled doesn't stop it half-way. A sync that is running ends first.
      *
      * @param cancelOnLock whether a lock since the [ticket] cancels it.
      * @param password null if nothing proves where [vaultKey] came from. Then it has to be this device's key already, and
@@ -112,20 +114,22 @@ class AuthService(
         forcePasswordReset: Boolean = false,
         recoveryCodes: List<String>? = null,
     ) = withContext(NonCancellable) {
-        session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
-            if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, recoveryCodes, beforeCommit)
-            else keyStore.keep(vaultKey, details, beforeCommit)
+        gate.change {
+            session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
+                if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, recoveryCodes, beforeCommit)
+                else keyStore.keep(vaultKey, details, beforeCommit)
+            }
+            // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
+            if (accessToken == null || refreshToken == null) {
+                forgetTokens()
+                return@change
+            }
+            // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
+            apiClient.baseUrl = details.serverUrl.trimEnd('/')
+            persistTokens(accessToken, refreshToken)
+            if (forcePasswordReset) apiClient.requirePasswordReset()
+            keyStore.markConnected()
         }
-        // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
-        if (accessToken == null || refreshToken == null) {
-            forgetTokens()
-            return@withContext
-        }
-        // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
-        apiClient.baseUrl = details.serverUrl.trimEnd('/')
-        persistTokens(accessToken, refreshToken)
-        if (forcePasswordReset) apiClient.requirePasswordReset()
-        keyStore.markConnected()
     }
 
     /**
@@ -711,20 +715,22 @@ class AuthService(
     suspend fun verifyEmail(registrationSessionId: String, code: String) =
         authApi.verifyEmail(registrationSessionId, code)
 
-    /** Ends the session on the server (best effort) and forgets it here. */
-    suspend fun logout() {
-        authApi.logout(apiClient.refreshToken)
-        forgetTokens()
+    /** Ends the session on the server (best effort) and forgets it here. Is carried out even if the caller is cancelled. */
+    suspend fun logout() = withContext(NonCancellable) {
+        gate.change {
+            authApi.logout(apiClient.refreshToken)
+            forgetTokens()
 
-        db.withTransaction {
-            settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
-            // The icon library's server version goes too: the next account (or the same one, later) has to count
-            // as "never synced", so its first sync merges instead of replacing the server's library.
-            for (key in listOf(
-                SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT,
-                SettingsKeys.ICON_LIBRARY_SERVER_VERSION, SettingsKeys.RECOVERY_OUTDATED,
-            )) {
-                settingsDao.delete(key)
+            db.withTransaction {
+                settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
+                // The icon library's server version goes too: the next account (or the same one, later) has to count
+                // as "never synced", so its first sync merges instead of replacing the server's library.
+                for (key in listOf(
+                    SettingsKeys.SERVER_URL, SettingsKeys.DEVICE_ID, SettingsKeys.USER_ID, SettingsKeys.LAST_SYNC_AT,
+                    SettingsKeys.ICON_LIBRARY_SERVER_VERSION, SettingsKeys.RECOVERY_OUTDATED,
+                )) {
+                    settingsDao.delete(key)
+                }
             }
         }
     }

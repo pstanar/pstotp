@@ -2,7 +2,8 @@ package io.github.pstanar.pstotp
 
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.pstanar.pstotp.FakeAuthServer.ok
+import io.github.pstanar.pstotp.FakeVaultServer.Account
+import io.github.pstanar.pstotp.FakeVaultServer.Stored
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.VaultApi
 import io.github.pstanar.pstotp.core.crypto.Argon2
@@ -16,15 +17,8 @@ import io.github.pstanar.pstotp.core.repository.SessionDetails
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.sync.SyncResult
 import io.github.pstanar.pstotp.core.sync.SyncService
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
-import mockwebserver3.Dispatcher
-import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,8 +27,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * A phone that moves between two accounts on one server, and entries that the server refuses. The fake server keeps a
- * vault per account and checks versions as the real one does.
+ * A phone that moves between two accounts on one server, and entries that the server refuses.
  */
 class SyncBetweenAccountsTest {
 
@@ -44,20 +37,11 @@ class SyncBetweenAccountsTest {
     private val store = AccountKeyStore(db)
     private val client = ApiClient("")
     private val syncService = SyncService(db, client, VaultApi(client), repository)
+    private val fake = FakeVaultServer()
     private val server = MockWebServer()
-
-    private class Stored(val payload: String, val version: Int, val deleted: Boolean = false)
-
-    private inner class Account(val name: String) {
-        val key = KeyDerivation.generateVaultKey()
-        val vault = ConcurrentHashMap<String, Stored>()
-    }
-
-    private val first = Account("first")
-    private val second = Account("second")
-    private val pushedIds = CopyOnWriteArrayList<String>()
-    private val refused = ConcurrentHashMap<String, Int>()
-    @Volatile private var duringNextPush: (suspend () -> Unit)? = null
+    private val first = fake.first
+    private val second = fake.second
+    private val refused = fake.refused
 
     private val salt = KeyDerivation.generateSalt()
     private val password = LocalPassword(salt, runBlocking { Argon2.hash("Account-Passw0rd", salt) })
@@ -65,47 +49,7 @@ class SyncBetweenAccountsTest {
 
     @Before
     fun setUp() {
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val account = if (request.headers["Authorization"] == "Bearer first") first else second
-                val id = request.target.substringAfterLast('/')
-                val stored = account.vault[id]
-                return when (request.method) {
-                    "GET" -> ok(JSONObject().put("serverTime", TIME).put("entries", JSONArray(account.vault.map { (key, entry) ->
-                        JSONObject().put("id", key).put("entryPayload", entry.payload).put("entryVersion", entry.version)
-                            .put("sortOrder", 0).put("updatedAt", TIME).put("deletedAt", if (entry.deleted) TIME else JSONObject.NULL)
-                    })))
-                    "PUT" -> {
-                        pushedIds += id
-                        val body = JSONObject(request.body!!.utf8())
-                        duringNextPush?.let { change ->
-                            duringNextPush = null
-                            runBlocking { change() }
-                        }
-                        val refusal = refused[id]
-                        when {
-                            refusal != null -> MockResponse.Builder().code(refusal).build()
-                            stored != null && (stored.deleted || stored.version != body.getInt("entryVersion")) ->
-                                MockResponse.Builder().code(409).addHeader("Content-Type", "application/json")
-                                    .body(JSONObject().put("error", "Version conflict").put("currentVersion", stored.version).toString())
-                                    .build()
-                            else -> {
-                                val version = (stored?.version ?: 0) + 1
-                                account.vault[id] = Stored(body.getString("entryPayload"), version)
-                                ok(JSONObject().put("id", id).put("entryVersion", version).put("updatedAt", TIME))
-                            }
-                        }
-                    }
-                    "DELETE" -> {
-                        refused[id]?.let { return MockResponse.Builder().code(it).build() }
-                        if (stored == null) return MockResponse.Builder().code(404).build()
-                        account.vault[id] = Stored(stored.payload, stored.version + 1, deleted = true)
-                        ok(JSONObject())
-                    }
-                    else -> ok(JSONObject())
-                }
-            }
-        }
+        server.dispatcher = fake
         server.start()
         phoneKey = runBlocking { repository.setupPassword("Local-Passw0rd") }
     }
@@ -217,7 +161,7 @@ class SyncBetweenAccountsTest {
         connect(first)
         first.vault[bank] = Stored(first.vault.getValue(bank).payload, 5)
         edit("Edited here")
-        duringNextPush = { repository.deleteEntry(bank) }
+        fake.beforeAnswer = { request -> if (request.method == "PUT") runBlocking { repository.deleteEntry(bank) } }
 
         sync()
         sync()
@@ -277,7 +221,7 @@ class SyncBetweenAccountsTest {
         val result = connect(first)
 
         assertTrue("was $result", result is SyncResult.Error)
-        assertEquals(1, pushedIds.size)
+        assertEquals(1, fake.pushedIds.size)
         assertEquals(3, db.vaultEntryDao().getPendingSync().size)
     }
 
@@ -310,8 +254,4 @@ class SyncBetweenAccountsTest {
     }
 
     private suspend fun storedPayload(id: String) = FakeAuthServer.base64(db.vaultEntryDao().getById(id)!!.encryptedPayload)
-
-    private companion object {
-        const val TIME = "2026-01-01T00:00:00Z"
-    }
 }

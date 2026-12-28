@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.session.VaultSession
+import io.github.pstanar.pstotp.ui.AppApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
@@ -21,6 +22,10 @@ internal object ViewModelTests {
         VaultSession.shared.lock()
         AppDatabase.getInstance(app).clearAllTables()
         SecureStore.clear(app)
+        AppApiClient.get(app).apply {
+            baseUrl = ""
+            clearTokens()
+        }
     }
 
     fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
