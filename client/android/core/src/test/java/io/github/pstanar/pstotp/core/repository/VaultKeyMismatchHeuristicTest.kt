@@ -7,36 +7,34 @@ import org.junit.Test
 class VaultKeyMismatchHeuristicTest {
 
     @Test
-    fun `no failures is never a mismatch`() {
-        assertFalse(isVaultKeyMismatch(failures = 0, successes = 0))
-        assertFalse(isVaultKeyMismatch(failures = 0, successes = 1))
-        assertFalse(isVaultKeyMismatch(failures = 0, successes = 100))
+    fun `no unreadable entries is not a mismatch`() {
+        assertFalse(isVaultKeyMismatch(emptyList(), readable = 0, known = emptySet()))
+        assertFalse(isVaultKeyMismatch(emptyList(), readable = 100, known = emptySet()))
     }
 
     @Test
-    fun `single failure with at least one success is tolerated`() {
-        // Rare per-entry corruption shouldn't brick the whole vault.
-        assertFalse(isVaultKeyMismatch(failures = 1, successes = 1))
-        assertFalse(isVaultKeyMismatch(failures = 1, successes = 9))
-        assertFalse(isVaultKeyMismatch(failures = 1, successes = 99))
+    fun `one entry that opens proves the key`() {
+        assertFalse(isVaultKeyMismatch(listOf("a"), readable = 1, known = emptySet()))
+        assertFalse(isVaultKeyMismatch(listOf("a", "b"), readable = 198, known = emptySet()))
+        assertFalse(isVaultKeyMismatch(listOf("a", "b", "c"), readable = 1, known = emptySet()))
     }
 
     @Test
-    fun `single failure with zero successes is a mismatch`() {
-        // A one-entry vault whose single entry fails = definitely wrong key.
-        assertTrue(isVaultKeyMismatch(failures = 1, successes = 0))
+    fun `a key that opens nothing is a mismatch`() {
+        assertTrue(isVaultKeyMismatch(listOf("a"), readable = 0, known = emptySet()))
+        assertTrue(isVaultKeyMismatch(listOf("a", "b"), readable = 0, known = setOf("a")))
     }
 
     @Test
-    fun `more than one failure is always a mismatch`() {
-        assertTrue(isVaultKeyMismatch(failures = 2, successes = 8))
-        assertTrue(isVaultKeyMismatch(failures = 5, successes = 50))
-        assertTrue(isVaultKeyMismatch(failures = 10, successes = 0))
+    fun `entries known to be unreadable do not make the key wrong`() {
+        assertFalse(isVaultKeyMismatch(listOf("a", "b"), readable = 0, known = setOf("a", "b", "c")))
     }
 
     @Test
-    fun `everything failed is a mismatch`() {
-        assertTrue(isVaultKeyMismatch(failures = 3, successes = 0))
-        assertTrue(isVaultKeyMismatch(failures = 100, successes = 0))
+    fun `deleting is offered unless most entries do not open`() {
+        assertTrue(mayDeleteUnreadable(unreadable = 1, readable = 1))
+        assertTrue(mayDeleteUnreadable(unreadable = 2, readable = 198))
+        assertFalse(mayDeleteUnreadable(unreadable = 2, readable = 1))
+        assertFalse(mayDeleteUnreadable(unreadable = 1, readable = 0))
     }
 }

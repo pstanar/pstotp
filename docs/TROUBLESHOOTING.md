@@ -329,8 +329,8 @@ multiple apps under one domain, use separate hostnames
 
 ### "Vault key mismatch: N of M entries could not be decrypted"
 
-**Cause.** The vault key in memory doesn't match the key that encrypted
-the stored entries. Common triggers:
+**Cause.** The vault key in memory opens none of the stored entries, so
+it doesn't match the key that encrypted them. Common triggers:
 
 - Admin-restored a backup from a different server, and the user's
   device still has the old vault key cached.
@@ -346,12 +346,28 @@ If it happens to *every* device at once, check that you restored a
 matching backup — server data and device-wrapped keys need to be from
 the same snapshot.
 
+### "N accounts in your vault can't be opened with your vault key"
+
+**Cause.** Some entries were encrypted with another key, or are damaged.
+The others are not affected, so the vault opens without them.
+
+**Fix.** Compare your accounts with your other devices. If one that is
+missing here opens there, this device has the wrong key for it or a
+damaged copy: sign out and in again with the account password (on
+Android, disconnect in Settings, then connect). If it opens nowhere, it
+can't be recovered: delete it through the notice, then add it again.
+
+Android fetches the server's copies again before it deletes any. While
+disconnected it deletes them on the phone only. If most accounts can't be
+opened it doesn't offer to delete them, since the key is then more likely
+wrong than the accounts damaged.
+
 ### Vault appears empty after sync even though entries exist on another device
 
 **Cause.** Historically this was a silent-drop bug (wrong-key entries
 were silently filtered out and the vault appeared empty). Current code
-throws `VaultKeyMismatchException` instead — if you're not seeing that
-error, something else is going on.
+reports a vault key mismatch if nothing opens, and shows a notice if only
+some entries don't. If you see neither, something else is going on.
 
 **Fix.** Check the entries exist on the server side (admin-list the
 user's vault count — the user detail panel shows it). If the count

@@ -65,12 +65,14 @@ import io.github.pstanar.pstotp.core.model.OtpauthUri
 import io.github.pstanar.pstotp.core.model.SortMode
 import io.github.pstanar.pstotp.core.model.VaultEntry
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.mayDeleteUnreadable
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.components.QrCodeDialog
 import io.github.pstanar.pstotp.ui.components.RecoveryOutdatedBanner
 import io.github.pstanar.pstotp.ui.components.TotpCard
 import io.github.pstanar.pstotp.ui.components.TotpGridDetail
 import io.github.pstanar.pstotp.ui.components.TotpGridTile
+import io.github.pstanar.pstotp.ui.components.UnreadableEntriesNotice
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +86,7 @@ fun VaultScreen(
     onRegenerateCodes: () -> Unit,
 ) {
     val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val unreadableIds by viewModel.unreadableIds.collectAsStateWithLifecycle()
     val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
     val sortReversed by viewModel.sortReversed.collectAsStateWithLifecycle()
     val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
@@ -236,6 +239,13 @@ fun VaultScreen(
                     )
                 }
                 if (recoveryOutdated) RecoveryOutdatedBanner(onClick = onRegenerateCodes)
+                if (unreadableIds.isNotEmpty()) {
+                    UnreadableEntriesNotice(
+                        unreadableIds,
+                        mayDelete = mayDeleteUnreadable(unreadableIds.size, entries.size),
+                        onDelete = { ids, onComplete -> viewModel.deleteUnreadableEntries(ids, onComplete) },
+                    )
+                }
             }
         },
         floatingActionButton = {

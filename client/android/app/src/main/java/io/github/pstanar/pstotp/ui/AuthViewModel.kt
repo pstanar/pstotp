@@ -4,11 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -281,26 +283,37 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun syncNow(onComplete: (() -> Unit)? = null) {
         if (_syncState.value == SyncState.Syncing) return // Already syncing
         _syncState.value = SyncState.Syncing
-        viewModelScope.launch {
-            when (val result = syncService.fullSync()) {
-                is SyncResult.Success -> {
-                    _syncState.value = SyncState.Idle
-                    _lastSyncAt.value = repository.getSetting(SettingsKeys.LAST_SYNC_AT)
-                    onSyncComplete?.invoke()
-                    onComplete?.invoke()
-                }
-                is SyncResult.Error -> {
-                    _syncState.value = SyncState.Error(result.message)
-                }
-                is SyncResult.SessionExpired -> {
-                    _connectionState.value = ConnectionState.Disconnected
-                    _syncState.value = SyncState.Error("Session expired — please reconnect")
-                }
-                is SyncResult.NotConnected -> {
-                    _syncState.value = SyncState.Idle
-                }
+        viewModelScope.launch { if (runSync()) onComplete?.invoke() }
+    }
+
+    /** Syncs once more if a sync is already running, since that one may have missed the latest changes. Tells whether it worked. */
+    suspend fun syncAndWait(): Boolean {
+        _syncState.first { it != SyncState.Syncing }
+        _syncState.value = SyncState.Syncing
+        // Not in the caller's scope: if it were cancelled half-way, the state would stay at Syncing.
+        return viewModelScope.async { runSync() }.await()
+    }
+
+    private suspend fun runSync(): Boolean {
+        val result = syncService.fullSync()
+        when (result) {
+            is SyncResult.Success -> {
+                _syncState.value = SyncState.Idle
+                _lastSyncAt.value = repository.getSetting(SettingsKeys.LAST_SYNC_AT)
+                onSyncComplete?.invoke()
+            }
+            is SyncResult.Error -> {
+                _syncState.value = SyncState.Error(result.message)
+            }
+            is SyncResult.SessionExpired -> {
+                _connectionState.value = ConnectionState.Disconnected
+                _syncState.value = SyncState.Error("Session expired — please reconnect")
+            }
+            is SyncResult.NotConnected -> {
+                _syncState.value = SyncState.Idle
             }
         }
+        return result is SyncResult.Success
     }
 
     fun clearError() {

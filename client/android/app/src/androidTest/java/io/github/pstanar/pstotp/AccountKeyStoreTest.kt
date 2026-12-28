@@ -3,6 +3,7 @@ package io.github.pstanar.pstotp
 import android.database.Cursor
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pstanar.pstotp.FakeAuthServer.COULD_BE_LOST
 import io.github.pstanar.pstotp.core.crypto.AesGcm
 import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
@@ -21,6 +22,7 @@ import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.SignInCancelledException
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.util.BiometricHelper
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -34,7 +36,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.Base64
 
 /**
  * Replacing the vault key in the database: everything moves to the new key, or nothing changes at all.
@@ -149,6 +150,67 @@ class AccountKeyStoreTest {
     }
 
     @Test
+    fun severalUnreadableEntriesDoNotStopAMoveFromAKnownKey() = runBlocking {
+        addForeignEntries(3)
+
+        replace(oldKey)
+
+        assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(newKey).map { it.issuer })
+    }
+
+    /** It could be fine under the key this device has now, which would be gone. */
+    @Test
+    fun anEntryThatCouldBeLostStopsAMoveFromAnUnknownKey() = runBlocking {
+        val accountKey = addForeignEntries(3)
+        db.vaultEntryDao().hardDelete(repository.getAllEntries(oldKey).first().id)
+        db.settingsDao().delete(SettingsKeys.UNREADABLE_ENTRIES)
+        val before = snapshot()
+
+        val error = runCatching { store.replace(null, accountKey, password, SESSION) {} }.exceptionOrNull()
+
+        assertEquals(COULD_BE_LOST, error?.message)
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun anEntryKnownToBeUnreadableDoesNotStopAMoveFromAnUnknownKey() = runBlocking {
+        val accountKey = addForeignEntries(3)
+        for (entry in repository.getAllEntries(oldKey)) setPayload(entry.id, ByteArray(40) { 7 })
+        val last = repository.addEntry(oldKey, VaultEntryPlaintext("Last", "me", "JBSWY3DPEHPK3PXP")).id
+        repository.readVault(oldKey)
+        db.vaultEntryDao().hardDelete(last)
+
+        store.replace(null, accountKey, password, SESSION) {}
+
+        assertArrayEquals(accountKey, repository.unlockVault(NEW_PASSWORD))
+    }
+
+    /** They would reach the account's other devices, and could overwrite a good copy on the server. */
+    @Test
+    fun unreadableEntriesAreFetchedAgainAndNotPushed() = runBlocking {
+        val ids = db.vaultEntryDao().getAll().map { it.id }
+        for (id in ids) setPayload(id, ByteArray(40) { 7 })
+        db.vaultEntryDao().markPendingSync(ids[0])
+        val good = repository.addEntry(oldKey, VaultEntryPlaintext("Good", "me", "JBSWY3DPEHPK3PXP")).id
+
+        replace(oldKey)
+
+        val stored = db.vaultEntryDao().getAll()
+        assertEquals(listOf(good), stored.filter { it.pendingSync }.map { it.id })
+        assertTrue(stored.filter { it.id in ids }.all { it.entryVersion == 0 })
+    }
+
+    @Test
+    fun severalUnreadableEntriesDoNotStopASignInWithTheDevicesOwnKey() = runBlocking {
+        addForeignEntries(3)
+
+        store.replace(null, oldKey, password, SESSION) {}
+        store.keep(oldKey, SESSION) {}
+
+        assertArrayEquals(oldKey, repository.unlockVault(NEW_PASSWORD))
+    }
+
+    @Test
     fun theModeIsStandaloneUntilMarkedConnected() = runBlocking {
         replace(oldKey)
 
@@ -214,12 +276,24 @@ class AccountKeyStoreTest {
         val error = runCatching { replace(oldKey) }.exceptionOrNull()
 
         assertTrue("was $error", error is AccountKeyMismatchException)
-        assertEquals("This account's key does not open the accounts on this phone. Nothing was changed.", error?.message)
+        val expected = if (oldKey == null) COULD_BE_LOST
+        else "This account's key does not open the accounts on this phone. Nothing was changed."
+        assertEquals(expected, error?.message)
         assertEquals(before, snapshot())
     }
 
     private suspend fun replace(oldKey: ByteArray?, beforeCommit: () -> Unit = {}) =
         store.replace(oldKey, newKey, password, SESSION, beforeCommit = beforeCommit)
+
+    private suspend fun setPayload(id: String, payload: ByteArray) =
+        db.vaultEntryDao().upsert(db.vaultEntryDao().getById(id)!!.copy(encryptedPayload = payload))
+
+    /** Entries under a key that isn't this device's. Returns that key. */
+    private suspend fun addForeignEntries(count: Int): ByteArray {
+        val key = KeyDerivation.generateVaultKey()
+        repeat(count) { repository.addEntry(key, VaultEntryPlaintext("Foreign $it", "me", "JBSWY3DPEHPK3PXP")) }
+        return key
+    }
 
     private suspend fun addSyncedEntry(issuer: String): String {
         val id = repository.addEntry(oldKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP")).id

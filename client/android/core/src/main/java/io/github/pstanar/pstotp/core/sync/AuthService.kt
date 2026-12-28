@@ -392,6 +392,7 @@ class AuthService(
      * Neither a lock nor leaving the screen stops it once the request is sent: the server may already have the account.
      *
      * @param ticket What is stored under its key moves to the new account's key
+     * @throws AccountKeyMismatchException if the vault can't move. Nothing was sent.
      */
     suspend fun register(
         serverUrl: String,
@@ -436,6 +437,7 @@ class AuthService(
             val recoveryCodeSet = RecoveryCodes.generate()
             val recovery = recoveryCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
+            keyStore.checkReplace(ticket.key, vaultKey)
             currentCoroutineContext().ensureActive()
             // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
             withContext(NonCancellable) {
@@ -596,6 +598,7 @@ class AuthService(
      * When it returns, the new recovery codes are in [UnsavedRecoveryCodes].
      *
      * @param ticket What is stored under its key moves to the account's key
+     * @throws AccountKeyMismatchException if the vault can't move. The recovery is not completed.
      */
     suspend fun completeRecovery(
         serverUrl: String,
@@ -634,6 +637,7 @@ class AuthService(
             val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
             val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
+            keyStore.checkReplace(ticket.key, vaultKey)
             currentCoroutineContext().ensureActive()
             // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
             withContext(NonCancellable) {

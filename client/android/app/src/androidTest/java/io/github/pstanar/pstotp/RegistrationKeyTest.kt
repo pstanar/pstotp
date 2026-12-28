@@ -5,14 +5,18 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.pstanar.pstotp.FakeAuthServer.ok
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
+import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -29,8 +33,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * Which vault key is in use after a registration, against a fake server.
@@ -91,6 +93,32 @@ class RegistrationKeyTest {
         session.begin().use { ticket -> session.write(ticket) { key -> repository.addEntry(key, plaintext("Mail")) } }
         assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(stored).map { it.issuer })
         assertTrue(auth.isConnected())
+    }
+
+    @Test
+    fun unreadableEntriesDoNotStopARegistration() = runBlocking {
+        val foreignKey = KeyDerivation.generateVaultKey()
+        for (issuer in listOf("X", "Y")) repository.addEntry(foreignKey, plaintext(issuer))
+        answer.countDown()
+
+        register()
+
+        val stored = repository.unlockVault(PASSWORD)!!
+        assertEquals("Bank", repository.getAllEntries(stored).single().issuer)
+        assertEquals(RecoveryCodes.COUNT, UnsavedRecoveryCodes(db).load(stored).size)
+        assertEquals("only the readable entry is uploaded", 1, db.vaultEntryDao().getPendingSync().size)
+    }
+
+    /** Afterwards would be too late: the account would exist. */
+    @Test
+    fun aVaultThatCannotMoveIsRefusedBeforeTheAccountIsMade() = runBlocking {
+        for (entry in db.vaultEntryDao().getAll()) db.vaultEntryDao().upsert(entry.copy(encryptedPayload = ByteArray(40)))
+        answer.countDown()
+
+        val error = runCatching { register() }.exceptionOrNull()
+
+        assertTrue("was $error", error is AccountKeyMismatchException)
+        assertEquals("the account was made", 1, registering.count)
     }
 
     @Test

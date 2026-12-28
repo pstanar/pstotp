@@ -12,6 +12,10 @@ import org.json.JSONObject
 /** What the tests' fake servers answer with when signing in. Each test has its own routes. */
 internal object FakeAuthServer {
 
+    /** Why a sign-in on a locked phone is refused if the account's key doesn't open all the accounts there. */
+    const val COULD_BE_LOST = "This account's key does not open all the accounts on this phone. Nothing was changed. " +
+        "Unlock with this phone's password first, then connect in Settings."
+
     fun challenge(salt: ByteArray): JSONObject = JSONObject()
         .put("loginSessionId", "0f8fad5b-d9cb-469f-a165-70867728950e")
         .put("challenge", JSONObject()

@@ -32,6 +32,7 @@ import javax.crypto.Cipher
 import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
 import io.github.pstanar.pstotp.core.repository.IconLibrarySync
 import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
+import io.github.pstanar.pstotp.core.repository.VaultContents
 import io.github.pstanar.pstotp.core.repository.VaultKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultLockedException
@@ -106,6 +107,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _entries = MutableStateFlow<List<VaultEntry>>(emptyList())
     val entries: StateFlow<List<VaultEntry>> = _entries.asStateFlow()
 
+    private val _unreadableIds = MutableStateFlow<List<String>>(emptyList())
+
+    /** The entries that the vault key doesn't open. They are not in [entries]. */
+    val unreadableIds: StateFlow<List<String>> = _unreadableIds.asStateFlow()
+
     private val unsavedCodes = UnsavedRecoveryCodes(AppDatabase.getInstance(application))
     private val _recoveryCodesToSave = MutableStateFlow<List<String>>(emptyList())
 
@@ -121,17 +127,21 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** Set by MainActivity to trigger sync after CRUD operations in connected mode. */
     var onSyncNeeded: (() -> Unit)? = null
 
+    /** Set by MainActivity: runs a sync and tells whether it worked. */
+    var syncAndWait: (suspend () -> Boolean)? = null
+
     /**
      * Reload entries from the database (call after sync pulls new data).
      *
-     * Decrypt failures here almost always mean the server pushed entries
+     * If nothing opens any more, the server almost certainly pushed entries
      * encrypted with a different vault key — exactly the silent-drop class
      * of bug we've been chasing. Surface it via _error instead of swallowing.
      */
     fun reloadEntries() = launchWithTicket { ticket ->
         val key = ticket.key ?: return@launchWithTicket
         try {
-            _entries.showIfUnlocked(repository.getAllEntries(key))
+            val vault = repository.readVault(key)
+            if (session.isUnlocked.value) showEntries(vault)
         } catch (e: VaultKeyMismatchException) {
             _error.value = keyMismatchMessage(e)
         } catch (e: Exception) {
@@ -371,7 +381,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     // Also when locked meanwhile: the password is stored, so the vault can be unlocked.
                     _isSetUp.value = true
                 }
-                showVault(emptyList(), emptyList())
+                showVault(VaultContents(emptyList(), emptyList()), emptyList())
                 onComplete()
             } catch (e: Exception) {
                 _error.value = failureMessage("Setup failed", e)
@@ -393,24 +403,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * The end of a password or biometric unlock (a passkey sign-in opens the session itself). Reads the vault BEFORE opening the
      * session, so a wrong-key failure (surfaced as VaultKeyMismatchException
-     * from repository.getAllEntries) doesn't leave the UI in a "unlocked with
+     * from repository.readVault) doesn't leave the UI in a "unlocked with
      * no entries" state, and a lock in the meantime is not undone. On any
      * exception the state is untouched.
      */
     private suspend fun completeUnlock(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
-        val entries = repository.getAllEntries(vaultKey)
+        val vault = repository.readVault(vaultKey)
         val icons = iconLibraryRepo.loadLocal(vaultKey).icons
         val codes = unsavedCodes.load(vaultKey)
         openSession(ticket, vaultKey)
         _recoveryCodesToSave.value = codes
-        showVault(entries, icons)
+        showVault(vault, icons)
     }
 
     private var showsVault = false
 
-    private fun showVault(entries: List<VaultEntry>, icons: List<LibraryIcon>) {
+    private fun showEntries(vault: VaultContents) {
+        _entries.value = vault.entries
+        _unreadableIds.value = vault.unreadableIds
+    }
+
+    private fun showVault(vault: VaultContents, icons: List<LibraryIcon>) {
         showsVault = true
-        _entries.value = entries
+        showEntries(vault)
         _error.value = null
         // Warm up the icon library from local storage so the picker is
         // populated without waiting on the network. Server pull is opt-in
@@ -461,6 +476,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private fun hideVault() {
         showsVault = false
         _entries.value = emptyList()
+        _unreadableIds.value = emptyList()
         _libraryIcons.value = emptyList()
         _recoveryCodesToSave.value = emptyList()
         _importCandidates.value = null
@@ -490,9 +506,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         try {
             // First: the user needs them even if the entries can't be read.
             showNewRecoveryCodes()
-            val entries = repository.getAllEntries(key)
+            val vault = repository.readVault(key)
             val icons = iconLibraryRepo.loadLocal(key).icons
-            if (session.isUnlocked.value) showVault(entries, icons)
+            if (session.isUnlocked.value) showVault(vault, icons)
         } catch (e: VaultKeyMismatchException) {
             _error.value = keyMismatchMessage(e)
         } catch (e: Exception) {
@@ -634,6 +650,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 onComplete?.invoke()
             }
         }
+    }
+
+    /**
+     * Deletes the entries [ids], which the vault key doesn't open. While connected, the server's copies are fetched first,
+     * and only those that don't open either are deleted, everywhere. Otherwise they are deleted on this phone only.
+     *
+     * @param onComplete is told whether it worked. If not, nothing was deleted.
+     */
+    fun deleteUnreadableEntries(ids: List<String>, onComplete: (Boolean) -> Unit) = launchWithTicket { ticket ->
+        val deleted = try {
+            val connected = repository.getSetting(SettingsKeys.MODE) == SettingsKeys.MODE_CONNECTED
+            if (connected) {
+                session.write(ticket) { key -> repository.fetchUnreadableAgain(key, ids) }
+                check(syncAndWait?.invoke() == true)
+            }
+            val vault = session.write(ticket) { key -> repository.deleteUnreadable(key, ids, onServer = connected) }
+            if (session.isUnlocked.value) showEntries(vault)
+            onSyncNeeded?.invoke()
+            true
+        } catch (_: Exception) {
+            false
+        }
+        onComplete(deleted)
     }
 
     /**
