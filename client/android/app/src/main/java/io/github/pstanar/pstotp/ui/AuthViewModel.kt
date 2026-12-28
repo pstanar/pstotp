@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.DevicesApi
 import io.github.pstanar.pstotp.core.api.VaultApi
@@ -32,7 +31,6 @@ import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
 import io.github.pstanar.pstotp.core.sync.SyncResult
 import io.github.pstanar.pstotp.core.sync.SyncService
-import io.github.pstanar.pstotp.util.LocalNetworkPermission
 
 /**
  * ViewModel for server authentication and sync state.
@@ -42,18 +40,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getInstance(application)
     private val repository = VaultRepository(db)
-    val apiClient = ApiClient("").apply {
-        onTokensRefreshed = { access, refresh ->
-            io.github.pstanar.pstotp.core.crypto.SecureStore.setAll(
-                application,
-                mapOf(
-                    io.github.pstanar.pstotp.core.crypto.SecureStore.ACCESS_TOKEN to access,
-                    io.github.pstanar.pstotp.core.crypto.SecureStore.REFRESH_TOKEN to refresh,
-                ),
-            )
-        }
-        unreachableHint = { url -> LocalNetworkPermission.blockedMessage(application, url) }
-    }
+    val apiClient = AppApiClient.get(application)
     private val authApi = AuthApi(apiClient)
     private val vaultApi = VaultApi(apiClient)
     private val session = VaultSession.shared
@@ -98,7 +85,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             if (authService.isConnected()) {
-                authService.restoreSession()
+                // Another window may have done so, and may have newer tokens by now than the stored ones read here.
+                if (!apiClient.hasTokens()) authService.restoreSession()
                 _connectionState.value = ConnectionState.Connected
                 _serverUrl.value = authService.getServerUrl() ?: ""
                 _email.value = repository.getSetting(SettingsKeys.EMAIL) ?: ""
@@ -157,10 +145,15 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         return before
     }
 
-    /** A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. */
+    /**
+     * A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. The
+     * sign-in may have stopped a sync, which is made up for here.
+     */
     private fun signInFailed(before: ConnectionState, message: String) {
-        _connectionState.value = if (before == ConnectionState.Connected) before else ConnectionState.Error
+        val stillConnected = before == ConnectionState.Connected
+        _connectionState.value = if (stillConnected) before else ConnectionState.Error
         _error.value = message
+        if (stillConnected) syncNow()
     }
 
     /** The account's key and session are in use, whatever happens to the screen or the vault from here on. */
@@ -182,13 +175,24 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _email.value = email
     }
 
+    private val _disconnecting = MutableStateFlow(false)
+
+    /** It can take a while: a sync that is running stops first, and the server is told. */
+    val disconnecting: StateFlow<Boolean> = _disconnecting.asStateFlow()
+
     fun disconnect() {
+        if (_disconnecting.value) return
+        _disconnecting.value = true
         viewModelScope.launch {
-            authService.logout()
-            _connectionState.value = ConnectionState.Disconnected
-            _serverUrl.value = ""
-            _lastSyncAt.value = null
-            _error.value = null
+            try {
+                authService.logout()
+                _connectionState.value = ConnectionState.Disconnected
+                _serverUrl.value = ""
+                _lastSyncAt.value = null
+                _error.value = null
+            } finally {
+                _disconnecting.value = false
+            }
         }
     }
 
@@ -312,7 +316,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 _connectionState.value = ConnectionState.Disconnected
                 _syncState.value = SyncState.Error("Session expired — please reconnect")
             }
-            is SyncResult.NotConnected -> {
+            is SyncResult.NotConnected, is SyncResult.Stopped -> {
                 _syncState.value = SyncState.Idle
             }
         }

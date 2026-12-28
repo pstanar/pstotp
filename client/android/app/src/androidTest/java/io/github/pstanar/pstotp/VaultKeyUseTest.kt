@@ -30,8 +30,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -49,6 +51,8 @@ import org.junit.Before
 import org.junit.Test
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -334,7 +338,10 @@ class VaultKeyUseTest {
                 withTimeoutOrNull(5_000) { session.begin().use { ticket -> session.write(ticket) { true } } }
             } == true
         }
-        session.begin().use { library.addIcon(it, emptyList(), "Logo", ICON, null, iconApi) }
+        session.begin().use {
+            library.addIcon(it, emptyList(), "Logo", ICON, null)
+            library.push(it, iconApi)
+        }
 
         assertEquals(1, pushed.size)
         assertTrue(otherSaveRan)
@@ -376,6 +383,34 @@ class VaultKeyUseTest {
 
         assertEquals(listOf("Account", "Logo"), labels(key, pushed.single()))
         assertTrue(vault.libraryIcons.value.isEmpty())
+    }
+
+    /** The upload is slow, so the last icon is added before the server has the one before it. */
+    @Test
+    fun iconsAddedQuicklyAreShownAtOnceAndAllPushed() = withIconServer {
+        val key = session.begin().key!!
+        val answer = CountDownLatch(1)
+        onMain {
+            vault.iconLibraryApi = iconApi
+            vault.addLibraryIcon("First", ICON)
+        }
+        until("the first icon is pushed") { vault.libraryIcons.value.size == 1 && isPushed() }
+
+        onPush = { answer.await(20, TimeUnit.SECONDS) }
+        onMain {
+            vault.addLibraryIcon("Second", "data:image/png;base64,BBBB")
+            vault.addLibraryIcon("Third", "data:image/png;base64,CCCC")
+        }
+        until("the next upload starts") { pushed.size == 2 }
+        val shown = runCatching {
+            withTimeout(5_000) { vault.libraryIcons.first { it.size == 3 } }
+        }
+        answer.countDown()
+        until("everything is pushed") { isPushed() }
+
+        assertEquals(listOf("First", "Second", "Third"), labels(key, pushed.last()))
+        assertEquals(listOf("First", "Second", "Third"), library.loadLocal(key).icons.map { it.label })
+        assertTrue("not shown during the upload", shown.isSuccess)
     }
 
     @Test
@@ -470,7 +505,8 @@ class VaultKeyUseTest {
         val newKey = KeyDerivation.generateVaultKey()
         session.begin().use { ticket ->
             session.adopt(ticket, newKey, cancelOnLock = false) {}
-            library.save(ticket, listOf(icon("Local")), iconApi)
+            library.save(ticket, listOf(icon("Local")))
+            library.push(ticket, iconApi)
         }
 
         assertEquals(listOf("Local"), library.loadLocal(newKey).icons.map { it.label })
@@ -484,7 +520,7 @@ class VaultKeyUseTest {
         val newKey = KeyDerivation.generateVaultKey()
         val password = LocalPassword(KeyDerivation.generateSalt(), ByteArray(32))
         val account = SessionDetails("https://new.example.com/api", "u", "d", "a@example.com", recoveryOutdated = false)
-        session.begin().use { library.addIcon(it, emptyList(), "Local", ICON, null, api = null) }
+        session.begin().use { library.addIcon(it, emptyList(), "Local", ICON, null) }
         repository.setSetting(SettingsKeys.ICON_LIBRARY_SERVER_VERSION, "3")
         serverHas(newKey, "Account")
 
@@ -543,6 +579,8 @@ class VaultKeyUseTest {
         iconApi = IconLibraryApi(ApiClient("http://127.0.0.1:${server.port}/api"))
         server.use { test() }
     }
+
+    private fun isPushed(): Boolean = pushed.isNotEmpty() && !runBlocking { library.hasUnpushedChanges() }
 
     private fun serverHas(key: ByteArray, label: String) {
         serverLibrary = JSONObject().put("encryptedPayload", encrypted(key, label)).put("version", 5)

@@ -204,6 +204,7 @@ fun SettingsScreen(
                 val lastSync by authViewModel.lastSyncAt.collectAsStateWithLifecycle()
                 val serverUrl by authViewModel.serverUrl.collectAsStateWithLifecycle()
                 val syncState by authViewModel.syncState.collectAsStateWithLifecycle()
+                val disconnecting by authViewModel.disconnecting.collectAsStateWithLifecycle()
                 val isSyncing = syncState is SyncState.Syncing
                 val networkGate = LocalServerAccessGate.current
 
@@ -250,7 +251,9 @@ fun SettingsScreen(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { authViewModel.disconnect() }) { Text("Disconnect") }
+                        OutlinedButton(onClick = { authViewModel.disconnect() }, enabled = !disconnecting) {
+                            Text(if (disconnecting) "Disconnecting..." else "Disconnect")
+                        }
                     }
                 } else {
                     Text(

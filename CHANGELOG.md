@@ -125,6 +125,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - Android: nothing is synced until a sign-in is completely finished.
 - **Android: moving the app to another account and back could delete or overwrite accounts there**, if both are on the
   same server. A deletion no longer reaches the other account, and an account that is there already keeps its copy.
+- **Android: signing in to another account while a sync was still running could mix the two accounts**, or delete accounts
+  in the new one. The sync now stops first, also when disconnecting.
+- Android: icons added or changed quickly one after the other could undo each other. They now also appear at once instead
+  of after the upload.
 - Android: after the server was restored from a backup, changes made on the phone were dropped without a word. They now
   replace the server's older copy.
 - Android: one account that the server refuses no longer stops the sync of all the others. The sync status says so, also

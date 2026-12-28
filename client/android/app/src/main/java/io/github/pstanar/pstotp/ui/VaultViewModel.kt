@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import io.github.pstanar.pstotp.core.api.IconLibraryApi
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
 import io.github.pstanar.pstotp.core.db.AppDatabase
@@ -267,7 +269,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // --- Icon library ---
     //
     // Local-first: all mutations write to local settings immediately and —
-    // if we're connected — push through to the server. Standalone callers
+    // if we're connected — are then pushed to the server. Standalone callers
     // just don't wire `iconLibraryApi`; the library remains device-local.
     // Last-write-wins on concurrent edits, matching the web client.
 
@@ -280,6 +282,50 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * Reset on lock/unlock.
      */
     private var iconLibraryHydrated = false
+
+    /**
+     * Held while the library is read, changed and stored, but not during the
+     * upload. Without it, two quick changes would start from the same icons
+     * and the second would undo the first.
+     */
+    private val iconEdits = Mutex()
+
+    /**
+     * Stores what [edit] makes of the library, shows it, and then uploads it.
+     *
+     * @return false, with nothing changed, if the vault is locked or the
+     * account's library could not be fetched first.
+     */
+    private suspend fun editIconLibrary(
+        ticket: VaultSession.Ticket,
+        edit: suspend (List<LibraryIcon>) -> List<LibraryIcon>,
+    ): Boolean {
+        val key = ticket.key ?: return false
+        iconEdits.withLock {
+            val base = iconLibraryBase(key) ?: return false
+            _libraryIcons.showIfUnlocked(edit(base))
+        }
+        iconLibraryApi?.let { iconLibraryRepo.push(ticket, it) }
+        return true
+    }
+
+    /** @param failed the message for an error that has none. */
+    private fun launchIconEdit(
+        failed: String,
+        onError: (String) -> Unit,
+        edit: suspend (VaultSession.Ticket, List<LibraryIcon>) -> List<LibraryIcon>,
+    ) {
+        launchWithTicket { ticket ->
+            if (ticket.key == null) return@launchWithTicket
+            try {
+                if (!editIconLibrary(ticket) { edit(ticket, it) }) {
+                    onError("Couldn't sync icon library — check your connection and try again.")
+                }
+            } catch (e: Exception) {
+                onError(e.message ?: failed)
+            }
+        }
+    }
 
     /**
      * The icons to build a library mutation on. Standalone (no api): local is
@@ -318,10 +364,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         launchWithTicket { ticket ->
             val key = ticket.key ?: return@launchWithTicket
             runCatching {
-                iconLibraryRepo.pushIfDirty(api, key)
-                val blob = iconLibraryRepo.pullFromServer(key, api)
-                _libraryIcons.showIfUnlocked(blob.icons)
-                iconLibraryHydrated = isUnlocked.value
+                iconEdits.withLock {
+                    iconLibraryRepo.pushIfDirty(api, key)
+                    val blob = iconLibraryRepo.pullFromServer(key, api)
+                    _libraryIcons.showIfUnlocked(blob.icons)
+                    iconLibraryHydrated = isUnlocked.value
+                }
             }
         }
     }
@@ -331,62 +379,21 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         dataUrl: String,
         sourceBytes: ByteArray? = null,
         onError: (String) -> Unit = {},
-    ) {
-        launchWithTicket { ticket ->
-            val key = ticket.key ?: return@launchWithTicket
-            try {
-                val base = iconLibraryBase(key)
-                if (base == null) {
-                    onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launchWithTicket
-                }
-                // Repository de-dups on content and enforces the count/byte caps.
-                _libraryIcons.showIfUnlocked(
-                    iconLibraryRepo.addIcon(ticket, base, label, dataUrl, sourceBytes, iconLibraryApi),
-                )
-            } catch (e: Exception) {
-                onError(e.message ?: "Could not save icon")
-            }
-        }
+    ) = launchIconEdit("Could not save icon", onError) { ticket, icons ->
+        // Repository de-dups on content and enforces the count/byte caps.
+        iconLibraryRepo.addIcon(ticket, icons, label, dataUrl, sourceBytes)
     }
 
-    fun removeLibraryIcon(id: String, onError: (String) -> Unit = {}) {
-        launchWithTicket { ticket ->
-            val key = ticket.key ?: return@launchWithTicket
-            try {
-                val base = iconLibraryBase(key)
-                if (base == null) {
-                    onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launchWithTicket
-                }
-                val next = base.filterNot { it.id == id }
-                val blob = iconLibraryRepo.save(ticket, next, iconLibraryApi)
-                _libraryIcons.showIfUnlocked(blob.icons)
-            } catch (e: Exception) {
-                onError(e.message ?: "Could not remove icon")
-            }
+    fun removeLibraryIcon(id: String, onError: (String) -> Unit = {}) =
+        launchIconEdit("Could not remove icon", onError) { ticket, icons ->
+            iconLibraryRepo.save(ticket, icons.filterNot { it.id == id }).icons
         }
-    }
 
-    fun renameLibraryIcon(id: String, label: String, onError: (String) -> Unit = {}) {
-        launchWithTicket { ticket ->
-            val key = ticket.key ?: return@launchWithTicket
-            try {
-                val base = iconLibraryBase(key)
-                if (base == null) {
-                    onError("Couldn't sync icon library — check your connection and try again.")
-                    return@launchWithTicket
-                }
-                val next = base.map {
-                    if (it.id == id) it.copy(label = label.ifBlank { it.label }) else it
-                }
-                val blob = iconLibraryRepo.save(ticket, next, iconLibraryApi)
-                _libraryIcons.showIfUnlocked(blob.icons)
-            } catch (e: Exception) {
-                onError(e.message ?: "Could not rename icon")
-            }
+    fun renameLibraryIcon(id: String, label: String, onError: (String) -> Unit = {}) =
+        launchIconEdit("Could not rename icon", onError) { ticket, icons ->
+            val renamed = icons.map { if (it.id == id) it.copy(label = label.ifBlank { it.label }) else it }
+            iconLibraryRepo.save(ticket, renamed).icons
         }
-    }
 
     fun setupPassword(password: String, onComplete: () -> Unit) {
         launchWithTicket { ticket ->
@@ -974,7 +981,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         candidates: List<ImportCandidate>,
     ): IconLibraryRepository.BatchResult? {
         if (!_addIconsToLibrary.value) return null
-        val key = ticket.key ?: return null
         val seen = mutableSetOf<String>()
         val items = mutableListOf<IconLibraryRepository.IconInput>()
         for (c in candidates) {
@@ -995,11 +1001,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         // Fail closed: never build the batch on a non-authoritative base, or a
         // stale/empty local cache could overwrite the server's real library.
         // Non-fatal — the entries are already imported.
-        val base = iconLibraryBase(key) ?: return null
-        return runCatching {
-            val (icons, result) = iconLibraryRepo.addIconsBatch(ticket, base, items, iconLibraryApi)
-            _libraryIcons.showIfUnlocked(icons)
-            result
-        }.getOrNull()
+        var result: IconLibraryRepository.BatchResult? = null
+        runCatching {
+            editIconLibrary(ticket) { base ->
+                val (icons, batch) = iconLibraryRepo.addIconsBatch(ticket, base, items)
+                result = batch
+                icons
+            }
+        }
+        return result
     }
 }
