@@ -36,7 +36,7 @@ object KeyDerivation {
      * Derive the password auth key from password + salt using Argon2id.
      * This is the base key from which verifier and envelope key are derived.
      */
-    fun derivePasswordAuthKey(password: String, salt: ByteArray): ByteArray {
+    suspend fun derivePasswordAuthKey(password: String, salt: ByteArray): ByteArray {
         return Argon2.hash(password, salt)
     }
 
@@ -60,7 +60,7 @@ object KeyDerivation {
      *
      * @return SetupResult with salt, verifier, and encrypted vault key
      */
-    fun setupPassword(password: String): SetupResult {
+    suspend fun setupPassword(password: String): SetupResult {
         val salt = generateSalt()
         val vaultKey = generateVaultKey()
         val authKey = derivePasswordAuthKey(password, salt)
@@ -81,7 +81,7 @@ object KeyDerivation {
      *
      * @return Vault key bytes, or null if password is wrong
      */
-    fun unlockVault(password: String, salt: ByteArray, storedVerifier: ByteArray, encryptedVaultKey: ByteArray): ByteArray? {
+    suspend fun unlockVault(password: String, salt: ByteArray, storedVerifier: ByteArray, encryptedVaultKey: ByteArray): ByteArray? {
         val authKey = derivePasswordAuthKey(password, salt)
         val verifier = deriveVerifier(authKey)
 

@@ -425,8 +425,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var completingRecovery = false
+
     /**
-     * Finishes the recovery and moves the vault to the account's key. As with [register], a lock doesn't stop it.
+     * Finishes the recovery and moves the vault to the account's key. As with [register], a lock doesn't stop it. Does
+     * nothing while an earlier one is running: the server completes a recovery only once. Its outcome is shown as usual.
      *
      * @param onAdopted as for [register].
      */
@@ -436,6 +439,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         replacementDeviceId: String,
         onAdopted: suspend () -> Unit,
     ) {
+        if (completingRecovery) return
         val ticket = session.begin()
         // Without the old key the accounts on this phone could not move.
         if (ticket.key == null) {
@@ -443,6 +447,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             _error.value = UNLOCK_FIRST
             return
         }
+        completingRecovery = true
         viewModelScope.launch {
             try {
                 authService.completeRecovery(
@@ -453,6 +458,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 _error.value = e.message ?: "Recovery failed"
             } finally {
+                completingRecovery = false
                 ticket.close()
             }
         }

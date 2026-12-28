@@ -72,7 +72,12 @@ class AuthService(
      * password", with no way back in. Derive a second key with the pinned parameters for the local envelope; the
      * server-parameter key is still the one for the login proof and the server's envelopes.
      */
-    private fun localEnvelopeAuthKey(password: String, salt: ByteArray, kdf: KdfConfig, serverAuthKey: ByteArray): ByteArray =
+    private suspend fun localEnvelopeAuthKey(
+        password: String,
+        salt: ByteArray,
+        kdf: KdfConfig,
+        serverAuthKey: ByteArray,
+    ): ByteArray =
         if (LocalKdf.isPinnedDefault(kdf.memoryMb, kdf.iterations, kdf.parallelism)) serverAuthKey
         else Argon2.hash(password, salt)
 

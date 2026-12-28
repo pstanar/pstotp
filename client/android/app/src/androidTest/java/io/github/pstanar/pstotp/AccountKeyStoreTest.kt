@@ -53,7 +53,7 @@ class AccountKeyStoreTest {
 
     private val newKey = KeyDerivation.generateVaultKey()
     private val salt = KeyDerivation.generateSalt()
-    private val password = LocalPassword(salt, Argon2.hash(NEW_PASSWORD, salt))
+    private val password = LocalPassword(salt, runBlocking { Argon2.hash(NEW_PASSWORD, salt) })
     private lateinit var oldKey: ByteArray
 
     /**

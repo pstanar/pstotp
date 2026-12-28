@@ -42,11 +42,16 @@ fun SettingsImportExport(viewModel: VaultViewModel?) {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val data = viewModel.getExportData(exportFormat, exportPassword.ifEmpty { null })
-        if (data != null) {
-            context.contentResolver.openOutputStream(uri)?.use { it.write(data.toByteArray()) }
-            Toast.makeText(context, "Vault exported", Toast.LENGTH_SHORT).show()
-        }
+        // It may finish after this screen is gone.
+        val app = context.applicationContext
+        viewModel.exportVault(
+            exportFormat, exportPassword,
+            onReady = { data ->
+                app.contentResolver.openOutputStream(uri)?.use { it.write(data.toByteArray()) }
+                Toast.makeText(app, "Vault exported", Toast.LENGTH_SHORT).show()
+            },
+            onFailed = { message -> Toast.makeText(app, message, Toast.LENGTH_LONG).show() },
+        )
         showExportDialog = false
         exportPassword = ""
     }

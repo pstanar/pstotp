@@ -1,7 +1,9 @@
 package io.github.pstanar.pstotp.core.repository
 
 import java.util.Base64
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import io.github.pstanar.pstotp.core.crypto.AesGcm
 import io.github.pstanar.pstotp.core.crypto.Hash
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
@@ -27,6 +29,61 @@ internal fun VaultEntryEntity.decrypt(vaultKey: ByteArray): ByteArray? = try {
     AesGcm.decrypt(vaultKey, encryptedPayload, id.toByteArray(Charsets.UTF_8))
 } catch (_: Exception) {
     null
+}
+
+/**
+ * Decrypts and reads the entries, in the background: with icons they can be large.
+ *
+ * @return the vault, and how many entries [vaultKey] opened. That includes any that then can't be read.
+ */
+internal suspend fun List<VaultEntryEntity>.open(vaultKey: ByteArray): Pair<VaultContents, Int> =
+    withContext(Dispatchers.Default) {
+        val entries = mutableListOf<VaultEntry>()
+        val unreadableIds = mutableListOf<String>()
+        var opened = 0
+        for (entity in this@open) {
+            val json = entity.decrypt(vaultKey)
+            if (json != null) opened++
+            val entry = json?.let {
+                try {
+                    toEntry(entity, it)
+                } catch (_: Exception) {
+                    null // Not JSON. The key is right all the same.
+                }
+            }
+            if (entry != null) entries.add(entry) else unreadableIds.add(entity.id)
+        }
+        VaultContents(entries, unreadableIds) to opened
+    }
+
+private fun toEntry(entity: VaultEntryEntity, json: ByteArray): VaultEntry {
+    val plaintext = jsonToPlaintext(json)
+    return VaultEntry(
+        id = entity.id,
+        issuer = plaintext.issuer,
+        accountName = plaintext.accountName,
+        secret = plaintext.secret,
+        algorithm = plaintext.algorithm,
+        digits = plaintext.digits,
+        period = plaintext.period,
+        icon = plaintext.icon,
+        version = 1,
+        sortOrder = entity.sortOrder,
+    )
+}
+
+/** Fills in what an entry leaves out, as the web client does: its older imports stored whatever the file held. */
+private fun jsonToPlaintext(json: ByteArray): VaultEntryPlaintext {
+    val obj = JSONObject(String(json, Charsets.UTF_8))
+    return VaultEntryPlaintext(
+        issuer = obj.optStringOrNull("issuer").orEmpty(),
+        accountName = obj.optStringOrNull("accountName").orEmpty(),
+        secret = obj.optStringOrNull("secret").orEmpty(),
+        algorithm = obj.optString("algorithm", "SHA1"),
+        digits = obj.optInt("digits", 6),
+        period = obj.optInt("period", 30),
+        icon = obj.optStringOrNull("icon"),
+    )
 }
 
 /**
@@ -100,30 +157,15 @@ class VaultRepository(private val db: AppDatabase) {
      * @throws VaultKeyMismatchException if the key is not this vault's.
      */
     suspend fun readVault(vaultKey: ByteArray): VaultContents {
-        val entries = mutableListOf<VaultEntry>()
-        val unreadableIds = mutableListOf<String>()
-        var opened = 0
-        for (entity in entryDao.getAll()) {
-            val json = entity.decrypt(vaultKey)
-            if (json != null) opened++
-            val entry = json?.let {
-                try {
-                    toEntry(entity, it)
-                } catch (_: Exception) {
-                    null // Not JSON. The key is right all the same.
-                }
-            }
-            if (entry != null) entries.add(entry) else unreadableIds.add(entity.id)
+        val (vault, opened) = entryDao.getAll().open(vaultKey)
+        if (isWrongKey(vault.unreadableIds, opened)) {
+            throw VaultKeyMismatchException(vault.unreadableIds.size, vault.unreadableIds.size + vault.entries.size)
         }
-
-        if (isWrongKey(unreadableIds, opened)) {
-            throw VaultKeyMismatchException(unreadableIds.size, unreadableIds.size + entries.size)
-        }
-        val unreadable = unreadableIds.joinToString(",")
+        val unreadable = vault.unreadableIds.joinToString(",")
         if (unreadable != settingsDao.get(SettingsKeys.UNREADABLE_ENTRIES).orEmpty()) {
             settingsDao.set(SettingsEntity(SettingsKeys.UNREADABLE_ENTRIES, unreadable))
         }
-        return VaultContents(entries, unreadableIds)
+        return vault
     }
 
     /** [readVault] for callers that have no use for the unreadable entries. */
@@ -328,22 +370,6 @@ class VaultRepository(private val db: AppDatabase) {
 
     // --- Encryption helpers ---
 
-    private fun toEntry(entity: VaultEntryEntity, json: ByteArray): VaultEntry {
-        val plaintext = jsonToPlaintext(json)
-        return VaultEntry(
-            id = entity.id,
-            issuer = plaintext.issuer,
-            accountName = plaintext.accountName,
-            secret = plaintext.secret,
-            algorithm = plaintext.algorithm,
-            digits = plaintext.digits,
-            period = plaintext.period,
-            icon = plaintext.icon,
-            version = 1,
-            sortOrder = entity.sortOrder,
-        )
-    }
-
     private fun plaintextToJson(plaintext: VaultEntryPlaintext): ByteArray {
         val obj = JSONObject().apply {
             put("issuer", plaintext.issuer)
@@ -355,19 +381,5 @@ class VaultRepository(private val db: AppDatabase) {
             if (plaintext.icon != null) put("icon", plaintext.icon)
         }
         return obj.toString().toByteArray(Charsets.UTF_8)
-    }
-
-    /** Fills in what an entry leaves out, as the web client does: its older imports stored whatever the file held. */
-    private fun jsonToPlaintext(json: ByteArray): VaultEntryPlaintext {
-        val obj = JSONObject(String(json, Charsets.UTF_8))
-        return VaultEntryPlaintext(
-            issuer = obj.optStringOrNull("issuer").orEmpty(),
-            accountName = obj.optStringOrNull("accountName").orEmpty(),
-            secret = obj.optStringOrNull("secret").orEmpty(),
-            algorithm = obj.optString("algorithm", "SHA1"),
-            digits = obj.optInt("digits", 6),
-            period = obj.optInt("period", 30),
-            icon = obj.optStringOrNull("icon"),
-        )
     }
 }

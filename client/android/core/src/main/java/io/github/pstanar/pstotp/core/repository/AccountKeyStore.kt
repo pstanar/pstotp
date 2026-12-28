@@ -9,6 +9,7 @@ import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
@@ -125,9 +126,12 @@ class AccountKeyStore(private val db: AppDatabase) {
     }
 
     /** The entries that neither key opens. */
-    private suspend fun unreadable(oldKey: ByteArray?, newKey: ByteArray): List<String> = entryDao.getAll()
-        .filter { it.decrypt(newKey) == null && (oldKey == null || it.decrypt(oldKey) == null) }
-        .map { it.id }
+    private suspend fun unreadable(oldKey: ByteArray?, newKey: ByteArray): List<String> {
+        val stored = entryDao.getAll()
+        return withContext(Dispatchers.Default) {
+            stored.filter { it.decrypt(newKey) == null && (oldKey == null || it.decrypt(oldKey) == null) }.map { it.id }
+        }
+    }
 
     /** Makes [password] the one that opens the vault offline. The [vaultKey] has to be the one already in use. */
     suspend fun changePassword(password: LocalPassword, vaultKey: ByteArray) =
