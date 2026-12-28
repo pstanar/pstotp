@@ -18,6 +18,7 @@ import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.ui.AuthViewModel
@@ -71,6 +72,8 @@ class LockDuringConnectTest {
     private val uploading = CountDownLatch(1)
     private val uploadAnswer = CountDownLatch(1)
 
+    @Volatile private var refuseRegeneration = false
+
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -84,6 +87,9 @@ class LockDuringConnectTest {
                     }
                     "/api/auth/register" -> held(tokens().put("deviceId", "d"))
                     "/api/recovery/session/s/complete" -> ok(tokens())
+                    "/api/recovery/codes/regenerate" ->
+                        if (refuseRegeneration) MockResponse.Builder().code(401).build() else ok(JSONObject())
+                    "/api/auth/refresh" -> ok(tokens())
                     "/api/devices/self/envelope" -> {
                         if (holdUpload) {
                             uploading.countDown()
@@ -244,7 +250,7 @@ class LockDuringConnectTest {
         val screen = CoroutineScope(Dispatchers.Main)
         screen.launch {
             val result = runCatching { auth.register(url, EMAIL, PASSWORD, null, ::adopted) }
-            events.add(result.fold({ "codes" }, { "failed: $it" }))
+            events.add(result.fold({ "registered" }, { "failed: $it" }))
         }
         assertTrue(reached.await(30, TimeUnit.SECONDS))
 
@@ -255,26 +261,120 @@ class LockDuringConnectTest {
         answer.countDown()
         until("the registration ends") { events.any { it != "adopted" } }
 
-        assertEquals(listOf("adopted", "codes"), events)
+        assertEquals(listOf("adopted", "registered"), events)
         assertEquals(ConnectionState.Connected, auth.connectionState.value)
         assertEquals(EMAIL, auth.email.value)
         assertFalse(vault.isUnlocked.value)
         assertTrue(vault.entries.value.isEmpty())
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
         assertEquals(2, entriesOpenedWith(PASSWORD))
         assertTrue(auth.authService.isConnected())
+        unlock()
+        assertEquals(RecoveryCodes.COUNT, vault.recoveryCodesToSave.value.size)
     }
 
     @Test
     fun aRecoveryKeepsTheVaultOpenWithItsAccounts() = runBlocking {
         recover()
-        until("the recovery ends") { "recovered" in events }
+        until("the recovery ends") { auth.connectionState.value == ConnectionState.Connected }
 
-        assertEquals(listOf("adopted", "recovered"), events)
-        assertEquals(RecoveryCodes.COUNT, auth.recoveryCodes.value.size)
-        assertEquals(ConnectionState.Connected, auth.connectionState.value)
+        assertEquals(listOf("adopted"), events)
+        assertEquals(RecoveryCodes.COUNT, vault.recoveryCodesToSave.value.size)
         assertArrayEquals(accountKey, session.begin().key)
         assertEquals(2, vault.entries.value.size)
         assertEquals(2, entriesOpenedWith(PASSWORD))
+    }
+
+    @Test
+    fun newCodesComeBackAfterAnUnlockUntilTheyAreSaved() {
+        recover()
+        until("the codes are shown") { vault.recoveryCodesToSave.value.isNotEmpty() }
+        val codes = vault.recoveryCodesToSave.value
+
+        onMain { vault.lock() }
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
+        unlock()
+        assertEquals(codes, vault.recoveryCodesToSave.value)
+
+        onMain { vault.confirmRecoveryCodesSaved { events.add("saved") } }
+        until("the codes are forgotten") { "saved" in events }
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
+        onMain { vault.lock() }
+        unlock()
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
+    }
+
+    /** As when Android closes the app while the user is in a password manager. */
+    @Test
+    fun newCodesSurviveARestartOfTheApp() {
+        recover()
+        until("the codes are shown") { vault.recoveryCodesToSave.value.isNotEmpty() }
+        val codes = vault.recoveryCodesToSave.value
+
+        onMain {
+            vault.viewModelScope.cancel()
+            vault = VaultViewModel(app)
+        }
+        unlock()
+
+        assertEquals(codes, vault.recoveryCodesToSave.value)
+    }
+
+    @Test
+    fun aRegenerationFinishesAlthoughTheVaultIsLocked() {
+        connectToTheEnd()
+
+        onMain {
+            auth.regenerateRecoveryCodes(PASSWORD, { vault.showNewRecoveryCodes(); events.add("stored") })
+            vault.lock()
+        }
+        until("the regeneration ends") { !auth.codesRegeneration.value.running }
+
+        assertEquals("stored", events.last())
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
+        unlock()
+        assertEquals(RecoveryCodes.COUNT, vault.recoveryCodesToSave.value.size)
+    }
+
+    @Test
+    fun aRefusedRegenerationKeepsNoCodes() {
+        connectToTheEnd()
+        refuseRegeneration = true
+
+        onMain { auth.regenerateRecoveryCodes(PASSWORD) { events.add("stored") } }
+        until("the regeneration ends") { !auth.codesRegeneration.value.running }
+
+        assertFalse("stored" in events)
+        assertEquals("Incorrect password", auth.codesRegeneration.value.error)
+        onMain { vault.lock() }
+        unlock()
+        assertTrue(vault.recoveryCodesToSave.value.isEmpty())
+    }
+
+    /** As when the screen was left and opened again: the later answer could be for the codes the server replaced first. */
+    @Test
+    fun aSecondRegenerationWaitsForTheFirst() {
+        connectToTheEnd()
+
+        onMain { repeat(2) { auth.regenerateRecoveryCodes(PASSWORD) { events.add("stored") } } }
+        until("the regeneration ends") { !auth.codesRegeneration.value.running }
+
+        assertEquals(1, events.count { it == "stored" })
+        assertEquals(1, requests.count { it == "/api/recovery/codes/regenerate" })
+    }
+
+    @Test
+    fun newCodesAreShownEvenIfTheEntriesCannotBeRead() = runBlocking {
+        val codes = listOf("ABCDEFGHJK", "LMNPQRSTUV")
+        UnsavedRecoveryCodes(db).store(codes, session.begin().key!!)
+        for (entry in db.vaultEntryDao().getAllIncludingDeleted()) {
+            db.vaultEntryDao().upsert(entry.copy(encryptedPayload = ByteArray(40)))
+        }
+
+        vault.reloadAfterKeyChange()
+
+        assertEquals("Vault key mismatch: 2 of 2 entries could not be decrypted.", vault.error.value)
+        assertEquals(codes, vault.recoveryCodesToSave.value)
     }
 
     @Test
@@ -370,10 +470,17 @@ class LockDuringConnectTest {
         }
     }
 
+    private fun unlock() {
+        val done = CountDownLatch(1)
+        onMain { vault.unlock(PASSWORD, onSuccess = {}, onComplete = { done.countDown() }) }
+        assertTrue(done.await(60, TimeUnit.SECONDS))
+        assertTrue("error: ${vault.error.value}", vault.isUnlocked.value)
+    }
+
     private fun recover() {
         answer.countDown()
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
-        onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) { events.add("recovered") } }
+        onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) }
     }
 
     private fun connect() = onMain {

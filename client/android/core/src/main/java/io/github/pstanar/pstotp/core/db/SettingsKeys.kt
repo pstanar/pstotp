@@ -58,6 +58,9 @@ object SettingsKeys {
     // "true" when the server said at sign-in that account recovery would fail until the codes are regenerated
     const val RECOVERY_OUTDATED = "recovery_outdated"
 
+    // New recovery codes until the user confirms having saved them (base64, encrypted, see UnsavedRecoveryCodes)
+    const val UNSAVED_RECOVERY_CODES = "unsaved_recovery_codes"
+
     // Icon library — local-first encrypted blob with last server-ack'd version.
     // Empty (absent) when the user hasn't written a library yet.
     const val ICON_LIBRARY_CIPHERTEXT = "icon_library_ciphertext"         // base64 of nonce||ciphertext||tag

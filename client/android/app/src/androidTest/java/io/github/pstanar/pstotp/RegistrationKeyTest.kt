@@ -9,6 +9,7 @@ import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
@@ -100,9 +101,11 @@ class RegistrationKeyTest {
         session.lock()
         answer.countDown()
 
-        assertEquals(RecoveryCodes.COUNT, registration.await().recoveryCodes.size)
+        registration.await()
         assertFalse(session.isUnlocked.value)
-        assertEquals("Bank", repository.getAllEntries(repository.unlockVault(PASSWORD)!!).single().issuer)
+        val stored = repository.unlockVault(PASSWORD)!!
+        assertEquals("Bank", repository.getAllEntries(stored).single().issuer)
+        assertEquals(RecoveryCodes.COUNT, UnsavedRecoveryCodes(db).load(stored).size)
         assertNull(repository.unlockVault(LOCAL_PASSWORD))
         assertTrue(auth.isConnected())
     }

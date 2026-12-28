@@ -54,13 +54,12 @@ import io.github.pstanar.pstotp.util.PasskeyCancelledException
 fun RecoveryScreen(
     authViewModel: AuthViewModel,
     serverUrl: String,
-    /** Runs as soon as the account's vault key is in use, while the new recovery codes are still to be shown. */
+    /** Runs as soon as the account's vault key is in use. It shows the new recovery codes on top of this screen. */
     onAdopted: suspend () -> Unit,
-    onRecovered: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    // 0=input, 1=processing, 2=pending (hold), 3=completing, 4=done (show codes), 5=webauthn step-up
+    // 0=input, 1=processing, 2=pending (hold), 3=completing (until the new codes are saved), 4=webauthn step-up
     var step by remember { mutableIntStateOf(0) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -68,9 +67,6 @@ fun RecoveryScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var sessionId by remember { mutableStateOf<String?>(null) }
     var releaseTime by remember { mutableStateOf<String?>(null) }
-    var recoveryEnvelope by remember { mutableStateOf<Envelope?>(null) }
-    var replacementDeviceId by remember { mutableStateOf<String?>(null) }
-    var newRecoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
     var hadPendingPhase by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val vmError by authViewModel.error.collectAsStateWithLifecycle()
@@ -104,18 +100,12 @@ fun RecoveryScreen(
     suspend fun handleMaterialStatus(status: String, matReleaseTime: String?, matEnvelope: Envelope?, matDeviceId: String?) {
         when (status) {
             "ready" -> {
-                recoveryEnvelope = matEnvelope
-                replacementDeviceId = matDeviceId
                 step = 3
-                completeRecoveryFlow(
-                    authViewModel, serverUrl, email.trim(), password,
-                    sessionId!!, recoveryEnvelope!!, replacementDeviceId!!,
+                // An error comes back through authViewModel.error, observed above
+                authViewModel.completeRecovery(
+                    serverUrl, email.trim(), password,
+                    sessionId!!, matEnvelope!!, matDeviceId!!,
                     onAdopted = onAdopted,
-                    onCodes = { codes ->
-                        newRecoveryCodes = codes
-                        step = 4
-                    },
-                    onError = { msg -> error = msg; step = if (hadPendingPhase) 2 else 0 },
                 )
             }
             "pending" -> {
@@ -127,7 +117,7 @@ fun RecoveryScreen(
                 step = 2
             }
             "webauthn_required" -> {
-                step = 5 // WebAuthn step-up
+                step = 4 // WebAuthn step-up
             }
             else -> {
                 error = "Unexpected status: $status"
@@ -229,7 +219,7 @@ fun RecoveryScreen(
 
                                     // If WebAuthn is required, handle before checking material
                                     if (result.requiresWebAuthn) {
-                                        step = 5
+                                        step = 4
                                         return@launch
                                     }
 
@@ -347,43 +337,6 @@ fun RecoveryScreen(
                 }
 
                 4 -> {
-                    // Done — show new recovery codes
-                    Text("Account Recovered", style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        "Save your new recovery codes. The old codes are no longer valid.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        newRecoveryCodes.forEachIndexed { index, code ->
-                            Text(
-                                "${index + 1}. $code",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "These codes will not be shown again.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Button(
-                        onClick = onRecovered,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("I've Saved My Codes")
-                    }
-                }
-
-                5 -> {
                     // WebAuthn step-up required
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -413,25 +366,4 @@ fun RecoveryScreen(
             }
         }
     }
-}
-
-private fun completeRecoveryFlow(
-    authViewModel: AuthViewModel,
-    serverUrl: String,
-    email: String,
-    password: String,
-    sessionId: String,
-    envelope: Envelope,
-    replacementDeviceId: String,
-    onAdopted: suspend () -> Unit,
-    onCodes: (List<String>) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onError: (String) -> Unit,
-) {
-    // Use ViewModel method so observable auth state (connectionState, serverUrl, email) is updated
-    authViewModel.completeRecovery(
-        serverUrl, email, password, sessionId, envelope, replacementDeviceId,
-        onAdopted = onAdopted,
-        onRecovered = { onCodes(authViewModel.recoveryCodes.value) },
-    )
-    // Error is surfaced via authViewModel.error which the screen observes
 }

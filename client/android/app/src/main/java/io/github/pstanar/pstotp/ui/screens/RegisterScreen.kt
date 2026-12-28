@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -42,18 +41,16 @@ import io.github.pstanar.pstotp.ui.AuthViewModel
 fun RegisterScreen(
     authViewModel: AuthViewModel,
     serverUrl: String,
-    /** Runs as soon as the account exists and its vault key is in use, while the recovery codes are still to be shown. */
+    /** Runs as soon as the account exists and its vault key is in use. It shows the recovery codes on top of this screen. */
     onAdopted: suspend () -> Unit,
-    onRegistered: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var step by remember { mutableIntStateOf(0) } // 0=email, 1=verify, 2=password, 3=processing, 4=recovery codes
+    var step by remember { mutableIntStateOf(0) } // 0=email, 1=verify, 2=password, 3=processing (until the codes are saved)
     var email by remember { mutableStateOf("") }
     var verificationCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var registrationSessionId by remember { mutableStateOf<String?>(null) }
-    var recoveryCodes by remember { mutableStateOf<List<String>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -209,14 +206,13 @@ fun RegisterScreen(
                             loading = true; error = null
                             scope.launch {
                                 try {
-                                    recoveryCodes = authViewModel.register(
+                                    authViewModel.register(
                                         serverUrl = serverUrl,
                                         email = email.trim(),
                                         password = password,
                                         registrationSessionId = registrationSessionId,
                                         onAdopted = onAdopted,
                                     )
-                                    step = 4
                                 } catch (e: Exception) {
                                     error = e.message ?: "Registration failed"
                                     step = 2
@@ -243,35 +239,6 @@ fun RegisterScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                }
-
-                4 -> {
-                    // Recovery codes
-                    Text("Save Your Recovery Codes", style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        "Store these codes in a safe place. They are the only way to recover your account if you lose all your devices.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        recoveryCodes.forEachIndexed { index, code ->
-                            Text(
-                                "${index + 1}. $code",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    Button(
-                        onClick = onRegistered,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("I've Saved My Codes") }
                 }
             }
         }

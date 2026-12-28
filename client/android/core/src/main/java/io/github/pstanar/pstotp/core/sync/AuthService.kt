@@ -32,7 +32,9 @@ import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.AccountKeyStore
 import io.github.pstanar.pstotp.core.repository.LocalPassword
 import io.github.pstanar.pstotp.core.repository.SessionDetails
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.session.SignInCancelledException
+import io.github.pstanar.pstotp.core.session.VaultLockedException
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.util.optStringOrNull
 import kotlinx.coroutines.NonCancellable
@@ -89,6 +91,7 @@ class AuthService(
      * @param cancelOnLock whether a lock since the [ticket] cancels it.
      * @param password null if nothing proves where [vaultKey] came from. Then it has to be this device's key already, and
      *   the local password stays as it is.
+     * @param recoveryCodes the account's new recovery codes, if it has any. They need a [password].
      * @throws SignInCancelledException if a lock cancelled it. Nothing has changed.
      * @throws AccountKeyMismatchException if the vault would not open with [vaultKey], or if it had to be this device's key
      *   and isn't. Nothing has changed.
@@ -102,9 +105,10 @@ class AuthService(
         accessToken: String?,
         refreshToken: String?,
         forcePasswordReset: Boolean = false,
+        recoveryCodes: List<String>? = null,
     ) = withContext(NonCancellable) {
         session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
-            if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, beforeCommit)
+            if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, recoveryCodes, beforeCommit)
             else keyStore.keep(vaultKey, details, beforeCommit)
         }
         // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
@@ -383,12 +387,11 @@ class AuthService(
      *
      * Generates all cryptographic material: vault key, password verifier,
      * password envelope, device envelope, recovery codes + envelope. When it
-     * returns, the new account's vault key is this device's key.
+     * returns, the new account's vault key is this device's key, and the codes are in [UnsavedRecoveryCodes].
      *
      * Neither a lock nor leaving the screen stops it once the request is sent: the server may already have the account.
      *
      * @param ticket What is stored under its key moves to the new account's key
-     * @return RegistrationResult with recovery codes to display to the user
      */
     suspend fun register(
         serverUrl: String,
@@ -396,7 +399,7 @@ class AuthService(
         password: String,
         registrationSessionId: String?,
         ticket: VaultSession.Ticket,
-    ): RegistrationResult {
+    ) {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
         // Generate vault key and salt
@@ -451,11 +454,9 @@ class AuthService(
                 adoptAccount(
                     ticket, vaultKey, cancelOnLock = false, LocalPassword(salt, authKey),
                     SessionDetails(serverUrl, result.userId, result.deviceId, email, recoveryOutdated = false),
-                    result.accessToken, result.refreshToken,
+                    result.accessToken, result.refreshToken, recoveryCodes = recoveryCodeSet.codes,
                 )
             }
-
-            return RegistrationResult(recoveryCodeSet.codes)
         } finally {
             vaultKey.fill(0)
         }
@@ -592,8 +593,9 @@ class AuthService(
      * Neither a lock nor leaving the screen stops it once the request is sent: the server completes a recovery only
      * once, and replaces the recovery codes with it.
      *
+     * When it returns, the new recovery codes are in [UnsavedRecoveryCodes].
+     *
      * @param ticket What is stored under its key moves to the account's key
-     * @return the new recovery codes to display to the user
      */
     suspend fun completeRecovery(
         serverUrl: String,
@@ -603,7 +605,7 @@ class AuthService(
         recoveryEnvelope: Envelope,
         replacementDeviceId: String,
         ticket: VaultSession.Ticket,
-    ): RecoveryResult {
+    ) {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
         // Use the SAME persisted ECDH key pair that getRecoveryMaterial registered
@@ -650,10 +652,9 @@ class AuthService(
                     accessToken = response.optStringOrNull("accessToken"),
                     refreshToken = response.optStringOrNull("refreshToken"),
                     forcePasswordReset = response.optBoolean("forcePasswordReset"),
+                    recoveryCodes = newCodeSet.codes,
                 )
             }
-
-            return RecoveryResult(newCodeSet.codes)
         } finally {
             vaultKey.fill(0)
         }
@@ -672,16 +673,25 @@ class AuthService(
         return StepUpProof.build(authKey, challenge.challenge.nonce, challenge.loginSessionId) to authKey
     }
 
-    /** Regenerate recovery codes. Requires password to derive the recovery unlock key. */
-    suspend fun regenerateRecoveryCodes(email: String, password: String, vaultKey: ByteArray): List<String> {
+    /**
+     * Replaces the recovery codes; the new ones are then in [UnsavedRecoveryCodes]. Requires the password to derive the
+     * recovery unlock key. Neither a lock nor cancelling the caller stops it once the request is sent: the server may
+     * already have replaced the codes.
+     */
+    suspend fun regenerateRecoveryCodes(email: String, password: String, ticket: VaultSession.Ticket) {
+        val vaultKey = ticket.key ?: throw VaultLockedException()
         // The server verifies the password proof before it replaces the codes, so a typo can no longer
         // produce codes whose recovery envelope could never be opened.
         val (currentProof, authKey) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
 
         val codeSet = RecoveryCodes.generate()
-        recoveryApi.regenerateCodes(codeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey)), currentProof)
-        saveRecoveryOutdated(false)
-        return codeSet.codes
+        val recovery = codeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            recoveryApi.regenerateCodes(recovery, currentProof)
+            session.write(ticket) { key -> UnsavedRecoveryCodes(db).store(codeSet.codes, key) }
+            saveRecoveryOutdated(false)
+        }
     }
 
     /** Begin registration — request verification code. */
@@ -791,14 +801,6 @@ sealed class ChangePasswordResult {
     data object Success : ChangePasswordResult()
     data class Error(val message: String) : ChangePasswordResult()
 }
-
-data class RecoveryResult(
-    val recoveryCodes: List<String>,
-)
-
-data class RegistrationResult(
-    val recoveryCodes: List<String>,
-)
 
 sealed class PasskeyLoginResult {
     /** The account's vault key and session are in use. */
