@@ -203,6 +203,12 @@ SQL for each provider — the same C# model change often produces
 non-equivalent DDL across dialects, and you'll want to spot that before it
 reaches a test run.
 
+**MySQL: a primary-key change needs hand-written SQL.** The provider generates
+nothing for `DropPrimaryKey` / `AddPrimaryKey`, without a warning, and the
+migration is still recorded as applied. `HasPendingModelChanges` can't see that
+either. Use `migrationBuilder.Sql` (see `VaultEntryKeyPerAccount`), and check
+with `dotnet ef migrations script`.
+
 In Development the server applies migrations automatically on startup. In
 production it applies them for SQLite (zero-config) but **not** for the
 other providers — those are expected to be applied deliberately with

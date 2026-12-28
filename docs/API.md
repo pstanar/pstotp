@@ -207,7 +207,20 @@ you get a 409:
 Last-write-wins per project policy: clients refetch the entry, merge
 their local change onto the server's state, and PUT again with the
 new version. The `currentVersion` field tells you what to refetch
-against.
+against. `EntryVersion` is an EF concurrency token, so of two writers
+that both passed the in-memory check, one still gets the 409.
+
+A deletion is final: a `PUT` to a deleted entry is a 409 whatever
+version it carries. If the refetched entry has a `deletedAt`, take over
+the deletion instead of trying again. `DELETE` has no version and wins
+over a simultaneous edit.
+
+`DELETE` and reorder can return a 409 without a `currentVersion` when
+other requests keep changing the same entries. Nothing was changed
+then; send the same request again.
+
+Entry ids are chosen by the client and are unique per account, not
+across accounts.
 
 ### Icon library
 

@@ -398,8 +398,10 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.VaultEntry", b =>
                 {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("CreatedAt")
@@ -413,6 +415,7 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                         .HasColumnType("BLOB");
 
                     b.Property<int>("EntryVersion")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("SortOrder")
@@ -421,10 +424,7 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
+                    b.HasKey("UserId", "Id");
 
                     b.HasIndex("UserId", "DeletedAt");
 

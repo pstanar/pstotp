@@ -8,6 +8,8 @@ namespace PsTotp.Server.Api.EndPoints;
 
 public static class VaultEndpoints
 {
+    private const int MaxSaveAttempts = 5;
+
     public static async Task<IResult> GetVault(
         ClaimsPrincipal user,
         AppDbContext db)
@@ -47,14 +49,22 @@ public static class VaultEndpoints
 
         if (existing != null)
         {
-            if (existing.EntryVersion != request.EntryVersion)
-                return Results.Conflict(new { Error = "Version conflict", CurrentVersion = existing.EntryVersion });
+            // A deletion is final, whatever version the client has. Clients take a 409 as "use what the server has".
+            if (existing.DeletedAt != null || existing.EntryVersion != request.EntryVersion)
+                return VersionConflict(existing.EntryVersion);
 
             existing.EntryPayload = Convert.FromBase64String(request.EntryPayload);
             existing.EntryVersion++;
             existing.UpdatedAt = now;
 
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return VersionConflict(await GetVersionAsync(db, userId, entryId) ?? 0);
+            }
             return Results.Ok(new VaultEntryUpsertResponse(existing.Id, existing.EntryVersion, existing.UpdatedAt));
         }
 
@@ -75,7 +85,17 @@ public static class VaultEndpoints
         };
 
         db.VaultEntries.Add(entry);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            // Another request may have created the same entry in the meantime. Any other failure is a real one.
+            if (await GetVersionAsync(db, userId, entryId) is not { } version)
+                throw;
+            return VersionConflict(version);
+        }
 
         return Results.Ok(new VaultEntryUpsertResponse(entry.Id, entry.EntryVersion, entry.UpdatedAt));
     }
@@ -87,19 +107,20 @@ public static class VaultEndpoints
     {
         var userId = DeviceAuthHelper.GetUserId(user);
 
-        var entries = await db.VaultEntries
-            .Where(e => e.UserId == userId && e.DeletedAt == null)
-            .ToListAsync();
-
-        var lookup = entries.ToDictionary(e => e.Id);
-        for (var i = 0; i < request.EntryIds.Count; i++)
+        var saved = await TrySaveAsync(db, async () =>
         {
-            if (lookup.TryGetValue(request.EntryIds[i], out var entry))
-                entry.SortOrder = i;
-        }
+            var lookup = await db.VaultEntries
+                .Where(e => e.UserId == userId && e.DeletedAt == null)
+                .ToDictionaryAsync(e => e.Id);
 
-        await db.SaveChangesAsync();
-        return Results.Ok();
+            for (var i = 0; i < request.EntryIds.Count; i++)
+            {
+                if (lookup.TryGetValue(request.EntryIds[i], out var entry))
+                    entry.SortOrder = i;
+            }
+        });
+
+        return saved ? Results.Ok() : Busy();
     }
 
     public static async Task<IResult> DeleteEntry(
@@ -109,17 +130,57 @@ public static class VaultEndpoints
     {
         var userId = DeviceAuthHelper.GetUserId(user);
 
-        var entry = await db.VaultEntries
-            .FirstOrDefaultAsync(e => e.Id == entryId && e.UserId == userId);
+        var found = false;
+        var saved = await TrySaveAsync(db, async () =>
+        {
+            var entry = await db.VaultEntries
+                .FirstOrDefaultAsync(e => e.Id == entryId && e.UserId == userId);
 
-        if (entry is null)
-            return Results.NotFound();
+            found = entry is not null;
+            if (entry is null || entry.DeletedAt != null)
+                return;
 
-        entry.DeletedAt = DateTime.UtcNow;
-        entry.UpdatedAt = DateTime.UtcNow;
-        entry.EntryVersion++;
+            var now = DateTime.UtcNow;
+            entry.DeletedAt = now;
+            entry.UpdatedAt = now;
+            entry.EntryVersion++;
+        });
 
-        await db.SaveChangesAsync();
-        return Results.Ok();
+        if (!saved) return Busy();
+        return found ? Results.Ok() : Results.NotFound();
     }
+
+    /// <summary>
+    /// Saves a change that applies whatever version the entries have. When another request changes one of them in the
+    /// meantime, <paramref name="change"/> runs again on fresh data. False when that keeps happening.
+    /// </summary>
+    private static async Task<bool> TrySaveAsync(AppDbContext db, Func<Task> change)
+    {
+        for (var attempt = 0; attempt < MaxSaveAttempts; attempt++)
+        {
+            await change();
+            try
+            {
+                await db.SaveChangesAsync();
+                return true;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                db.ChangeTracker.Clear();
+            }
+        }
+        return false;
+    }
+
+    private static Task<int?> GetVersionAsync(AppDbContext db, Guid userId, Guid entryId) =>
+        db.VaultEntries.AsNoTracking()
+            .Where(e => e.UserId == userId && e.Id == entryId)
+            .Select(e => (int?)e.EntryVersion)
+            .FirstOrDefaultAsync();
+
+    private static IResult VersionConflict(int currentVersion) =>
+        Results.Conflict(new { Error = "Version conflict", CurrentVersion = currentVersion });
+
+    private static IResult Busy() =>
+        Results.Conflict(new { Error = "The vault is being changed by another request; try again" });
 }

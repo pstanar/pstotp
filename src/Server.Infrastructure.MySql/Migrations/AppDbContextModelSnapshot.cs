@@ -400,8 +400,10 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.VaultEntry", b =>
                 {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("char(36)");
+
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("char(36)");
 
                     b.Property<DateTime>("CreatedAt")
@@ -415,6 +417,7 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                         .HasColumnType("longblob");
 
                     b.Property<int>("EntryVersion")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<int>("SortOrder")
@@ -423,10 +426,7 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime(6)");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("char(36)");
-
-                    b.HasKey("Id");
+                    b.HasKey("UserId", "Id");
 
                     b.HasIndex("UserId", "DeletedAt");
 
