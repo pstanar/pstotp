@@ -219,7 +219,7 @@ class AccountKeyStoreTest {
     }
 
     private suspend fun replace(oldKey: ByteArray?, beforeCommit: () -> Unit = {}) =
-        store.replace(oldKey, newKey, password, SESSION, beforeCommit)
+        store.replace(oldKey, newKey, password, SESSION, beforeCommit = beforeCommit)
 
     private suspend fun addSyncedEntry(issuer: String): String {
         val id = repository.addEntry(oldKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP")).id

@@ -21,6 +21,7 @@ import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.nav.AppNavGraph
 import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
+import io.github.pstanar.pstotp.ui.nav.RecoveryCodesPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
 import io.github.pstanar.pstotp.ui.theme.PsTotpTheme
 import io.github.pstanar.pstotp.util.LocalServerAccessGate
@@ -94,6 +95,7 @@ class MainActivity : FragmentActivity() {
                         }
 
                         PasswordResetPrompt(navController, authViewModel, isUnlocked)
+                        RecoveryCodesPrompt(navController, viewModel, authViewModel)
 
                         CompositionLocalProvider(
                             LocalServerAccessGate provides rememberLocalNetworkGate(this@MainActivity),

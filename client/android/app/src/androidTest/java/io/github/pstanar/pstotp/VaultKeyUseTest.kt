@@ -331,7 +331,7 @@ class VaultKeyUseTest {
 
         session.begin().use { ticket ->
             session.adopt(ticket, newKey, cancelOnLock = true) { beforeCommit ->
-                AccountKeyStore(db).replace(ticket.key, newKey, password, account, beforeCommit)
+                AccountKeyStore(db).replace(ticket.key, newKey, password, account, beforeCommit = beforeCommit)
             }
         }
         assertTrue(library.pushIfDirty(iconApi, newKey))

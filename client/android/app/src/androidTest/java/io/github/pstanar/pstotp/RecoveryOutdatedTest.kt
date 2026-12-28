@@ -161,7 +161,7 @@ class RecoveryOutdatedTest {
         earlierFlag()
         connect()
 
-        auth.regenerateRecoveryCodes(EMAIL, PASSWORD, vaultKey)
+        session.begin().use { auth.regenerateRecoveryCodes(EMAIL, PASSWORD, it) }
 
         assertNotEquals("true", flag())
     }
@@ -191,7 +191,7 @@ class RecoveryOutdatedTest {
         connect()
         refuseProof = true
 
-        assertRefused { auth.regenerateRecoveryCodes(EMAIL, PASSWORD, vaultKey) }
+        assertRefused { session.begin().use { auth.regenerateRecoveryCodes(EMAIL, PASSWORD, it) } }
 
         assertEquals("true", flag())
     }

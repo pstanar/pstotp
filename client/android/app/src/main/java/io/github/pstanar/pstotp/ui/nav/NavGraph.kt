@@ -27,6 +27,7 @@ import io.github.pstanar.pstotp.ui.screens.RegisterScreen
 import io.github.pstanar.pstotp.ui.screens.SettingsScreen
 import io.github.pstanar.pstotp.ui.screens.SetupScreen
 import io.github.pstanar.pstotp.ui.screens.UnlockScreen
+import io.github.pstanar.pstotp.ui.screens.UnsavedRecoveryCodesDialog
 import io.github.pstanar.pstotp.ui.screens.VaultScreen
 
 object Routes {
@@ -52,7 +53,7 @@ object Routes {
 
 /**
  * Opens the password change when a reset is forced, once per unlock. It waits for the vault or settings screen, so it
- * can't be popped by a screen that is finishing a connect, or cover new recovery codes.
+ * can't be popped by a screen that is finishing a connect.
  */
 @Composable
 fun PasswordResetPrompt(navController: NavHostController, authViewModel: AuthViewModel, isUnlocked: Boolean) {
@@ -71,6 +72,30 @@ fun PasswordResetPrompt(navController: NavHostController, authViewModel: AuthVie
             navController.navigate(Routes.CHANGE_PASSWORD)
         }
     }
+}
+
+/**
+ * Shows new recovery codes on top of whatever screen is open, until the user has saved them. A lock hides them, and the
+ * next unlock shows them again.
+ */
+@Composable
+fun RecoveryCodesPrompt(navController: NavHostController, viewModel: VaultViewModel, authViewModel: AuthViewModel) {
+    val codes by viewModel.recoveryCodesToSave.collectAsStateWithLifecycle()
+    if (codes.isEmpty()) return
+    UnsavedRecoveryCodesDialog(
+        codes = codes,
+        onSaved = {
+            viewModel.confirmRecoveryCodesSaved {
+                // The screens that made the codes have nothing left to do.
+                when (navController.currentDestination?.route) {
+                    Routes.CONNECT_SERVER, Routes.REGISTER, Routes.RECOVERY ->
+                        navController.popBackStack(Routes.VAULT, inclusive = false)
+                    Routes.REGENERATE_CODES -> navController.popBackStack()
+                }
+                authViewModel.syncNow()
+            }
+        },
+    )
 }
 
 @Composable
@@ -173,12 +198,6 @@ fun AppNavGraph(
                 authViewModel = authViewModel,
                 serverUrl = serverUrl,
                 onAdopted = viewModel::reloadAfterKeyChange,
-                onRegistered = {
-                    authViewModel.syncNow()
-                    navController.navigate(Routes.VAULT) {
-                        popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
-                    }
-                },
                 onBack = { navController.popBackStack() },
             )
         }
@@ -198,12 +217,6 @@ fun AppNavGraph(
                 authViewModel = authViewModel,
                 serverUrl = serverUrl,
                 onAdopted = viewModel::reloadAfterKeyChange,
-                onRecovered = {
-                    authViewModel.syncNow()
-                    navController.navigate(Routes.VAULT) {
-                        popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
-                    }
-                },
                 onBack = { navController.popBackStack() },
             )
         }

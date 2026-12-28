@@ -29,6 +29,7 @@ import io.github.pstanar.pstotp.core.util.IconFetch
 import javax.crypto.Cipher
 import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
 import io.github.pstanar.pstotp.core.repository.IconLibrarySync
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultLockedException
@@ -102,6 +103,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _entries = MutableStateFlow<List<VaultEntry>>(emptyList())
     val entries: StateFlow<List<VaultEntry>> = _entries.asStateFlow()
+
+    private val unsavedCodes = UnsavedRecoveryCodes(AppDatabase.getInstance(application))
+    private val _recoveryCodesToSave = MutableStateFlow<List<String>>(emptyList())
+
+    /** New recovery codes to show until [confirmRecoveryCodesSaved]. Empty while the vault is locked. */
+    val recoveryCodesToSave: StateFlow<List<String>> = _recoveryCodesToSave.asStateFlow()
 
     private val _isBiometricEnabled = MutableStateFlow(false)
     val isBiometricEnabled: StateFlow<Boolean> = _isBiometricEnabled.asStateFlow()
@@ -373,7 +380,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun completeUnlock(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
         val entries = repository.getAllEntries(vaultKey)
         val icons = iconLibraryRepo.loadLocal(vaultKey).icons
+        val codes = unsavedCodes.load(vaultKey)
         openSession(ticket, vaultKey)
+        _recoveryCodesToSave.value = codes
         showVault(entries, icons)
     }
 
@@ -424,6 +433,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         session.lock()
         _entries.value = emptyList()
         _libraryIcons.value = emptyList()
+        _recoveryCodesToSave.value = emptyList()
         iconLibraryHydrated = false
     }
 
@@ -443,6 +453,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         // Even if reading fails: the library now belongs to an account whose copy hasn't been pulled.
         iconLibraryHydrated = false
         try {
+            // First: the user needs them even if the entries can't be read.
+            showNewRecoveryCodes()
             val entries = repository.getAllEntries(key)
             val icons = iconLibraryRepo.loadLocal(key).icons
             if (session.isUnlocked.value) showVault(entries, icons)
@@ -450,6 +462,21 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _error.value = keyMismatchMessage(e)
         } catch (e: Exception) {
             _error.value = "Failed to reload vault: ${e.message}"
+        }
+    }
+
+    /** Shows recovery codes that were just stored. If the vault was locked meanwhile, the next unlock shows them. */
+    suspend fun showNewRecoveryCodes(): Unit = session.begin().use { ticket ->
+        val codes = unsavedCodes.load(ticket.key ?: return)
+        if (session.isUnlocked.value) _recoveryCodesToSave.value = codes
+    }
+
+    /** The user has saved the codes: forgets them for good, then runs [onDone]. */
+    fun confirmRecoveryCodesSaved(onDone: () -> Unit) {
+        viewModelScope.launch {
+            unsavedCodes.clear()
+            _recoveryCodesToSave.value = emptyList()
+            onDone()
         }
     }
 

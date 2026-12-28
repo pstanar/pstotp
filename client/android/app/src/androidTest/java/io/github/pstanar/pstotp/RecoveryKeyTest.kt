@@ -14,6 +14,7 @@ import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.PendingRecovery
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
@@ -98,9 +99,10 @@ class RecoveryKeyTest {
     fun theLocalAccountsMoveToTheRecoveredKey() = runBlocking {
         answer.countDown()
 
-        assertEquals(RecoveryCodes.COUNT, recover().recoveryCodes.size)
+        recover()
 
         assertMoved()
+        assertEquals(RecoveryCodes.COUNT, UnsavedRecoveryCodes(db).load(accountKey).size)
         assertArrayEquals(accountKey, session.begin().key)
         assertEquals(2, db.vaultEntryDao().getPendingSync().size)
         assertNull(auth.loadPendingRecovery())

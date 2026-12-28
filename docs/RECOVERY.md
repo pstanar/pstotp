@@ -31,7 +31,9 @@ the matching walkthrough.
 ## What recovery codes are
 
 When you register, the client generates **eight one-time recovery
-codes** and shows them to you exactly once. They look like this:
+codes** and shows them to you exactly once. (The Android app keeps
+them, encrypted, and shows them again after an unlock until you tap
+**I've Saved My Codes**.) They look like this:
 
 ```
 XP3Q7MRKD9

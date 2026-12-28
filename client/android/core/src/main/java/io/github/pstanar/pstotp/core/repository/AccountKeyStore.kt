@@ -44,6 +44,7 @@ class AccountKeyStore(private val db: AppDatabase) {
      * Cancelling the caller doesn't stop it, and it doesn't throw once the transaction has committed.
      *
      * @param oldKey null if it isn't known. Then nothing is moved, and [newKey] has to open the entries as they are.
+     * @param recoveryCodes the account's new recovery codes, kept until the user has saved them; null if it has no new ones.
      * @param beforeCommit runs last in the transaction. An exception from it undoes the change and is passed on.
      * @throws AccountKeyMismatchException if the vault would not open with [newKey].
      */
@@ -52,6 +53,7 @@ class AccountKeyStore(private val db: AppDatabase) {
         newKey: ByteArray,
         password: LocalPassword,
         session: SessionDetails,
+        recoveryCodes: List<String>? = null,
         beforeCommit: () -> Unit,
     ) {
         val biometricKeyIsStale = VaultKeyChange.biometricKeyIsStale(oldKey, newKey)
@@ -68,6 +70,7 @@ class AccountKeyStore(private val db: AppDatabase) {
                 savePasswordEnvelope(password, newKey)
                 if (biometricKeyIsStale) clearBiometricSettings()
                 saveSession(session)
+                if (recoveryCodes != null) UnsavedRecoveryCodes(db).store(recoveryCodes, newKey)
                 checkVaultOpens(newKey)
                 beforeCommit()
             }

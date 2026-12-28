@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.pstanar.pstotp.core.api.ApiClient
@@ -138,7 +139,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     is LoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {
-                signInFailed(before, signInError(e, "Connection failed"))
+                signInFailed(before, passwordError(e, "Connection failed"))
             } finally {
                 ticket.close()
                 onComplete()
@@ -269,7 +270,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     else -> signInFailed(before, "Unexpected result")
                 }
             } catch (e: Exception) {
-                signInFailed(before, signInError(e, "Password unlock failed"))
+                signInFailed(before, passwordError(e, "Password unlock failed"))
             } finally {
                 ticket.close()
                 onComplete()
@@ -310,9 +311,13 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _error.value = message
     }
 
-    /** At sign-in, a refused proof means a wrong email or password. */
-    private fun signInError(e: Exception, fallback: String): String = when {
-        e.isRejectedPasswordProof() -> "Incorrect email or password"
+    /** @param refused what a refused password proof means. At sign-in, the email can be wrong too. */
+    private fun passwordError(
+        e: Exception,
+        fallback: String,
+        refused: String = "Incorrect email or password",
+    ): String = when {
+        e.isRejectedPasswordProof() -> refused
         e.isThrottled() -> "Too many attempts. Please try again later."
         else -> friendlyError(e, fallback)
     }
@@ -355,8 +360,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
      * Creates the account and moves the vault to its key. Once the request is sent, neither a lock nor cancelling the
      * caller stops it, the update of the connection state included.
      *
-     * @param onAdopted runs once the account's key is in use, to show the vault again. The vault may be locked by then.
-     * @return the recovery codes to show.
+     * @param onAdopted runs once the account's key is in use, to show the vault again, and the recovery codes with it. The
+     *   vault may be locked by then.
      */
     suspend fun register(
         serverUrl: String,
@@ -364,15 +369,14 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         password: String,
         registrationSessionId: String?,
         onAdopted: suspend () -> Unit,
-    ): List<String> = session.begin().use { ticket ->
+    ) = session.begin().use { ticket ->
         // Without the old key the accounts on this phone could not move, and the new account would exist all the same.
         check(ticket.key != null) { UNLOCK_FIRST }
-        val result = authService.register(serverUrl, email, password, registrationSessionId, ticket)
+        authService.register(serverUrl, email, password, registrationSessionId, ticket)
         withContext(NonCancellable) {
             onAdopted()
             markConnected(serverUrl.trimEnd('/'), email)
         }
-        result.recoveryCodes
     }
 
     // --- Recovery ---
@@ -408,21 +412,16 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _recoveryCodes = MutableStateFlow<List<String>>(emptyList())
-    val recoveryCodes: StateFlow<List<String>> = _recoveryCodes.asStateFlow()
-
     /**
      * Finishes the recovery and moves the vault to the account's key. As with [register], a lock doesn't stop it.
      *
-     * @param onAdopted runs once the account's key is in use, to show the vault again. The vault may be locked by then.
-     * @param onRecovered runs last, when [recoveryCodes] has the new codes.
+     * @param onAdopted as for [register].
      */
     fun completeRecovery(
         serverUrl: String, email: String, password: String,
         sessionId: String, envelope: io.github.pstanar.pstotp.core.model.api.Envelope,
         replacementDeviceId: String,
         onAdopted: suspend () -> Unit,
-        onRecovered: () -> Unit,
     ) {
         val ticket = session.begin()
         // Without the old key the accounts on this phone could not move.
@@ -433,13 +432,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val result = authService.completeRecovery(
+                authService.completeRecovery(
                     serverUrl, email, password, sessionId, envelope, replacementDeviceId, ticket,
                 )
-                _recoveryCodes.value = result.recoveryCodes
                 onAdopted()
                 markConnected(serverUrl.trimEnd('/'), email)
-                onRecovered()
             } catch (e: Exception) {
                 _error.value = e.message ?: "Recovery failed"
             } finally {
@@ -448,10 +445,44 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _codesRegeneration = MutableStateFlow(CodesRegeneration())
+
+    /** Kept here and not in the screen, which may be closed and opened again while the request is running. */
+    val codesRegeneration: StateFlow<CodesRegeneration> = _codesRegeneration.asStateFlow()
+
+    fun clearCodesRegenerationError() = _codesRegeneration.update { it.copy(error = null) }
+
+    /**
+     * Replaces the recovery codes. Leaving the screen or a lock doesn't stop it. Does nothing while an earlier one is
+     * running: if their answers came in the wrong order, the codes kept here would not be the server's.
+     *
+     * @param onStored runs once the new codes are stored, to show them. The vault may be locked by then.
+     */
+    fun regenerateRecoveryCodes(password: String, onStored: suspend () -> Unit) {
+        if (_codesRegeneration.value.running) return
+        _codesRegeneration.value = CodesRegeneration(running = true)
+        val ticket = session.begin()
+        viewModelScope.launch {
+            var error: String? = null
+            try {
+                authService.regenerateRecoveryCodes(email.value, password, ticket)
+                onStored()
+            } catch (e: Exception) {
+                error = passwordError(e, "Failed to regenerate codes", refused = "Incorrect password")
+            } finally {
+                ticket.close()
+                _codesRegeneration.value = CodesRegeneration(error = error)
+            }
+        }
+    }
+
     private companion object {
         const val UNLOCK_FIRST = "Vault is locked. Unlock it first."
     }
 }
+
+/** @param error why the last one failed. */
+data class CodesRegeneration(val running: Boolean = false, val error: String? = null)
 
 enum class ConnectionState { Disconnected, Connecting, Connected, PendingApproval, Error }
 
