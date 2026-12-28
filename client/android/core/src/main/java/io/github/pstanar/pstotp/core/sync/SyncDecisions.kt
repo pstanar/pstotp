@@ -9,14 +9,11 @@ import io.github.pstanar.pstotp.core.api.ApiException
 object SyncDecisions {
 
     /**
-     * Whether the tombstone of a locally deleted entry may be dropped after trying to delete it on the server.
-     *
-     * Only when the server confirmed ([failure] null) or has never heard of the entry (404). Any other failure
-     * (offline, a 5xx, a throttle) must keep it: dropping it means the deletion is never sent and the entry comes
-     * back at the next pull.
+     * Whether a failed push says something about that entry only, so that the others can still be pushed. A problem with
+     * the session, the connection or the server's load would hit them all.
      */
-    fun tombstoneCanBeDropped(failure: Throwable?): Boolean =
-        failure == null || (failure is ApiException && failure.statusCode == 404)
+    fun concernsOnlyThisEntry(failure: ApiException): Boolean =
+        failure.statusCode !in setOf(401, 403, 429) && failure.statusCode <= 500
 
     /** What identifies a local entry's content: anything a local edit or delete changes. */
     class LocalVersion(val payload: ByteArray, val updatedAt: Long, val deletedAt: Long?) {

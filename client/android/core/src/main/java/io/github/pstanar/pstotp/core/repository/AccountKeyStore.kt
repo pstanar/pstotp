@@ -40,9 +40,9 @@ class AccountKeyStore(private val db: AppDatabase) {
     private val repository = VaultRepository(db)
 
     /**
-     * Moves everything stored under [oldKey] to [newKey] and stores the [password] envelope and the [session], all in
-     * one transaction: if anything fails, nothing has changed. What was moved is queued for sync. The mode is
-     * standalone afterwards, until [markConnected].
+     * Moves everything stored under [oldKey] to [newKey], except deleted entries, and stores the [password] envelope
+     * and the [session], all in one transaction: if anything fails, nothing has changed. What was moved is queued for
+     * sync. The mode is standalone afterwards, until [markConnected].
      *
      * Cancelling the caller doesn't stop it, and it doesn't throw once the transaction has committed.
      *
@@ -141,17 +141,25 @@ class AccountKeyStore(private val db: AppDatabase) {
     suspend fun markConnected() = set(SettingsKeys.MODE, SettingsKeys.MODE_CONNECTED)
 
     /**
-     * Deleted entries are moved as well, since their deletion may still have to be synced. An entry that [oldKey]
-     * can't read is left as it is.
+     * The new account may have entries with the same IDs, if this device was connected to it before. So nothing that
+     * the earlier account's server said about an entry is taken along: with its version, a push could overwrite the new
+     * account's copy, and a deletion would delete it there too.
+     *
+     * The IDs stay: with new ones, going back to an account would leave every entry in it twice.
+     *
+     * An entry that [oldKey] can't read is left as it is.
      */
     private suspend fun moveEntries(oldKey: ByteArray, newKey: ByteArray) {
-        for (entity in entryDao.getAllIncludingDeleted()) {
+        entryDao.forgetDeleted()
+        for (entity in entryDao.getAll()) {
             val moved = try {
                 VaultKeyChange.reencryptEntry(entity.id, entity.encryptedPayload, oldKey, newKey)
             } catch (_: Exception) {
                 continue
             }
-            entryDao.upsert(entity.copy(encryptedPayload = moved, pendingSync = true))
+            entryDao.upsert(
+                entity.copy(encryptedPayload = moved, pendingSync = true, entryVersion = 0, serverUpdatedAt = null),
+            )
         }
         set(SettingsKeys.PENDING_REORDER, "true")
     }

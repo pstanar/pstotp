@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
@@ -203,7 +204,7 @@ class ApiClient(baseUrl: String) {
             if (response.code == 403 && message == PASSWORD_RESET_REQUIRED) requirePasswordReset()
             when (response.code) {
                 401 -> throw ApiException(401, message)
-                409 -> throw ConflictException(message)
+                409 -> throw ConflictException(message, currentVersion(responseBody))
                 else -> throw ApiException(response.code, message)
             }
         }
@@ -213,6 +214,12 @@ class ApiClient(baseUrl: String) {
         } else {
             parser(JSONObject(responseBody))
         }
+    }
+
+    private fun currentVersion(body: String): Int? = try {
+        JSONObject(body).getInt("currentVersion")
+    } catch (_: JSONException) {
+        null
     }
 
     private fun errorMessage(response: Response, body: String?): String =

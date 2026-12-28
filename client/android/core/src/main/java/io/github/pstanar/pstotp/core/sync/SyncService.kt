@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.core.sync
 
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.api.ApiClient
+import io.github.pstanar.pstotp.core.api.ApiException
 import io.github.pstanar.pstotp.core.api.ConflictException
 import io.github.pstanar.pstotp.core.api.SessionExpiredException
 import io.github.pstanar.pstotp.core.api.VaultApi
@@ -9,7 +10,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.db.VaultEntryEntity
-import kotlinx.coroutines.CancellationException
+import io.github.pstanar.pstotp.core.model.api.VaultEntryUpsertResponse
 import java.util.Base64
 
 /**
@@ -41,14 +42,22 @@ class SyncService(
         if (!connected || !apiClient.hasTokens()) return SyncResult.NotConnected
 
         return try {
-            val pushed = pushAllPending()
+            val push = pushAllPending()
             val pulled = pullVault()
-            SyncResult.Success(pulled = pulled, pushed = pushed)
+            SyncResult.Success(pulled, push.pushed, describe(push.refused))
         } catch (_: SessionExpiredException) {
             SyncResult.SessionExpired
         } catch (e: Exception) {
             SyncResult.Error(e.message ?: "Sync failed")
         }
+    }
+
+    private class PushResult(val pushed: Int, val refused: List<ApiException>)
+
+    private fun describe(refused: List<ApiException>): String? {
+        val first = refused.firstOrNull() ?: return null
+        val accounts = if (refused.size == 1) "1 account" else "${refused.size} accounts"
+        return "$accounts could not be synced: ${first.message}"
     }
 
     /**
@@ -118,15 +127,21 @@ class SyncService(
     }
 
     /**
-     * Push all locally modified entries to the server.
-     * Returns the number of entries pushed.
+     * Push all locally modified entries to the server. An entry that the server refuses stays pending and doesn't stop
+     * the others.
      */
-    suspend fun pushAllPending(): Int {
+    private suspend fun pushAllPending(): PushResult {
         val pending = entryDao.getPendingSync()
+        val refused = mutableListOf<ApiException>()
         var pushed = 0
 
         for (entity in pending) {
-            if (pushEntry(entity)) pushed++
+            try {
+                if (pushEntry(entity)) pushed++
+            } catch (e: ApiException) {
+                if (!SyncDecisions.concernsOnlyThisEntry(e)) throw e
+                refused += e
+            }
         }
 
         // Push sort order if entries were pushed or reorder is pending
@@ -137,61 +152,68 @@ class SyncService(
             repository?.clearPendingReorder()
         }
 
-        return pushed
+        return PushResult(pushed, refused)
     }
 
     /**
      * Push a single entry to the server.
-     * Returns true if successfully pushed, false on conflict or error.
+     * Returns false on a conflict that the server's copy won. Any other failure is thrown, and the entry stays pending.
      */
     private suspend fun pushEntry(entity: VaultEntryEntity): Boolean {
         val payloadB64 = Base64.getEncoder().encodeToString(entity.encryptedPayload)
 
         if (entity.deletedAt != null) {
-            // Entry was deleted locally — delete on server. The tombstone is only dropped once the server
-            // confirmed it or has never heard of the entry: dropping it after a network error or a 5xx meant the
-            // deletion was never sent and the entry came back at the next pull.
-            val failure = try {
+            // The tombstone is only dropped once the server confirmed the deletion or has never heard of the entry:
+            // without it, the entry would come back at the next pull.
+            try {
                 vaultApi.deleteEntry(entity.id)
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SessionExpiredException) {
-                throw e // the sync as a whole is over: fullSync reports it
-            } catch (e: Exception) {
-                e
+            } catch (e: ApiException) {
+                if (e.statusCode != 404) throw e
             }
-            if (!SyncDecisions.tombstoneCanBeDropped(failure)) return false // kept, retried at the next sync
             entryDao.hardDelete(entity.id)
             return true
         }
 
-        return try {
-            val response = vaultApi.upsertEntry(entity.id, payloadB64, entity.entryVersion)
-            // The entry may have been edited or deleted while the request was in flight. Clearing its pending flag
-            // then would lose that newer change, so it is only cleared when the entry is still as it was pushed.
-            db.withTransaction {
-                val current = entryDao.getById(entity.id)
-                if (SyncDecisions.stillPendingAfterPush(entity.toLocalVersion(), current?.toLocalVersion())) {
-                    entryDao.updateServerState(entity.id, response.entryVersion, response.updatedAt)
-                } else {
-                    entryDao.markSynced(entity.id, response.entryVersion, response.updatedAt)
-                }
-            }
-            true
+        val response = try {
+            upsert(entity, payloadB64)
         } catch (_: ConflictException) {
-            // Version conflict — server has a newer version.
-            // Clear pendingSync so next pull overwrites with server version.
-            entryDao.markSynced(entity.id, entity.entryVersion, entity.serverUpdatedAt ?: "")
-            false
+            // The server's copy wins, also if this device moved here from an account with other versions. An entry that
+            // changed while the request was in flight stays pending: it may have been deleted.
+            db.withTransaction { if (!changedSince(entity)) entryDao.fetchAgain(entity.id) }
+            return false
         }
+        // Clearing the pending flag of an entry that changed while the request was in flight would lose that change.
+        db.withTransaction {
+            if (changedSince(entity)) {
+                entryDao.updateServerState(entity.id, response.entryVersion, response.updatedAt)
+            } else {
+                entryDao.markSynced(entity.id, response.entryVersion, response.updatedAt)
+            }
+        }
+        return true
     }
+
+    /**
+     * A server that is behind the version this device had synced was restored from a backup. Its copy may hold an old
+     * secret, so this device's copy replaces it.
+     */
+    private suspend fun upsert(entity: VaultEntryEntity, payload: String): VaultEntryUpsertResponse = try {
+        vaultApi.upsertEntry(entity.id, payload, entity.entryVersion)
+    } catch (e: ConflictException) {
+        val serverVersion = e.currentVersion
+        if (serverVersion == null || serverVersion >= entity.entryVersion) throw e
+        vaultApi.upsertEntry(entity.id, payload, serverVersion)
+    }
+
+    private suspend fun changedSince(pushed: VaultEntryEntity): Boolean =
+        SyncDecisions.stillPendingAfterPush(pushed.toLocalVersion(), entryDao.getById(pushed.id)?.toLocalVersion())
 }
 
 private fun VaultEntryEntity.toLocalVersion() = SyncDecisions.LocalVersion(encryptedPayload, updatedAt, deletedAt)
 
 sealed class SyncResult {
-    data class Success(val pulled: Int, val pushed: Int = 0) : SyncResult()
+    /** The server's state was fetched. [failure] says why some local changes could not be sent, if there are any. */
+    data class Success(val pulled: Int, val pushed: Int = 0, val failure: String? = null) : SyncResult()
     data class Error(val message: String) : SyncResult()
     data object NotConnected : SyncResult()
     data object SessionExpired : SyncResult()

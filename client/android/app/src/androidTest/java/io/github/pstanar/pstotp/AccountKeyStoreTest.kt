@@ -82,15 +82,16 @@ class AccountKeyStoreTest {
     }
 
     @Test
-    fun entriesTombstonesAndIconsMoveToTheNewKey() = runBlocking {
+    fun entriesAndIconsMoveToTheNewKey() = runBlocking {
         replace(oldKey)
 
         assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(newKey).map { it.issuer })
         val stored = db.vaultEntryDao().getAllIncludingDeleted()
-        assertEquals(3, stored.size)
+        // The deleted one stays behind: its deletion belongs to the earlier account.
+        assertEquals(2, stored.size)
         // Throws if one is not under the new key.
         for (entry in stored) AesGcm.decrypt(newKey, entry.encryptedPayload, entry.id.toByteArray())
-        assertTrue(stored.all { it.pendingSync })
+        assertTrue(stored.all { it.pendingSync && it.entryVersion == 0 && it.serverUpdatedAt == null })
         assertEquals("true", setting(SettingsKeys.PENDING_REORDER))
         assertEquals("Logo", icons.loadLocal(newKey).icons.single().label)
         assertEquals("true", setting(SettingsKeys.ICON_LIBRARY_DIRTY))

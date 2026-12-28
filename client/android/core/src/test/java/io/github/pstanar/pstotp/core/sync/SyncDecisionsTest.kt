@@ -1,8 +1,6 @@
 package io.github.pstanar.pstotp.core.sync
 
 import io.github.pstanar.pstotp.core.api.ApiException
-import io.github.pstanar.pstotp.core.api.ConflictException
-import io.github.pstanar.pstotp.core.api.NetworkException
 import io.github.pstanar.pstotp.core.api.SessionExpiredException
 import io.github.pstanar.pstotp.core.sync.SyncDecisions.LocalEntryState
 import io.github.pstanar.pstotp.core.sync.SyncDecisions.LocalVersion
@@ -15,28 +13,21 @@ import org.junit.Test
 
 class SyncDecisionsTest {
 
-    // --- tombstones ---
+    // --- a refused push ---
 
     @Test
-    fun `a tombstone is dropped once the server confirmed the deletion`() {
-        assertTrue(SyncDecisions.tombstoneCanBeDropped(null))
+    fun `a push refused because of the entry itself does not concern the others`() {
+        for (status in listOf(400, 404, 413, 500)) {
+            assertTrue("$status", SyncDecisions.concernsOnlyThisEntry(ApiException(status, "")))
+        }
     }
 
     @Test
-    fun `a tombstone is dropped when the server has never heard of the entry`() {
-        assertTrue(SyncDecisions.tombstoneCanBeDropped(ApiException(404, "Not found")))
-    }
-
-    @Test
-    fun `a tombstone is kept when the deletion could not reach the server`() {
-        // Dropping it here used to make an offline deletion come back at the next pull.
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(NetworkException("offline")))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(ApiException(500, "Server error")))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(ApiException(503, "Unavailable")))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(ApiException(429, "Too many")))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(ApiException(403, "Forbidden")))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(ConflictException()))
-        assertFalse(SyncDecisions.tombstoneCanBeDropped(SessionExpiredException()))
+    fun `a push that fails because of the session, the connection or the server's load concerns all entries`() {
+        for (status in listOf(401, 403, 429, 502, 503, 504)) {
+            assertFalse("$status", SyncDecisions.concernsOnlyThisEntry(ApiException(status, "")))
+        }
+        assertFalse(SyncDecisions.concernsOnlyThisEntry(SessionExpiredException()))
     }
 
     // --- edits during a push ---
