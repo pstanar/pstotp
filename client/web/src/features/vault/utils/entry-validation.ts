@@ -51,10 +51,21 @@ export interface SkippedEntry {
   reason: string;
 }
 
-/** Splits an import into the usable accounts and the ones left out, so that one bad account does not lose the rest. */
-export function partitionImport(entries: unknown[]): { valid: VaultEntryPlaintext[]; skipped: SkippedEntry[] } {
+/** How a left-out account is named to the user. */
+export function skippedName(issuer: string, accountName: string): string {
+  return [issuer, accountName].filter(Boolean).join(" / ") || "An account";
+}
+
+/**
+ * Splits an import into the usable accounts and the ones left out, so that one bad account does not lose the rest.
+ * The accounts the parser already left out come first in `skipped`.
+ */
+export function partitionImport(
+  entries: unknown[],
+  leftOut: SkippedEntry[] = [],
+): { valid: VaultEntryPlaintext[]; skipped: SkippedEntry[] } {
   const valid: VaultEntryPlaintext[] = [];
-  const skipped: SkippedEntry[] = [];
+  const skipped = [...leftOut];
   for (const raw of entries) {
     const record = typeof raw === "object" && raw !== null ? raw : {};
     try {
@@ -62,7 +73,7 @@ export function partitionImport(entries: unknown[]): { valid: VaultEntryPlaintex
     } catch (err) {
       const { issuer, accountName } = withEntryDefaults(record);
       skipped.push({
-        name: [issuer, accountName].filter(Boolean).join(" / ") || "An account",
+        name: skippedName(issuer, accountName),
         reason: err instanceof Error ? err.message : "Invalid entry",
       });
     }
