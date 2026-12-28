@@ -5,11 +5,14 @@ import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.repository.open
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Slow work that screens wait for must not run on their thread. Argon2 has its own test in the app: it needs a device. */
 class OffTheCallersThreadTest {
@@ -40,14 +43,27 @@ class OffTheCallersThreadTest {
         assertLeavesTheThread { listOf(entry).open(key) }
     }
 
-    /** Work done on the calling thread would already be finished when `launch` returns. */
+    /** Every background thread is kept busy meanwhile, so only work done on the calling thread can finish. */
     private fun assertLeavesTheThread(work: suspend () -> Unit) = runBlocking {
-        var done = false
-        val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            work()
-            done = true
+        val threads = Runtime.getRuntime().availableProcessors().coerceAtLeast(2) // As many as Dispatchers.Default has.
+        val busy = CountDownLatch(threads)
+        val release = CountDownLatch(1)
+        repeat(threads) {
+            launch(Dispatchers.Default) {
+                busy.countDown()
+                release.await()
+            }
         }
-        assertFalse("it ran on the caller's thread", done)
+        var done = false
+        val job = try {
+            assertTrue(busy.await(30, TimeUnit.SECONDS))
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                work()
+                done = true
+            }.also { assertFalse("it ran on the caller's thread", done) }
+        } finally {
+            release.countDown()
+        }
         job.join()
         assertTrue(done)
     }
