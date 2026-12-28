@@ -70,6 +70,11 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   `recovery_session_resumed`.
 - Web: recovery always failed with a hold period of 0, and the new recovery codes were lost if the vault could not be
   loaded right after a recovery.
+- **Web: some imported accounts showed wrong codes.** HOTP and Steam tokens from 2FAS, and MD5 accounts from Google
+  Authenticator, were imported as ordinary accounts. Accounts that the app can't generate codes for are now left out and
+  listed with the reason, also those that were skipped without a word before. A text file with several Google
+  Authenticator links can now be imported, and lines that are not links are listed. Accounts imported earlier are not
+  changed: delete any that show wrong codes.
 - **A password reset ("Forgot password") broke account recovery.** The recovery envelope was not replaced, so recovery
   could not open the vault with the new password. It now is. Accounts already affected are not repaired by the
   upgrade: the web app shows a notice after sign-in until the user regenerates the recovery codes or changes the

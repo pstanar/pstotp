@@ -65,10 +65,14 @@ export function AddAccountDialog({ open, onClose, onAdd }: AddAccountDialogProps
   const handleAdd = useCallback((data: string): boolean => {
     const code = data.trim();
     if (code.startsWith("otpauth-migration://")) {
-      const parsed = tryParseGoogleAuthMigration(code);
-      if (!parsed || parsed.length === 0) throw new Error("No accounts found in this Google Authenticator code");
-      const { valid, skipped } = partitionImport(parsed);
-      if (valid.length === 0) throw new Error(`${skipped[0].name}: ${skipped[0].reason}`);
+      const otherTypes: SkippedEntry[] = [];
+      // The arguments are evaluated in order, so otherTypes is filled before it is read.
+      const { valid, skipped } = partitionImport(tryParseGoogleAuthMigration(code, otherTypes) ?? [], otherTypes);
+      if (valid.length === 0) {
+        throw new Error(skipped.length > 0
+          ? `${skipped[0].name}: ${skipped[0].reason}`
+          : "No accounts found in this Google Authenticator code");
+      }
       setSkipped(skipped);
       setCandidates(buildCandidates(valid, entries));
       return false;

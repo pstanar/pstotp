@@ -14,16 +14,15 @@ import {
   fromBase64,
   toBase64,
 } from "@/lib/crypto";
-import { parseOtpauthUri } from "@/features/vault/utils/totp";
 import { buildOtpauthUri } from "@/features/vault/utils/otpauth-uri";
 import {
-  tryParseGoogleAuthMigration,
   tryParseAegis,
   tryParse2Fas,
 } from "@/features/vault/utils/external-imports";
 import { ImportPreview } from "@/features/vault/components/import-preview";
 import { buildCandidates } from "@/features/vault/utils/import-candidates";
 import type { ImportCandidate } from "@/features/vault/utils/import-candidates";
+import { parseLinks } from "@/features/vault/utils/link-import";
 import { partitionImport } from "@/features/vault/utils/entry-validation";
 import type { SkippedEntry } from "@/features/vault/utils/entry-validation";
 import { apiClient } from "@/lib/api-client";
@@ -193,16 +192,15 @@ export function ImportExport() {
 
   /** Checks the parsed accounts, fetches their icons and opens the preview. False when none is usable. */
   const preview = async (parsed: unknown[], rejected: SkippedEntry[] = []): Promise<boolean> => {
-    const checked = partitionImport(parsed);
-    const allSkipped = [...rejected, ...checked.skipped];
+    const checked = partitionImport(parsed, rejected);
     if (checked.valid.length === 0) {
-      const first = allSkipped[0];
+      const first = checked.skipped[0];
       toast(first ? `Nothing to import. ${first.name}: ${first.reason}` : "Nothing to import", "error");
       return false;
     }
     const resolved = await resolveIcons(checked.valid, iconSourceBytes.current, (done, total) => setIconProgress({ done, total }));
     setIconProgress(null);
-    setSkipped(allSkipped);
+    setSkipped(checked.skipped);
     setImportCandidates(buildCandidates(resolved, entries));
     return true;
   };
@@ -216,30 +214,10 @@ export function ImportExport() {
 
       const trimmed = text.trim();
 
-      // otpauth-migration:// (Google Authenticator) — check first so it
-      // doesn't fall into the plain otpauth:// branch.
-      if (trimmed.startsWith("otpauth-migration://")) {
-        const parsed = tryParseGoogleAuthMigration(trimmed);
-        if (!parsed || parsed.length === 0) {
-          toast("No TOTP accounts found in Google Authenticator export", "error");
-          return;
-        }
-        await preview(parsed);
-        return;
-      }
-
-      // Plain otpauth:// URI list (one per line)
-      if (trimmed.startsWith("otpauth://")) {
-        const lines = trimmed.split("\n").filter(l => l.trim().startsWith("otpauth://"));
-        const parsed: VaultEntryPlaintext[] = [];
-        const rejected: SkippedEntry[] = [];
-        lines.forEach((line, i) => {
-          try {
-            parsed.push(parseOtpauthUri(line.trim()));
-          } catch (err) {
-            rejected.push({ name: `Link ${i + 1}`, reason: err instanceof Error ? err.message : "Invalid URI" });
-          }
-        });
+      // Links, one per line: otpauth:// accounts and Google Authenticator
+      // otpauth-migration:// exports, which can be mixed.
+      if (trimmed.startsWith("otpauth://") || trimmed.startsWith("otpauth-migration://")) {
+        const { parsed, rejected } = parseLinks(trimmed);
         await preview(parsed, rejected);
         return;
       }
@@ -264,15 +242,10 @@ export function ImportExport() {
         return;
       }
 
-      const aegis = tryParseAegis(json);
-      if (aegis) {
-        await preview(aegis);
-        return;
-      }
-
-      const twoFas = tryParse2Fas(json);
-      if (twoFas) {
-        await preview(twoFas);
+      const rejected: SkippedEntry[] = [];
+      const thirdParty = tryParseAegis(json, rejected) ?? tryParse2Fas(json, rejected);
+      if (thirdParty) {
+        await preview(thirdParty, rejected);
         return;
       }
 

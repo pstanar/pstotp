@@ -1,10 +1,12 @@
+import { skippedName, type SkippedEntry } from "./entry-validation";
 import type { VaultEntryPlaintext } from "@/types/vault-types";
 
 /**
  * Parsers for third-party TOTP export formats, mirroring the Android
  * implementation in core/model/ExternalImports.kt. Each `tryParseX`
  * returns null when the content doesn't look like the given format so
- * the caller can probe them in turn.
+ * the caller can probe them in turn. Accounts that are not TOTP would give
+ * wrong codes, so they are left out and added to `skipped`.
  *
  * Supported:
  *   - otpauth-migration:// URIs (Google Authenticator export)
@@ -13,6 +15,15 @@ import type { VaultEntryPlaintext } from "@/types/vault-types";
  */
 
 const BASE32_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** The `algorithm` numbers of a Google Authenticator export; 0 means unset. */
+const MIGRATION_ALGORITHMS = ["SHA1", "SHA1", "SHA256", "SHA512", "MD5"];
+const MIGRATION_HOTP = 1;
+const MIGRATION_TOTP = 2;
+
+function unsupportedType(issuer: string, accountName: string, type: string): SkippedEntry {
+  return { name: skippedName(issuer, accountName), reason: `${type} accounts are not supported` };
+}
 
 /**
  * Build a data-URL from an embedded import icon. Aegis stores raw base64
@@ -45,7 +56,10 @@ function base32Encode(bytes: Uint8Array): string {
 
 // --- Google Authenticator -------------------------------------------------
 
-export function tryParseGoogleAuthMigration(content: string): VaultEntryPlaintext[] | null {
+export function tryParseGoogleAuthMigration(
+  content: string,
+  skipped: SkippedEntry[] = [],
+): VaultEntryPlaintext[] | null {
   const line = content.trim();
   if (!line.startsWith("otpauth-migration://")) return null;
 
@@ -54,7 +68,7 @@ export function tryParseGoogleAuthMigration(content: string): VaultEntryPlaintex
   if (!dataParam) return null;
 
   const bytes = base64Decode(dataParam);
-  return parseMigrationPayload(bytes);
+  return parseMigrationPayload(bytes, skipped);
 }
 
 function base64Decode(b64: string): Uint8Array {
@@ -67,13 +81,13 @@ function base64Decode(b64: string): Uint8Array {
   return bytes;
 }
 
-function parseMigrationPayload(bytes: Uint8Array): VaultEntryPlaintext[] {
+function parseMigrationPayload(bytes: Uint8Array, skipped: SkippedEntry[]): VaultEntryPlaintext[] {
   const r = new ProtoReader(bytes);
   const out: VaultEntryPlaintext[] = [];
   while (!r.eof()) {
     const { field, wire } = r.readTag();
     if (field === 1 && wire === WIRE_LEN) {
-      const entry = parseOtpParameters(r.readLengthDelimited());
+      const entry = parseOtpParameters(r.readLengthDelimited(), skipped);
       if (entry) out.push(entry);
     } else {
       r.skipField(wire);
@@ -82,14 +96,14 @@ function parseMigrationPayload(bytes: Uint8Array): VaultEntryPlaintext[] {
   return out;
 }
 
-function parseOtpParameters(bytes: Uint8Array): VaultEntryPlaintext | null {
+function parseOtpParameters(bytes: Uint8Array, skipped: SkippedEntry[]): VaultEntryPlaintext | null {
   const r = new ProtoReader(bytes);
   let secret = new Uint8Array(0);
   let name = "";
   let issuer = "";
   let algo = 1;
   let digits = 1;
-  let type = 2;
+  let type = MIGRATION_TOTP;
   while (!r.eof()) {
     const { field, wire } = r.readTag();
     switch (field) {
@@ -102,10 +116,14 @@ function parseOtpParameters(bytes: Uint8Array): VaultEntryPlaintext | null {
       default: r.skipField(wire);
     }
   }
-  if (type !== 2) return null; // HOTP — we only import TOTP
-  const algorithmName = algo === 2 ? "SHA256" : algo === 3 ? "SHA512" : "SHA1";
-  const digitCount = digits === 2 ? 8 : 6;
   const { resolvedIssuer, resolvedAccount } = resolveIssuerAndAccount(issuer, name);
+  if (type !== MIGRATION_TOTP) {
+    skipped.push(unsupportedType(resolvedIssuer, resolvedAccount, type === MIGRATION_HOTP ? "HOTP" : "Non-TOTP"));
+    return null;
+  }
+  // An algorithm with no name here is left for validatedEntry to reject.
+  const algorithmName = MIGRATION_ALGORITHMS[algo] ?? `number ${algo}`;
+  const digitCount = digits === 2 ? 8 : 6;
   return {
     issuer: resolvedIssuer || "Unknown",
     accountName: resolvedAccount || resolvedIssuer || "Account",
@@ -143,7 +161,7 @@ function resolveIssuerAndAccount(
 
 // --- Aegis (plain / unencrypted) ------------------------------------------
 
-export function tryParseAegis(json: unknown): VaultEntryPlaintext[] | null {
+export function tryParseAegis(json: unknown, skipped: SkippedEntry[] = []): VaultEntryPlaintext[] | null {
   if (!isRecord(json)) return null;
   const db = json.db;
   if (!isRecord(db) || !Array.isArray(db.entries)) return null;
@@ -152,13 +170,20 @@ export function tryParseAegis(json: unknown): VaultEntryPlaintext[] | null {
   if (!("header" in json)) return null;
 
   const out: VaultEntryPlaintext[] = [];
+  const before = skipped.length;
   for (const e of db.entries) {
     if (!isRecord(e)) continue;
-    if (e.type !== "totp") continue;
-    const info = e.info;
-    if (!isRecord(info)) continue;
-    const secret = typeof info.secret === "string" ? info.secret : null;
-    if (!secret) continue;
+    if (e.type !== "totp") {
+      if (typeof e.type === "string") {
+        const issuer = typeof e.issuer === "string" ? e.issuer : "";
+        const name = typeof e.name === "string" ? e.name : "";
+        skipped.push(unsupportedType(issuer, name, e.type.toUpperCase()));
+      }
+      continue;
+    }
+    const info = isRecord(e.info) ? e.info : {};
+    // Without a secret the account is still returned, so that validation reports it.
+    const secret = typeof info.secret === "string" ? info.secret : "";
     out.push({
       issuer: (typeof e.issuer === "string" && e.issuer) || "Unknown",
       accountName: (typeof e.name === "string" && e.name) || "Account",
@@ -169,12 +194,12 @@ export function tryParseAegis(json: unknown): VaultEntryPlaintext[] | null {
       icon: embeddedIconDataUrl(e.icon, e.icon_mime),
     });
   }
-  return out.length > 0 ? out : null;
+  return out.length > 0 || skipped.length > before ? out : null;
 }
 
 // --- 2FAS -----------------------------------------------------------------
 
-export function tryParse2Fas(json: unknown): VaultEntryPlaintext[] | null {
+export function tryParse2Fas(json: unknown, skipped: SkippedEntry[] = []): VaultEntryPlaintext[] | null {
   if (!isRecord(json)) return null;
   if (!Array.isArray(json.services)) return null;
   // schemaVersion is 2FAS's anchor — prevents claiming any JSON that
@@ -182,14 +207,21 @@ export function tryParse2Fas(json: unknown): VaultEntryPlaintext[] | null {
   if (!("schemaVersion" in json)) return null;
 
   const out: VaultEntryPlaintext[] = [];
+  const before = skipped.length;
   for (const svc of json.services) {
     if (!isRecord(svc)) continue;
-    const secret = typeof svc.secret === "string" ? svc.secret : null;
-    if (!secret) continue;
+    // Without a secret the account is still returned, so that validation reports it.
+    const secret = typeof svc.secret === "string" ? svc.secret : "";
     const otp = isRecord(svc.otp) ? svc.otp : {};
     const issuer = (typeof otp.issuer === "string" && otp.issuer)
       || (typeof svc.name === "string" ? svc.name : "")
       || "Unknown";
+    // Older exports have no tokenType; those are all TOTP.
+    const tokenType = typeof otp.tokenType === "string" ? otp.tokenType.toUpperCase() : "TOTP";
+    if (tokenType !== "TOTP") {
+      skipped.push(unsupportedType(issuer, typeof otp.account === "string" ? otp.account : "", tokenType));
+      continue;
+    }
     const account = (typeof otp.account === "string" && otp.account)
       || (typeof svc.name === "string" ? svc.name : "")
       || issuer;
@@ -206,7 +238,7 @@ export function tryParse2Fas(json: unknown): VaultEntryPlaintext[] | null {
       icon: embeddedIconDataUrl(svc.icon, undefined),
     });
   }
-  return out.length > 0 ? out : null;
+  return out.length > 0 || skipped.length > before ? out : null;
 }
 
 // --- Minimal protobuf reader ---------------------------------------------
