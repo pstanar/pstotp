@@ -106,6 +106,9 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - **Android: new recovery codes were lost if you left the screen before saving them**, or if the vault locked or the phone
   was rotated. The app now keeps them, encrypted, and shows them again after an unlock until you tap "I've Saved My
   Codes". This applies to registering, recovering an account and regenerating the codes.
+- Android: locking the vault now always clears the accounts from memory, also when another open window of the app locks it
+  or when a sync, an import or a new account finishes just after the lock. An import that wasn't confirmed is dropped.
+- Android: nothing is synced until a sign-in is completely finished.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons
   are now added to them.

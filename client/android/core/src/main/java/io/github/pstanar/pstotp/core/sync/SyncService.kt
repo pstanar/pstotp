@@ -31,9 +31,14 @@ class SyncService(
     /**
      * Full sync: push local changes first, then pull server state.
      * Push-before-pull avoids overwriting local changes with stale server data.
+     *
+     * Only while connected: a sign-in moves the vault to the account's key before it replaces an earlier account's
+     * tokens. A sync started in between would send entries under the new key to the earlier account.
+     * One that is already running then is not stopped.
      */
     suspend fun fullSync(): SyncResult {
-        if (!apiClient.hasTokens()) return SyncResult.NotConnected
+        val connected = settingsDao.get(SettingsKeys.MODE) == SettingsKeys.MODE_CONNECTED
+        if (!connected || !apiClient.hasTokens()) return SyncResult.NotConnected
 
         return try {
             val pushed = pushAllPending()

@@ -218,6 +218,18 @@ class UnfinishedSignInTest {
         assertEquals("earlier", client.refreshToken)
     }
 
+    /** The phone has the account's key by then, but the client may still have an earlier account's tokens. */
+    @Test
+    fun nothingSyncsWhileTheModeIsStandalone() = runBlocking {
+        client.baseUrl = url
+        client.setTokens("earlier", "earlier")
+        db.settingsDao().set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
+
+        val synced = sync.fullSync()
+
+        assertTrue("expected no sync, got $synced", synced is SyncResult.NotConnected)
+    }
+
     private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
 
     private suspend fun passkeyUnlock(password: String, waiting: PasskeyLoginResult.NeedPassword) =

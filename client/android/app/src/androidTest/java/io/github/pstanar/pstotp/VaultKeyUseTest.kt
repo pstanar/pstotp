@@ -15,7 +15,9 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.db.VaultEntryEntity
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
+import io.github.pstanar.pstotp.core.model.VaultEntry
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.model.VaultExport
 import io.github.pstanar.pstotp.core.repository.AccountKeyStore
 import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
 import io.github.pstanar.pstotp.core.repository.LocalPassword
@@ -40,6 +42,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -90,6 +93,7 @@ class VaultKeyUseTest {
         until("the import ends") { imported }
 
         assertFalse(vault.isUnlocked.value)
+        assertTrue(vault.entries.value.isEmpty())
         assertEquals(50, entriesAfterUnlocking())
     }
 
@@ -103,7 +107,54 @@ class VaultKeyUseTest {
         until("the account is added") { added }
 
         assertFalse(vault.isUnlocked.value)
+        assertTrue(vault.entries.value.isEmpty())
         assertEquals(1, entriesAfterUnlocking())
+    }
+
+    /** Each open screen has its own copy of the accounts. */
+    @Test
+    fun aLockFromAnotherScreenHidesTheAccounts() {
+        onMain { vault.addEntry(ACCOUNT) {} }
+        until("the account is added") { vault.entries.value.size == 1 }
+        lateinit var second: VaultViewModel
+        onMain { second = VaultViewModel(app) }
+        until("the new screen's lock reaches this one") { vault.entries.value.isEmpty() }
+
+        assertEquals(1, entriesAfterUnlocking())
+        prepareImport(2)
+        onMain { second.lock() }
+        until("the lock reaches this screen") { vault.entries.value.isEmpty() }
+
+        assertNull(vault.importCandidates.value)
+        onMain { second.unlock(PASSWORD, {}) }
+        // It is open too now, and must not pass for an empty vault.
+        until("this screen shows the accounts again") { vault.entries.value.size == 1 }
+        onMain { second.viewModelScope.cancel() }
+    }
+
+    /** The preview holds the secrets from the file. */
+    @Test
+    fun aLockDropsAnImportThatWasNotConfirmed() {
+        prepareImport(2)
+
+        onMain { vault.lock() }
+
+        assertNull(vault.importCandidates.value)
+    }
+
+    /** An icon that has to be downloaded keeps the import busy until after the lock. */
+    @Test
+    fun anImportThatIsReadAfterALockIsNotShown() {
+        val account = VaultEntry("1", "Bank", "me", "JBSWY3DPEHPK3PXP", icon = "https://127.0.0.1:1/a.png")
+        onMain {
+            vault.prepareImport(VaultExport.exportPlain(listOf(account)))
+            vault.lock()
+        }
+        assertNotNull(vault.iconProgress.value)
+        until("the file is read") { vault.iconProgress.value == null }
+        onMain {}
+
+        assertNull(vault.importCandidates.value)
     }
 
     @Test
@@ -232,6 +283,38 @@ class VaultKeyUseTest {
         onMain { vault.addLibraryIcon("Logo", ICON, onError = errors::add) }
         until("the icon is pushed") { pushed.isNotEmpty() || errors.size > 1 }
         assertEquals(listOf("Account", "Logo"), labels(newKey, pushed.single()))
+    }
+
+    /** A lock clears the icons on the screen. The change must not be built on that empty list. */
+    @Test
+    fun anIconAddedDuringALockKeepsTheAccountsIcons() = withIconServer {
+        val key = session.begin().key!!
+        serverHas(key, "Account")
+
+        onMain {
+            vault.iconLibraryApi = iconApi
+            vault.addLibraryIcon("Logo", ICON)
+            vault.lock()
+        }
+        until("the icon is pushed") { pushed.isNotEmpty() }
+
+        assertEquals(listOf("Account", "Logo"), labels(key, pushed.single()))
+        assertTrue(vault.libraryIcons.value.isEmpty())
+    }
+
+    @Test
+    fun anIconRemovedDuringALockKeepsTheOthers() = withIconServer {
+        val key = session.begin().key!!
+        serverHas(key, "Account")
+
+        onMain {
+            vault.iconLibraryApi = iconApi
+            vault.removeLibraryIcon("another icon")
+            vault.lock()
+        }
+        until("the library is pushed") { pushed.isNotEmpty() }
+
+        assertEquals(listOf("Account"), labels(key, pushed.single()))
     }
 
     @Test
