@@ -3,6 +3,7 @@ package io.github.pstanar.pstotp.core.repository
 import java.util.Base64
 import kotlinx.coroutines.flow.Flow
 import io.github.pstanar.pstotp.core.crypto.AesGcm
+import io.github.pstanar.pstotp.core.crypto.Hash
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
 import javax.crypto.Cipher
@@ -43,6 +44,7 @@ class VaultRepository(private val db: AppDatabase) {
             settingsDao.set(SettingsEntity(SettingsKeys.KDF_SALT, Base64.getEncoder().encodeToString(result.salt)))
             settingsDao.set(SettingsEntity(SettingsKeys.PASSWORD_VERIFIER, Base64.getEncoder().encodeToString(result.verifier)))
             settingsDao.set(SettingsEntity(SettingsKeys.ENCRYPTED_VAULT_KEY, Base64.getEncoder().encodeToString(result.encryptedVaultKey)))
+            settingsDao.set(SettingsEntity(SettingsKeys.VAULT_KEY_HASH, Hash.sha256Hex(result.vaultKey)))
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
         }
 
@@ -55,6 +57,7 @@ class VaultRepository(private val db: AppDatabase) {
      */
     suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
 
+    /** The vault key from the local password envelope, or null if the [password] is wrong. */
     suspend fun unlockVault(password: String): ByteArray? {
         val saltB64 = settingsDao.get(SettingsKeys.KDF_SALT) ?: return null
         val verifierB64 = settingsDao.get(SettingsKeys.PASSWORD_VERIFIER) ?: return null
@@ -64,7 +67,12 @@ class VaultRepository(private val db: AppDatabase) {
         val verifier = Base64.getDecoder().decode(verifierB64)
         val encKey = Base64.getDecoder().decode(encKeyB64)
 
-        return KeyDerivation.unlockVault(password, salt, verifier, encKey)
+        val vaultKey = KeyDerivation.unlockVault(password, salt, verifier, encKey) ?: return null
+        // Set up by a version that didn't store the hash.
+        if (settingsDao.get(SettingsKeys.VAULT_KEY_HASH) == null) {
+            settingsDao.set(SettingsEntity(SettingsKeys.VAULT_KEY_HASH, Hash.sha256Hex(vaultKey)))
+        }
+        return vaultKey
     }
 
     // --- Vault CRUD ---

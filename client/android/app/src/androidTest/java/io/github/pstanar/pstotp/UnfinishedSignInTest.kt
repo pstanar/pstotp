@@ -115,6 +115,7 @@ class UnfinishedSignInTest {
         val result = passkeyLogin()
 
         assertTrue("expected Error, got $result", result is PasskeyLoginResult.Error)
+        assertEquals("r", revokedRefreshToken)
         assertEarlierSession()
     }
 
@@ -217,7 +218,7 @@ class UnfinishedSignInTest {
         assertEquals("earlier", client.refreshToken)
     }
 
-    private suspend fun passkeyLogin() = auth.passkeyLogin(url, EMAIL, "{}", "c")
+    private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
 
     private suspend fun passkeyUnlock(password: String, waiting: PasskeyLoginResult.NeedPassword) =
         session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, password, waiting.signIn, it) }

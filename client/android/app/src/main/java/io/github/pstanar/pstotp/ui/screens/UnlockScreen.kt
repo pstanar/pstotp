@@ -67,8 +67,8 @@ fun UnlockScreen(
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
 
-    // When a passkey assertion succeeds but the server can only return a
-    // password envelope (no device envelope yet for this device), we stash
+    // When a passkey assertion succeeds but its key is not proven to be this
+    // phone's (or the server has none for this device yet), we stash
     // the response so the user can finish unlocking by entering their
     // password below. The Unlock button then routes to
     // passkeyUnlockWithPassword instead of the local unlock path.
@@ -114,7 +114,7 @@ fun UnlockScreen(
                     email = email,
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
-                    unlockVault = viewModel::unlockWithKey,
+                    onAdopted = viewModel::reloadAfterKeyChange,
                     onSuccess = {
                         authViewModel.syncNow()
                         onUnlocked()
@@ -210,7 +210,7 @@ fun UnlockScreen(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = if (passkeyNeedsPassword)
-                "Passkey verified. Enter your password to finish unlocking."
+                "Passkey verified. Enter your account password to finish unlocking."
             else
                 "Enter your password to unlock",
             style = MaterialTheme.typography.bodyMedium,

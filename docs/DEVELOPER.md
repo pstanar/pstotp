@@ -427,10 +427,11 @@ out because they're not obvious from any one file:
   be loud — the `VaultKeyMismatchException` path exists precisely because
   an earlier "return what decrypted, drop the rest" approach hid a bug for
   weeks.
-- **Don't let auth and vault state disagree.** The
-  `AuthViewModel.tryUnlockThenConnect` pattern gates the transition to
-  `Connected` on a successful vault unlock. Apply the same shape in any
-  new connect-like flow.
+- **Don't let auth and vault state disagree.** On Android, every
+  connect-like flow goes through `AuthService.adoptAccount`, which stores
+  the new session only if the vault opens with the account's key, in one
+  transaction. A key from a device envelope proves nothing about where it
+  came from, so it is only used if it is already the phone's own.
 - **Server is zero-knowledge.** Never add fields to `VaultEntry` (or any
   sync DTO) that would leak plaintext secrets or plaintext issuer/account
   names. If you think you need server-side search over vault contents,

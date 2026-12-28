@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.core.repository
 
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.crypto.AesGcm
+import io.github.pstanar.pstotp.core.crypto.Hash
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
 import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
@@ -54,24 +55,21 @@ class AccountKeyStore(private val db: AppDatabase) {
         beforeCommit: () -> Unit,
     ) {
         val biometricKeyIsStale = VaultKeyChange.biometricKeyIsStale(oldKey, newKey)
+        // Also around the Keystore step after the transaction.
         withContext(NonCancellable) {
-            // Room's transaction coroutine may end a moment after the transaction. It needs a scope of its own to end in:
-            // withContext would wait for it too, but then hand a cancelled caller an exception instead of the result.
-            coroutineScope {
-                db.withTransaction {
-                    if (oldKey != null && !oldKey.contentEquals(newKey)) {
-                        moveEntries(oldKey, newKey)
-                        moveIconLibrary(oldKey, newKey)
-                        // It counts the earlier account's library. Without it, the first push merges with the icons the
-                        // new account already has, instead of replacing them.
-                        settingsDao.delete(SettingsKeys.ICON_LIBRARY_SERVER_VERSION)
-                    }
-                    savePasswordEnvelope(password, newKey)
-                    if (biometricKeyIsStale) clearBiometricSettings()
-                    saveSession(session)
-                    checkVaultOpens(newKey)
-                    beforeCommit()
+            inOneTransaction {
+                if (oldKey != null && !oldKey.contentEquals(newKey)) {
+                    moveEntries(oldKey, newKey)
+                    moveIconLibrary(oldKey, newKey)
+                    // It counts the earlier account's library. Without it, the first push merges with the icons the
+                    // new account already has, instead of replacing them.
+                    settingsDao.delete(SettingsKeys.ICON_LIBRARY_SERVER_VERSION)
                 }
+                savePasswordEnvelope(password, newKey)
+                if (biometricKeyIsStale) clearBiometricSettings()
+                saveSession(session)
+                checkVaultOpens(newKey)
+                beforeCommit()
             }
             // Only now: a rollback could not bring the Keystore key back. Without the settings cleared above, a key
             // that could not be deleted is of no use to anyone.
@@ -83,6 +81,26 @@ class AccountKeyStore(private val db: AppDatabase) {
             }
         }
     }
+
+    /**
+     * Stores the [session] of a sign-in whose [key] this device already uses, and changes nothing else. Where the key came
+     * from is not proven, so it has to be the one in the local password envelope. That it opens the stored entries would
+     * not be enough: sync stores what the server sends, so the server could have put them there.
+     *
+     * Transaction, cancelling, mode and [beforeCommit] are as in [replace].
+     *
+     * @throws AccountKeyMismatchException if [key] is not this device's, or if that isn't known yet after an upgrade.
+     */
+    suspend fun keep(key: ByteArray, session: SessionDetails, beforeCommit: () -> Unit) = inOneTransaction {
+        if (settingsDao.get(SettingsKeys.VAULT_KEY_HASH) != Hash.sha256Hex(key)) throw AccountKeyMismatchException()
+        saveSession(session)
+        checkVaultOpens(key)
+        beforeCommit()
+    }
+
+    /** Makes [password] the one that opens the vault offline. The [vaultKey] has to be the one already in use. */
+    suspend fun changePassword(password: LocalPassword, vaultKey: ByteArray) =
+        inOneTransaction { savePasswordEnvelope(password, vaultKey) }
 
     /** The last step of connecting, once the session's tokens are stored. */
     suspend fun markConnected() = set(SettingsKeys.MODE, SettingsKeys.MODE_CONNECTED)
@@ -121,6 +139,7 @@ class AccountKeyStore(private val db: AppDatabase) {
         set(SettingsKeys.KDF_SALT, base64(password.salt))
         set(SettingsKeys.PASSWORD_VERIFIER, base64(KeyDerivation.deriveVerifier(password.authKey)))
         set(SettingsKeys.ENCRYPTED_VAULT_KEY, base64(AesGcm.encrypt(envelopeKey, vaultKey)))
+        set(SettingsKeys.VAULT_KEY_HASH, Hash.sha256Hex(vaultKey))
     }
 
     /** The wrapped key is the old one: a biometric unlock would bring it back, and no entry could be read. */
@@ -144,6 +163,15 @@ class AccountKeyStore(private val db: AppDatabase) {
             VaultRepository(db).getAllEntries(key)
         } catch (_: VaultKeyMismatchException) {
             throw AccountKeyMismatchException()
+        }
+    }
+
+    /** Cancelling the caller doesn't stop it, and it doesn't throw once the transaction has committed. */
+    private suspend fun inOneTransaction(block: suspend () -> Unit) = withContext(NonCancellable) {
+        // Room's transaction coroutine may end a moment after the transaction. It needs a scope of its own to end in:
+        // withContext would wait for it too, but then hand a cancelled caller an exception instead of the result.
+        coroutineScope {
+            db.withTransaction { block() }
         }
     }
 

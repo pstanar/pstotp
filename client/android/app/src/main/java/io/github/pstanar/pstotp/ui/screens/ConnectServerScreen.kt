@@ -102,7 +102,7 @@ fun ConnectServerScreen(
                     email = email.trim(),
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
-                    unlockVault = vaultViewModel::unlockWithKey,
+                    onAdopted = vaultViewModel::reloadAfterKeyChange,
                     onSuccess = {
                         authViewModel.syncNow()
                         onConnected()
@@ -142,7 +142,7 @@ fun ConnectServerScreen(
             if (needPassword) {
                 // Passkey verified but need password for vault decryption
                 Text(
-                    "Passkey verified. Enter your password to unlock the vault.",
+                    "Passkey verified. Enter your account password to finish connecting.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

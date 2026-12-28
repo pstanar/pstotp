@@ -173,33 +173,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         if (session.isUnlocked.value) onSuccess() else onLocked()
     }
 
-    /**
-     * Run the caller-supplied vault unlock and only flip to Connected if it
-     * succeeds. Prevents the "auth says connected but vault is empty / wrong
-     * key" split-brain state that has bitten us several times. Returns true
-     * when the session is now fully established.
-     */
-    private suspend fun tryUnlockThenConnect(
-        ticket: VaultSession.Ticket,
-        serverVaultKey: ByteArray,
-        unlockVault: suspend (VaultSession.Ticket, ByteArray) -> Unit,
-        serverUrl: String,
-        email: String,
-    ): Boolean {
-        try {
-            unlockVault(ticket, serverVaultKey)
-        } catch (e: Exception) {
-            _connectionState.value = ConnectionState.Error
-            _error.value = friendlyError(e, "Vault unlock failed")
-            // Don't leave a dangling server session behind when the key we
-            // got back doesn't decrypt the vault.
-            runCatching { authService.logout() }
-            return false
-        }
-        markConnected(serverUrl, email)
-        return true
-    }
-
     private fun markConnected(serverUrl: String, email: String) {
         _connectionState.value = ConnectionState.Connected
         _serverUrl.value = serverUrl
@@ -220,12 +193,19 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     val webAuthnApi = WebAuthnApi(apiClient)
 
+    /**
+     * Signs in with the passkey alone, if its key is the phone's own. A locked vault is unlocked with it.
+     *
+     * @param onAdopted runs once the session is in use, to show the vault. The vault may be locked again by then.
+     * @param onSuccess runs only if the vault is unlocked at the end.
+     * @param onNeedPassword the account has another key, or none was sent: finish with [passkeyUnlockWithPassword].
+     */
     fun passkeyLogin(
         serverUrl: String,
         email: String,
         ceremonyId: String,
         assertionResponseJson: String,
-        unlockVault: suspend (ticket: VaultSession.Ticket, serverVaultKey: ByteArray) -> Unit,
+        onAdopted: suspend () -> Unit,
         onSuccess: () -> Unit,
         onNeedPassword: (signIn: LoginCompleteResponse) -> Unit,
         onComplete: () -> Unit = {},
@@ -235,15 +215,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                when (val result = authService.passkeyLogin(serverUrl, email, assertionResponseJson, ceremonyId)) {
-                    is PasskeyLoginResult.Approved -> {
-                        val connected = try {
-                            tryUnlockThenConnect(ticket, result.serverVaultKey, unlockVault, serverUrl, email)
-                        } finally {
-                            result.serverVaultKey.fill(0)
-                        }
-                        if (connected) onSuccess()
-                    }
+                when (val result = authService.passkeyLogin(serverUrl, email, assertionResponseJson, ceremonyId, ticket)) {
+                    is PasskeyLoginResult.Adopted -> finishConnecting(serverUrl, email, onAdopted, onSuccess)
                     is PasskeyLoginResult.NeedPassword -> {
                         // Nothing is stored yet, so an earlier session still counts.
                         _connectionState.value =
@@ -254,7 +227,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                         _connectionState.value = ConnectionState.PendingApproval
                         _error.value = "Device is pending approval from an existing device"
                     }
-                    is PasskeyLoginResult.Adopted -> signInFailed(before, "Unexpected result")
                     is PasskeyLoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {

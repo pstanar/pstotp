@@ -364,7 +364,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Shared tail for every unlock path. Reads the vault BEFORE opening the
+     * The end of a password or biometric unlock (a passkey sign-in opens the session itself). Reads the vault BEFORE opening the
      * session, so a wrong-key failure (surfaced as VaultKeyMismatchException
      * from repository.getAllEntries) doesn't leave the UI in a "unlocked with
      * no entries" state, and a lock in the meantime is not undone. On any
@@ -435,26 +435,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Unlock the vault with a key obtained out-of-band (a sign-in with only a
-     * passkey). Suspending + throwing on failure so AuthViewModel
-     * can gate the "Connected" transition on actual successful decryption —
-     * see AuthViewModel.tryUnlockThenConnect.
-     */
-    suspend fun unlockWithKey(ticket: VaultSession.Ticket, vaultKey: ByteArray) {
-        try {
-            completeUnlock(ticket, vaultKey)
-        } catch (e: VaultKeyMismatchException) {
-            _error.value = keyMismatchMessage(e)
-            throw e
-        } catch (e: Exception) {
-            _error.value = failureMessage("Unlock failed", e)
-            throw e
-        }
-    }
-
-    /**
-     * Shows the vault again after a sign-in, registration or recovery replaced its key. The session already has the new
-     * key; if it was locked meanwhile there is nothing to show.
+     * Shows the vault again after a sign-in, registration or recovery, which may have replaced its key or unlocked it.
+     * The session already has the right key; if it was locked meanwhile there is nothing to show.
      */
     suspend fun reloadAfterKeyChange(): Unit = session.begin().use { ticket ->
         val key = ticket.key ?: return
