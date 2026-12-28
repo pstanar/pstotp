@@ -403,8 +403,10 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.VaultEntry", b =>
                 {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
@@ -418,6 +420,7 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                         .HasColumnType("bytea");
 
                     b.Property<int>("EntryVersion")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<int>("SortOrder")
@@ -426,10 +429,7 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("Id");
+                    b.HasKey("UserId", "Id");
 
                     b.HasIndex("UserId", "DeletedAt");
 

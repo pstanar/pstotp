@@ -55,7 +55,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
         modelBuilder.Entity<VaultEntry>(entity =>
         {
-            entity.HasKey(e => e.Id);
+            // The client chooses the Id, and a device that moves its entries to another account keeps them, so an Id
+            // is only unique within an account.
+            entity.HasKey(e => new { e.UserId, e.Id });
+            // Of two writers that read the same version, the second gets a DbUpdateConcurrencyException.
+            entity.Property(e => e.EntryVersion).IsConcurrencyToken();
             entity.HasIndex(e => new { e.UserId, e.DeletedAt });
             entity.HasOne(e => e.User).WithMany(u => u.VaultEntries).HasForeignKey(e => e.UserId);
         });

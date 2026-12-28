@@ -81,6 +81,12 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   restore failed with an error 500 and left the database as it was. Existing backup files work now too. Files over about
   30 MB were refused; the server now accepts any backup it can export. Behind nginx, `client_max_body_size` has to allow
   it too, see `docs/DEPLOY.md`.
+- Server: two devices that saved the same account at the same moment both got an OK, and one change was lost. The second
+  one now gets the usual version conflict (409).
+- Server: saving a deleted account answered OK although it stayed deleted. It is now a conflict (409), and the apps take
+  over the deletion.
+- **Syncing failed for good after a device moved its accounts to another user on the same server.** The server now accepts
+  an account's ID once per user instead of once in total. This comes with a migration (`VaultEntryKeyPerAccount`).
 - Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
   open it. It now does.
 - **Android 17: the app could not reach a server on the local network**; every request timed out. Android now requires

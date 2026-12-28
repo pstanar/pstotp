@@ -403,8 +403,10 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
 
             modelBuilder.Entity("PsTotp.Server.Domain.Entities.VaultEntry", b =>
                 {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTime>("CreatedAt")
@@ -418,6 +420,7 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                         .HasColumnType("varbinary(max)");
 
                     b.Property<int>("EntryVersion")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<int>("SortOrder")
@@ -426,10 +429,7 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.HasKey("Id");
+                    b.HasKey("UserId", "Id");
 
                     b.HasIndex("UserId", "DeletedAt");
 
