@@ -15,7 +15,10 @@ data class VaultEntry(
     val icon: String? = null,    // Emoji or data URL
     val version: Int = 1,
     val sortOrder: Int = 0,
-)
+) {
+    /** What the user can see and change. */
+    fun toPlaintext() = VaultEntryPlaintext(issuer, accountName, secret, algorithm, digits, period, icon)
+}
 
 /**
  * JSON-serializable plaintext for encryption.

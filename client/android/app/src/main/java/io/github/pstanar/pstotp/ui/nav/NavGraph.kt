@@ -14,6 +14,7 @@ import androidx.navigation.compose.composable
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
+import io.github.pstanar.pstotp.ui.components.ConflictCopiesDialog
 import io.github.pstanar.pstotp.ui.screens.AddAccountScreen
 import io.github.pstanar.pstotp.ui.screens.AuditScreen
 import io.github.pstanar.pstotp.ui.screens.ChangePasswordScreen
@@ -96,6 +97,13 @@ fun RecoveryCodesPrompt(navController: NavHostController, viewModel: VaultViewMo
             }
         },
     )
+}
+
+/** Tells which accounts a sync added because of a conflict. A lock hides the names until the next unlock. */
+@Composable
+fun ConflictCopiesPrompt(authViewModel: AuthViewModel, isUnlocked: Boolean) {
+    val names by authViewModel.conflictCopies.collectAsStateWithLifecycle()
+    if (isUnlocked && names.isNotEmpty()) ConflictCopiesDialog(names, onSeen = authViewModel::confirmConflictCopiesSeen)
 }
 
 @Composable

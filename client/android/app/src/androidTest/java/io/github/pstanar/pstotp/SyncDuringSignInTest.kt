@@ -73,7 +73,7 @@ class SyncDuringSignInTest {
     private val client = ApiClient("")
     private val session = VaultSession()
     private val auth = AuthService(context, db, client, AuthApi(client), session)
-    private val syncService = SyncService(db, client, VaultApi(client), repository)
+    private val syncService = SyncService(db, client, VaultApi(client), session)
     private val icons = IconLibraryRepository(db, session)
     private val iconApi = IconLibraryApi(client)
 

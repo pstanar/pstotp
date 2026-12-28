@@ -223,6 +223,7 @@ class VaultRepository(private val db: AppDatabase) {
             createdAt = now,
             updatedAt = now,
             pendingSync = true,
+            changedHere = true,
         )
         entryDao.upsert(entity)
 
@@ -239,27 +240,54 @@ class VaultRepository(private val db: AppDatabase) {
         )
     }
 
+    /**
+     * Stores [entry]. If a sync has deleted it meanwhile, it comes back. The server refuses it then, and the next sync keeps
+     * it as a separate entry.
+     */
     suspend fun updateEntry(vaultKey: ByteArray, entry: VaultEntry) {
-        val existing = entryDao.getById(entry.id) ?: return
-        val plaintext = VaultEntryPlaintext(
-            issuer = entry.issuer,
-            accountName = entry.accountName,
-            secret = entry.secret,
-            algorithm = entry.algorithm,
-            digits = entry.digits,
-            period = entry.period,
-            icon = entry.icon,
-        )
-        val json = plaintextToJson(plaintext)
+        val json = plaintextToJson(entry.toPlaintext())
         val encrypted = AesGcm.encrypt(vaultKey, json, entry.id.toByteArray(Charsets.UTF_8))
 
-        entryDao.upsert(
-            existing.copy(
-                encryptedPayload = encrypted,
-                updatedAt = System.currentTimeMillis(),
-                pendingSync = true,
+        // One transaction, so that a sync can't change the entry in between.
+        db.withTransaction {
+            val existing = entryDao.getById(entry.id) ?: return@withTransaction
+            entryDao.upsert(
+                existing.copy(
+                    encryptedPayload = encrypted,
+                    updatedAt = System.currentTimeMillis(),
+                    deletedAt = null,
+                    pendingSync = true,
+                    changedHere = true,
+                )
             )
+        }
+    }
+
+    /**
+     * Stores what the user changed in a form, on top of the entry as it is now: a sync may have brought in another version
+     * since the form was opened.
+     *
+     * @param opened the entry the form was filled in from.
+     * @return the entry as stored.
+     */
+    suspend fun editEntry(vaultKey: ByteArray, opened: VaultEntry, edited: VaultEntry): VaultEntry = db.withTransaction {
+        val stored = entryDao.getById(edited.id)?.takeIf { it.deletedAt == null }
+        val current = stored?.let { listOf(it).open(vaultKey).first.entries.firstOrNull() }
+        fun <T> pick(field: (VaultEntry) -> T): T =
+            field(if (current == null || field(edited) != field(opened)) edited else current)
+
+        val merged = edited.copy(
+            issuer = pick { it.issuer },
+            accountName = pick { it.accountName },
+            secret = pick { it.secret },
+            algorithm = pick { it.algorithm },
+            digits = pick { it.digits },
+            period = pick { it.period },
+            icon = pick { it.icon },
+            sortOrder = (current ?: edited).sortOrder,
         )
+        updateEntry(vaultKey, merged)
+        merged
     }
 
     suspend fun deleteEntry(id: String) {

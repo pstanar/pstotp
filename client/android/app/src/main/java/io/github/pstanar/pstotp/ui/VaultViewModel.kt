@@ -648,16 +648,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateEntry(entry: VaultEntry, onComplete: () -> Unit) {
+    /** @param opened the entry as it was when the user began to edit it. */
+    fun updateEntry(opened: VaultEntry, edited: VaultEntry, onComplete: () -> Unit) {
         launchWithTicket { ticket ->
             if (ticket.key == null) {
                 _error.value = "Vault is locked"
                 return@launchWithTicket
             }
             try {
-                session.write(ticket) { key -> repository.updateEntry(key, entry) }
+                val saved = session.write(ticket) { key -> repository.editEntry(key, opened, edited) }
                 entryChanges++
-                _entries.value = _entries.value.map { if (it.id == entry.id) entry else it }
+                _entries.value = _entries.value.let { shown ->
+                    // A sync may have deleted it while it was being edited.
+                    if (shown.any { it.id == saved.id }) shown.map { if (it.id == saved.id) saved else it } else shown + saved
+                }
                 onComplete()
                 onSyncNeeded?.invoke()
             } catch (e: Exception) {

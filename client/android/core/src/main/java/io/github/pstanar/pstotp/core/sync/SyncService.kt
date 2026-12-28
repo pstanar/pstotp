@@ -10,8 +10,13 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.db.VaultEntryEntity
+import io.github.pstanar.pstotp.core.model.api.VaultEntryDto
 import io.github.pstanar.pstotp.core.model.api.VaultEntryUpsertResponse
+import io.github.pstanar.pstotp.core.model.api.VaultSyncResponse
+import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.repository.open
 import io.github.pstanar.pstotp.core.session.AccountGate
+import io.github.pstanar.pstotp.core.session.VaultSession
 import java.util.Base64
 
 /**
@@ -25,9 +30,10 @@ class SyncService(
     private val db: AppDatabase,
     private val apiClient: ApiClient,
     private val vaultApi: VaultApi,
-    private val repository: io.github.pstanar.pstotp.core.repository.VaultRepository? = null,
+    private val session: VaultSession,
     private val gate: AccountGate = AccountGate.shared,
 ) {
+    private val repository = VaultRepository(db)
     private val entryDao = db.vaultEntryDao()
     private val settingsDao = db.settingsDao()
 
@@ -45,8 +51,15 @@ class SyncService(
 
         try {
             val push = pushAllPending()
-            val pulled = pullVault()
-            SyncResult.Success(pulled, push.pushed, describe(push.refused))
+            val pull = pullVault(push.conflicts)
+            if (pull.conflictCopies.isEmpty()) {
+                SyncResult.Success(pull.pulled, push.pushed, describe(push.refused))
+            } else {
+                val copies = pushCopies()
+                SyncResult.Success(
+                    pull.pulled, push.pushed + copies.pushed, copies.failure, pull.conflictCopies, copies.sessionExpired,
+                )
+            }
         } catch (_: AccountChangingException) {
             SyncResult.Stopped
         } catch (_: SessionExpiredException) {
@@ -62,7 +75,24 @@ class SyncService(
         if (gate.isChanging) throw AccountChangingException()
     }
 
-    private class PushResult(val pushed: Int, val refused: List<ApiException>)
+    private class PushResult(val pushed: Int, val refused: List<ApiException>, val conflicts: Set<String>)
+
+    private class CopiesResult(val pushed: Int, val failure: String?, val sessionExpired: Boolean = false)
+
+    /**
+     * Sends the copies a pull made, along with anything else that is still pending. They are stored by now, so a failure
+     * must not keep the sync from reporting them.
+     */
+    private suspend fun pushCopies(): CopiesResult = try {
+        val push = pushAllPending()
+        CopiesResult(push.pushed, describe(push.refused))
+    } catch (_: AccountChangingException) {
+        CopiesResult(0, null)
+    } catch (e: SessionExpiredException) {
+        CopiesResult(0, e.message, sessionExpired = true)
+    } catch (e: Exception) {
+        CopiesResult(0, e.message ?: "Sync failed")
+    }
 
     private fun describe(refused: List<ApiException>): String? {
         val first = refused.firstOrNull() ?: return null
@@ -70,26 +100,42 @@ class SyncService(
         return "$accounts could not be synced: ${first.message}"
     }
 
+    private class PullResult(val pulled: Int, val conflictCopies: List<String>)
+
     /**
      * Pull vault entries from the server and merge into the local database.
-     * Returns the number of entries pulled.
+     *
+     * @param conflicts the entries whose push was just refused, because the server has another version.
      */
-    private suspend fun pullVault(): Int {
+    private suspend fun pullVault(conflicts: Set<String>): PullResult {
         stopIfAccountChanges()
         val response = vaultApi.fetchVault()
+        // One transaction, so that no edit gets in between reading an entry and replacing it.
+        return session.begin().use { ticket ->
+            db.withTransaction { merge(response, conflicts, ticket.key) }
+        }
+    }
+
+    /** @param vaultKey null while the vault is locked. Entries changed on both sides then wait for a later sync. */
+    private suspend fun merge(response: VaultSyncResponse, conflicts: Set<String>, vaultKey: ByteArray?): PullResult {
         val localEntries = entryDao.getAllIncludingDeleted().associateBy { it.id }
-
+        val replaced = mutableListOf<VaultEntryEntity>()
+        val reorderPending = repository.isPendingReorder()
         var pulled = 0
-
-        val reorderPending = repository?.isPendingReorder() == true
 
         for (serverEntry in response.entries) {
             val localEntry = localEntries[serverEntry.id]
-            val serverPayload = Base64.getDecoder().decode(serverEntry.entryPayload)
 
             val action = SyncDecisions.pullAction(
                 local = localEntry?.let {
-                    SyncDecisions.LocalEntryState(it.deletedAt != null, it.entryVersion, it.pendingSync, it.sortOrder)
+                    SyncDecisions.LocalEntryState(
+                        deleted = it.deletedAt != null,
+                        version = it.entryVersion,
+                        pendingSync = it.pendingSync,
+                        changedHere = it.changedHere,
+                        conflict = it.id in conflicts,
+                        sortOrder = it.sortOrder,
+                    )
                 },
                 server = SyncDecisions.ServerEntryState(
                     deleted = serverEntry.deletedAt != null,
@@ -101,13 +147,16 @@ class SyncService(
 
             when (action) {
                 SyncDecisions.PullAction.SKIP -> Unit
-                SyncDecisions.PullAction.SOFT_DELETE -> entryDao.softDelete(serverEntry.id)
+                SyncDecisions.PullAction.SOFT_DELETE, SyncDecisions.PullAction.REPLACE -> {
+                    entryDao.upsert(localEntry!!.replacedBy(serverEntry))
+                    if (serverEntry.deletedAt == null) pulled++
+                }
                 SyncDecisions.PullAction.APPLY_SORT_ORDER -> entryDao.updateSortOrder(serverEntry.id, serverEntry.sortOrder)
                 SyncDecisions.PullAction.INSERT -> {
                     entryDao.upsert(
                         VaultEntryEntity(
                             id = serverEntry.id,
-                            encryptedPayload = serverPayload,
+                            encryptedPayload = serverEntry.payload(),
                             sortOrder = serverEntry.sortOrder,
                             createdAt = System.currentTimeMillis(),
                             updatedAt = System.currentTimeMillis(),
@@ -117,24 +166,38 @@ class SyncService(
                     )
                     pulled++
                 }
-                SyncDecisions.PullAction.REPLACE -> {
-                    entryDao.upsert(
-                        localEntry!!.copy(
-                            encryptedPayload = serverPayload,
-                            sortOrder = serverEntry.sortOrder,
-                            updatedAt = System.currentTimeMillis(),
-                            entryVersion = serverEntry.entryVersion,
-                            serverUpdatedAt = serverEntry.updatedAt,
-                            pendingSync = false,
-                        )
-                    )
-                    pulled++
+                SyncDecisions.PullAction.KEEP_BOTH -> if (vaultKey != null) {
+                    entryDao.upsert(localEntry!!.replacedBy(serverEntry))
+                    if (serverEntry.deletedAt == null) pulled++
+                    replaced += localEntry
                 }
             }
         }
 
+        // Last, so that the copies go to the end and don't get a name that the server's versions have.
+        val copies = if (vaultKey == null || replaced.isEmpty()) emptyList() else addCopies(vaultKey, replaced)
+
         settingsDao.set(SettingsEntity(SettingsKeys.LAST_SYNC_AT, response.serverTime))
-        return pulled
+        return PullResult(pulled, copies)
+    }
+
+    /**
+     * Adds this device's versions that the server's have [replaced] as entries of their own. There is none if both are the
+     * same: then the server had taken the change, and only its answer got lost. A version that can't be read is not worth
+     * a copy.
+     *
+     * @return the names of the copies.
+     */
+    private suspend fun addCopies(vaultKey: ByteArray, replaced: List<VaultEntryEntity>): List<String> {
+        val entries = entryDao.getAll().open(vaultKey).first.entries.toMutableList()
+        val current = entries.associate { it.id to it.toPlaintext() }
+        return replaced.open(vaultKey).first.entries
+            .filter { it.toPlaintext() != current[it.id] }
+            .map { mine ->
+                val copy = repository.addEntry(vaultKey, ConflictNames.rename(mine, entries).toPlaintext())
+                entries += copy
+                ConflictNames.describe(copy)
+            }
     }
 
     /**
@@ -144,12 +207,13 @@ class SyncService(
     private suspend fun pushAllPending(): PushResult {
         val pending = entryDao.getPendingSync()
         val refused = mutableListOf<ApiException>()
+        val conflicts = mutableSetOf<String>()
         var pushed = 0
 
         for (entity in pending) {
             stopIfAccountChanges()
             try {
-                if (pushEntry(entity)) pushed++
+                if (pushEntry(entity)) pushed++ else conflicts += entity.id
             } catch (e: ApiException) {
                 if (!SyncDecisions.concernsOnlyThisEntry(e)) throw e
                 refused += e
@@ -157,20 +221,21 @@ class SyncService(
         }
 
         // Push sort order if entries were pushed or reorder is pending
-        val reorderPending = repository?.isPendingReorder() == true
+        val reorderPending = repository.isPendingReorder()
         if (pushed > 0 || reorderPending) {
             stopIfAccountChanges()
             val allLocal = entryDao.getAll()
             vaultApi.reorderEntries(allLocal.map { it.id })
-            repository?.clearPendingReorder()
+            repository.clearPendingReorder()
         }
 
-        return PushResult(pushed, refused)
+        return PushResult(pushed, refused, conflicts)
     }
 
     /**
      * Push a single entry to the server.
-     * Returns false on a conflict that the server's copy won. Any other failure is thrown, and the entry stays pending.
+     * Returns false if the server has another version. The entry then stays pending until the pull has settled that. Any
+     * other failure is thrown, and the entry stays pending too.
      */
     private suspend fun pushEntry(entity: VaultEntryEntity): Boolean {
         val payloadB64 = Base64.getEncoder().encodeToString(entity.encryptedPayload)
@@ -190,9 +255,6 @@ class SyncService(
         val response = try {
             upsert(entity, payloadB64)
         } catch (_: ConflictException) {
-            // The server's copy wins, also if this device moved here from an account with other versions. An entry that
-            // changed while the request was in flight stays pending: it may have been deleted.
-            db.withTransaction { if (!changedSince(entity)) entryDao.fetchAgain(entity.id) }
             return false
         }
         // Clearing the pending flag of an entry that changed while the request was in flight would lose that change.
@@ -223,11 +285,38 @@ class SyncService(
         SyncDecisions.stillPendingAfterPush(pushed.toLocalVersion(), entryDao.getById(pushed.id)?.toLocalVersion())
 }
 
+private fun VaultEntryDto.payload(): ByteArray = Base64.getDecoder().decode(entryPayload)
+
+/** The entry as the server has it: nothing is left to send. */
+private fun VaultEntryEntity.replacedBy(server: VaultEntryDto): VaultEntryEntity {
+    val now = System.currentTimeMillis()
+    return copy(
+        encryptedPayload = server.payload(),
+        sortOrder = server.sortOrder,
+        updatedAt = now,
+        deletedAt = if (server.deletedAt != null) now else null,
+        pendingSync = false,
+        changedHere = false,
+        entryVersion = server.entryVersion,
+        serverUpdatedAt = server.updatedAt,
+    )
+}
+
 private fun VaultEntryEntity.toLocalVersion() = SyncDecisions.LocalVersion(encryptedPayload, updatedAt, deletedAt)
 
 sealed class SyncResult {
-    /** The server's state was fetched. [failure] says why some local changes could not be sent, if there are any. */
-    data class Success(val pulled: Int, val pushed: Int = 0, val failure: String? = null) : SyncResult()
+    /**
+     * The server's state was fetched. [failure] says why some local changes could not be sent, if there are any.
+     * [conflictCopies] names the accounts added for changes that the server had another version of. [sessionExpired]: only
+     * after these were added.
+     */
+    data class Success(
+        val pulled: Int,
+        val pushed: Int = 0,
+        val failure: String? = null,
+        val conflictCopies: List<String> = emptyList(),
+        val sessionExpired: Boolean = false,
+    ) : SyncResult()
     data class Error(val message: String) : SyncResult()
     data object NotConnected : SyncResult()
     /** The account is changing. What was not synced yet stays pending. */

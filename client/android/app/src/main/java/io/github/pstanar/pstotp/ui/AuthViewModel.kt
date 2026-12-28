@@ -47,7 +47,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     val authService = AuthService(application, db, apiClient, authApi, session)
     val devicesApi = DevicesApi(apiClient)
     val iconLibraryApi = io.github.pstanar.pstotp.core.api.IconLibraryApi(apiClient)
-    val syncService = SyncService(db, apiClient, vaultApi, repository)
+    val syncService = SyncService(db, apiClient, vaultApi, session)
 
     private val _connectionState = MutableStateFlow(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -66,6 +66,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastSyncAt = MutableStateFlow<String?>(null)
     val lastSyncAt: StateFlow<String?> = _lastSyncAt.asStateFlow()
+
+    private val _conflictCopies = MutableStateFlow<List<String>>(emptyList())
+
+    /** The accounts that syncs added because of a conflict, until the user has seen the names. */
+    val conflictCopies: StateFlow<List<String>> = _conflictCopies.asStateFlow()
 
     /**
      * Account recovery would fail until new codes are made. The setting is also there while not connected (an
@@ -306,22 +311,33 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val result = syncService.fullSync()
         when (result) {
             is SyncResult.Success -> {
-                _syncState.value = result.failure?.let { SyncState.Error(it) } ?: SyncState.Idle
+                _conflictCopies.value += result.conflictCopies
+                if (result.sessionExpired) {
+                    showSessionExpired()
+                } else {
+                    _syncState.value = result.failure?.let { SyncState.Error(it) } ?: SyncState.Idle
+                }
                 _lastSyncAt.value = repository.getSetting(SettingsKeys.LAST_SYNC_AT)
                 onSyncComplete?.invoke()
             }
             is SyncResult.Error -> {
                 _syncState.value = SyncState.Error(result.message)
             }
-            is SyncResult.SessionExpired -> {
-                _connectionState.value = ConnectionState.Disconnected
-                _syncState.value = SyncState.Error("Session expired — please reconnect")
-            }
+            is SyncResult.SessionExpired -> showSessionExpired()
             is SyncResult.NotConnected, is SyncResult.Stopped -> {
                 _syncState.value = SyncState.Idle
             }
         }
         return result is SyncResult.Success
+    }
+
+    private fun showSessionExpired() {
+        _connectionState.value = ConnectionState.Disconnected
+        _syncState.value = SyncState.Error("Session expired — please reconnect")
+    }
+
+    fun confirmConflictCopiesSeen() {
+        _conflictCopies.value = emptyList()
     }
 
     fun clearError() {

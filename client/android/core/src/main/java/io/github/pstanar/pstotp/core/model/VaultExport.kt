@@ -58,15 +58,7 @@ object VaultExport {
      */
     fun exportOtpauthUris(entries: List<VaultEntry>): String {
         return entries.joinToString("\n") { entry ->
-            OtpauthUri.build(VaultEntryPlaintext(
-                issuer = entry.issuer,
-                accountName = entry.accountName,
-                secret = entry.secret,
-                algorithm = entry.algorithm,
-                digits = entry.digits,
-                period = entry.period,
-                icon = entry.icon,
-            ))
+            OtpauthUri.build(entry.toPlaintext())
         }
     }
 

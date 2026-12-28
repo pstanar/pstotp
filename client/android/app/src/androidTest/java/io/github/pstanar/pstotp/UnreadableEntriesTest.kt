@@ -12,6 +12,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
 import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.SyncResult
 import io.github.pstanar.pstotp.core.sync.SyncService
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -207,7 +208,7 @@ class UnreadableEntriesTest {
     @Volatile private var failing = false
     private val deletedOnServer = CopyOnWriteArrayList<String>()
     private val client = ApiClient("")
-    private val sync = SyncService(db, client, VaultApi(client), repository)
+    private val sync = SyncService(db, client, VaultApi(client), VaultSession.shared)
 
     /** Runs [test] while connected to a server that has the [serverEntries] at version 1. */
     private fun withServer(test: () -> Unit) {
