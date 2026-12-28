@@ -44,6 +44,10 @@ interface VaultEntryDao {
     @Query("DELETE FROM vault_entries WHERE id = :id")
     suspend fun hardDelete(id: String)
 
+    /** Forgets the deleted entries, whether or not the server knows about the deletion. */
+    @Query("DELETE FROM vault_entries WHERE deletedAt IS NOT NULL")
+    suspend fun forgetDeleted()
+
     /** Get the max sort order (for placing new entries at the end). */
     @Query("SELECT MAX(sortOrder) FROM vault_entries WHERE deletedAt IS NULL")
     suspend fun getMaxSortOrder(): Int?

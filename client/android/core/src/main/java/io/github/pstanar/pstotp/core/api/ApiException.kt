@@ -18,8 +18,8 @@ fun Throwable.isRejectedPasswordProof(): Boolean = this is ApiException && statu
 /** True when the server throttled the request (429): too many failed attempts, try again later. */
 fun Throwable.isThrottled(): Boolean = this is ApiException && statusCode == 429
 
-/** 409 Conflict — version mismatch on vault entry upsert. */
-class ConflictException(message: String = "Version conflict") : ApiException(409, message)
+/** 409 Conflict — version mismatch on vault entry upsert. [currentVersion] is the server's version, if it said so. */
+class ConflictException(message: String = "Version conflict", val currentVersion: Int? = null) : ApiException(409, message)
 
 /**
  * Network-layer failure (host unreachable, timeout, TLS error, etc.) — no

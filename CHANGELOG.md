@@ -123,6 +123,12 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   encrypted export. That work now runs in the background. An export that can't be written shows an error instead of
   closing the app.
 - Android: nothing is synced until a sign-in is completely finished.
+- **Android: moving the app to another account and back could delete or overwrite accounts there**, if both are on the
+  same server. A deletion no longer reaches the other account, and an account that is there already keeps its copy.
+- Android: after the server was restored from a backup, changes made on the phone were dropped without a word. They now
+  replace the server's older copy.
+- Android: one account that the server refuses no longer stops the sync of all the others. The sync status says so, also
+  for a refused deletion.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons
   are now added to them.

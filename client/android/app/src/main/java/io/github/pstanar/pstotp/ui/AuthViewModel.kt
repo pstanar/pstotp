@@ -286,7 +286,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { if (runSync()) onComplete?.invoke() }
     }
 
-    /** Syncs once more if a sync is already running, since that one may have missed the latest changes. Tells whether it worked. */
+    /**
+     * Syncs once more if a sync is already running, since that one may have missed the latest changes. Tells whether the
+     * server's state was fetched.
+     */
     suspend fun syncAndWait(): Boolean {
         _syncState.first { it != SyncState.Syncing }
         _syncState.value = SyncState.Syncing
@@ -298,7 +301,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val result = syncService.fullSync()
         when (result) {
             is SyncResult.Success -> {
-                _syncState.value = SyncState.Idle
+                _syncState.value = result.failure?.let { SyncState.Error(it) } ?: SyncState.Idle
                 _lastSyncAt.value = repository.getSetting(SettingsKeys.LAST_SYNC_AT)
                 onSyncComplete?.invoke()
             }
