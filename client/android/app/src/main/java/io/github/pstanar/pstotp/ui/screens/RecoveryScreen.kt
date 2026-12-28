@@ -54,13 +54,11 @@ import io.github.pstanar.pstotp.util.PasskeyCancelledException
 fun RecoveryScreen(
     authViewModel: AuthViewModel,
     serverUrl: String,
-    onRecovered: (vaultKey: ByteArray) -> Unit,
+    /** Runs as soon as the account's vault key is in use, while the new recovery codes are still to be shown. */
+    onAdopted: suspend () -> Unit,
+    onRecovered: () -> Unit,
     onBack: () -> Unit,
 ) {
-    // Remember the server-returned vault key so we can hand it off to
-    // VaultViewModel.unlockWithKey via onRecovered once the user clicks
-    // through the new-recovery-codes screen.
-    var recoveredVaultKey by remember { mutableStateOf<ByteArray?>(null) }
     val context = LocalContext.current
     // 0=input, 1=processing, 2=pending (hold), 3=completing, 4=done (show codes), 5=webauthn step-up
     var step by remember { mutableIntStateOf(0) }
@@ -112,10 +110,9 @@ fun RecoveryScreen(
                 completeRecoveryFlow(
                     authViewModel, serverUrl, email.trim(), password,
                     sessionId!!, recoveryEnvelope!!, replacementDeviceId!!,
-                    onCodes = { codes, vaultKey ->
+                    onAdopted = onAdopted,
+                    onCodes = { codes ->
                         newRecoveryCodes = codes
-                        recoveredVaultKey = vaultKey
-                        scope.launch { authViewModel.authService.clearPendingRecovery() }
                         step = 4
                     },
                     onError = { msg -> error = msg; step = if (hadPendingPhase) 2 else 0 },
@@ -379,8 +376,7 @@ fun RecoveryScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
                     Button(
-                        onClick = { recoveredVaultKey?.let { onRecovered(it) } },
-                        enabled = recoveredVaultKey != null,
+                        onClick = onRecovered,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("I've Saved My Codes")
@@ -427,15 +423,15 @@ private fun completeRecoveryFlow(
     sessionId: String,
     envelope: Envelope,
     replacementDeviceId: String,
-    onCodes: (List<String>, ByteArray) -> Unit,
+    onAdopted: suspend () -> Unit,
+    onCodes: (List<String>) -> Unit,
     @Suppress("UNUSED_PARAMETER") onError: (String) -> Unit,
 ) {
     // Use ViewModel method so observable auth state (connectionState, serverUrl, email) is updated
     authViewModel.completeRecovery(
         serverUrl, email, password, sessionId, envelope, replacementDeviceId,
-        onApproved = { vaultKey ->
-            onCodes(authViewModel.recoveryCodes.value, vaultKey)
-        },
+        onAdopted = onAdopted,
+        onRecovered = { onCodes(authViewModel.recoveryCodes.value) },
     )
     // Error is surfaced via authViewModel.error which the screen observes
 }

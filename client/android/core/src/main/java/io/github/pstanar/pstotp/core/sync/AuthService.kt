@@ -7,13 +7,11 @@ import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.ClientProof
 import io.github.pstanar.pstotp.core.crypto.Ecdh
 import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
-import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
 import io.github.pstanar.pstotp.core.crypto.LocalKdf
 import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
 import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.crypto.StepUpProof
-import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
 import io.github.pstanar.pstotp.core.model.PendingRecovery
 import androidx.room.withTransaction
 import io.github.pstanar.pstotp.core.db.AppDatabase
@@ -37,6 +35,7 @@ import io.github.pstanar.pstotp.core.repository.LocalPassword
 import io.github.pstanar.pstotp.core.repository.SessionDetails
 import io.github.pstanar.pstotp.core.session.SignInCancelledException
 import io.github.pstanar.pstotp.core.session.VaultSession
+import io.github.pstanar.pstotp.core.util.optStringOrNull
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -89,7 +88,7 @@ class AuthService(
     }
 
     /**
-     * Persist the session metadata of a passkey-only sign-in or a recovery:
+     * Persist the session metadata of a passkey-only sign-in:
      * server URL + user/device IDs + email + MODE. Only for a sign-in whose
      * vault key is open: before that (pending approval, need password) nothing
      * may be stored, or this device's vault key would be used with the new
@@ -100,33 +99,27 @@ class AuthService(
         userId: String,
         deviceId: String,
         email: String,
-        mode: String = SettingsKeys.MODE_CONNECTED,
     ) {
         persistSettings(
             SettingsEntity(SettingsKeys.SERVER_URL, serverUrl),
             SettingsEntity(SettingsKeys.USER_ID, userId),
             SettingsEntity(SettingsKeys.DEVICE_ID, deviceId),
             SettingsEntity(SettingsKeys.EMAIL, email),
-            SettingsEntity(SettingsKeys.MODE, mode),
+            SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_CONNECTED),
         )
     }
 
     /**
      * Persist the local password envelope (KDF_SALT, PASSWORD_VERIFIER,
      * ENCRYPTED_VAULT_KEY) so future offline password unlocks return
-     * exactly this vaultKey. Clears any previously-enrolled biometric by
-     * default since its Keystore-wrapped copy of the old key would silently
-     * disagree with the new one.
-     *
-     * `clearBiometric = false` is only correct when the vault key itself is
-     * unchanged (e.g. password change where only the password-derived wrapper
-     * is rotated). Any flow that *replaces* the vault key must clear biometric.
+     * exactly this vaultKey. Only for a vault key that stays the same (a
+     * password change): a biometric enrolment keeps its copy of the key. A flow
+     * that *replaces* the vault key goes through [adoptAccount].
      */
     private suspend fun persistPasswordEnvelope(
         salt: ByteArray,
         authKey: ByteArray,
         vaultKey: ByteArray,
-        clearBiometric: Boolean = true,
     ) {
         val verifier = KeyDerivation.deriveVerifier(authKey)
         val envelopeKey = KeyDerivation.deriveEnvelopeKey(authKey)
@@ -136,7 +129,6 @@ class AuthService(
             SettingsEntity(SettingsKeys.PASSWORD_VERIFIER, Base64.getEncoder().encodeToString(verifier)),
             SettingsEntity(SettingsKeys.ENCRYPTED_VAULT_KEY, Base64.getEncoder().encodeToString(localEncryptedVaultKey)),
         )
-        if (clearBiometric) disableBiometricMaterial()
     }
 
     /**
@@ -163,11 +155,14 @@ class AuthService(
         session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
             keyStore.replace(ticket.key, vaultKey, password, details, beforeCommit)
         }
-        if (accessToken != null && refreshToken != null) {
-            // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
-            apiClient.baseUrl = details.serverUrl.trimEnd('/')
-            persistTokens(accessToken, refreshToken)
+        // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
+        if (accessToken == null || refreshToken == null) {
+            forgetTokens()
+            return@withContext
         }
+        // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
+        apiClient.baseUrl = details.serverUrl.trimEnd('/')
+        persistTokens(accessToken, refreshToken)
         if (forcePasswordReset) apiClient.requirePasswordReset()
         keyStore.markConnected()
     }
@@ -213,21 +208,6 @@ class AuthService(
         return refusal
     }
 
-    /**
-     * Clear any previously enrolled biometric material. Called after the vault
-     * key we store locally is replaced by a key pulled from the server, since
-     * a stale Keystore-wrapped key would decrypt to the old key and silently
-     * break entry decryption after a local biometric unlock.
-     */
-    private suspend fun disableBiometricMaterial() {
-        try { KeystoreHelper.deleteKey() } catch (_: Exception) { /* key may not exist */ }
-        persistSettings(
-            SettingsEntity(SettingsKeys.BIOMETRIC_ENABLED, "false"),
-            SettingsEntity(SettingsKeys.BIOMETRIC_IV, ""),
-            SettingsEntity(SettingsKeys.BIOMETRIC_ENCRYPTED_KEY, ""),
-        )
-    }
-
     /** Write both tokens atomically to SecureStore and update in-memory client. */
     private fun persistTokens(accessToken: String, refreshToken: String) {
         apiClient.setTokens(accessToken, refreshToken)
@@ -235,6 +215,12 @@ class AuthService(
             context,
             mapOf(SecureStore.ACCESS_TOKEN to accessToken, SecureStore.REFRESH_TOKEN to refreshToken),
         )
+    }
+
+    private fun forgetTokens() {
+        apiClient.clearTokens()
+        SecureStore.remove(context, SecureStore.ACCESS_TOKEN)
+        SecureStore.remove(context, SecureStore.REFRESH_TOKEN)
     }
 
     suspend fun isConnected(): Boolean =
@@ -558,7 +544,7 @@ class AuthService(
         // path completes atomically before updating the session.
         // vault key is UNCHANGED by password change, only the password-derived
         // wrapper rotates — so biometric (which wraps the raw key) stays valid.
-        persistPasswordEnvelope(newSalt, newAuthKey, vaultKey, clearBiometric = false)
+        persistPasswordEnvelope(newSalt, newAuthKey, vaultKey)
         // The request replaced the recovery envelope along with the password.
         saveRecoveryOutdated(false)
 
@@ -636,7 +622,14 @@ class AuthService(
 
     /**
      * Step 3: Complete recovery — decrypt vault key from recovery envelope,
-     * generate new recovery codes, create replacement device.
+     * generate new recovery codes, create replacement device. When it returns,
+     * the account's vault key is this device's key.
+     *
+     * Neither a lock nor leaving the screen stops it once the request is sent: the server completes a recovery only
+     * once, and replaces the recovery codes with it.
+     *
+     * @param ticket What is stored under its key moves to the account's key
+     * @return the new recovery codes to display to the user
      */
     suspend fun completeRecovery(
         serverUrl: String,
@@ -645,6 +638,7 @@ class AuthService(
         sessionId: String,
         recoveryEnvelope: Envelope,
         replacementDeviceId: String,
+        ticket: VaultSession.Ticket,
     ): RecoveryResult {
         apiClient.baseUrl = serverUrl.trimEnd('/')
 
@@ -663,59 +657,42 @@ class AuthService(
 
         // Decrypt recovery envelope
         val vaultKey = EnvelopeHelper.decrypt(recoveryUnlockKey, recoveryEnvelope)
+        try {
+            val localPassword = LocalPassword(salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
 
-        // New recovery codes, and a new recovery envelope encrypted with the password-derived key
-        val newCodeSet = RecoveryCodes.generate()
-        val rotatedRecovery = newCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
+            // New recovery codes, and a new recovery envelope encrypted with the password-derived key
+            val newCodeSet = RecoveryCodes.generate()
+            val rotatedRecovery = newCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
-        // Device envelope for the replacement device (same key pair as getRecoveryMaterial)
-        val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
-        val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
+            // Device envelope for the replacement device (same key pair as getRecoveryMaterial)
+            val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
+            val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
-        // Complete on server — returns auth tokens in the response
-        val completeResponse = recoveryApi.completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
-        saveRecoveryOutdated(false)
-
-        val userId = if (completeResponse.isNull("userId")) null else completeResponse.getString("userId")
-        val accessToken = if (completeResponse.isNull("accessToken")) null else completeResponse.getString("accessToken")
-        val refreshToken = if (completeResponse.isNull("refreshToken")) null else completeResponse.getString("refreshToken")
-        val hasTokens = accessToken != null && refreshToken != null
-        if (hasTokens) {
-            persistTokens(accessToken, refreshToken)
-        }
-
-        // Persist ECDH key pair used for the replacement device envelope
-        persistEcdhKeyPair(ecdhKeyPair)
-
-        // Only mark connected if we got tokens
-        persistSession(
-            serverUrl = serverUrl,
-            userId = userId ?: replacementDeviceId,
-            deviceId = replacementDeviceId,
-            email = email,
-            mode = if (hasTokens) SettingsKeys.MODE_CONNECTED else SettingsKeys.MODE_STANDALONE,
-        )
-        // Recovery gives the account's vault key, which is not necessarily the one this device already uses: a
-        // device that had set up its own local vault holds a biometric copy of that other key, and a biometric
-        // unlock would hand it back and silently break every entry. The old key is not known here (recovery runs
-        // because the password was lost), so the biometric copy is always cleared and has to be enrolled again.
-        // Local entries under the unknown old key cannot be moved either, and pushing them would hand unreadable
-        // data to the other devices: an unsent change the recovered key cannot read is dropped, one it can read
-        // (the same key as before) is kept.
-        db.withTransaction {
-            persistPasswordEnvelope(salt, localEnvelopeAuthKey(password, salt, kdf, authKey), vaultKey, clearBiometric = true)
-            val entryDao = db.vaultEntryDao()
-            for (entity in entryDao.getPendingSync()) {
-                if (!VaultKeyChange.decryptsWith(entity.id, entity.encryptedPayload, vaultKey)) {
-                    entryDao.upsert(entity.copy(pendingSync = false))
-                }
+            currentCoroutineContext().ensureActive()
+            // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
+            withContext(NonCancellable) {
+                val response = recoveryApi.completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
+                // The server no longer knows the session, so there is nothing left to resume.
+                clearPendingRecovery()
+                adoptAccount(
+                    ticket, vaultKey, cancelOnLock = false, localPassword,
+                    SessionDetails(
+                        serverUrl = serverUrl,
+                        userId = response.optStringOrNull("userId") ?: replacementDeviceId,
+                        deviceId = replacementDeviceId,
+                        email = email,
+                        recoveryOutdated = false,
+                    ),
+                    accessToken = response.optStringOrNull("accessToken"),
+                    refreshToken = response.optStringOrNull("refreshToken"),
+                    forcePasswordReset = response.optBoolean("forcePasswordReset"),
+                )
             }
-        }
 
-        return RecoveryResult(
-            vaultKey = vaultKey,
-            recoveryCodes = newCodeSet.codes,
-        )
+            return RecoveryResult(newCodeSet.codes)
+        } finally {
+            vaultKey.fill(0)
+        }
     }
 
     /**
@@ -754,9 +731,7 @@ class AuthService(
     /** Ends the session on the server (best effort) and forgets it here. */
     suspend fun logout() {
         authApi.logout(apiClient.refreshToken)
-        apiClient.clearTokens()
-        SecureStore.remove(context, SecureStore.ACCESS_TOKEN)
-        SecureStore.remove(context, SecureStore.REFRESH_TOKEN)
+        forgetTokens()
 
         db.withTransaction {
             settingsDao.set(SettingsEntity(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE))
@@ -854,7 +829,6 @@ sealed class ChangePasswordResult {
 }
 
 data class RecoveryResult(
-    val vaultKey: ByteArray,
     val recoveryCodes: List<String>,
 )
 

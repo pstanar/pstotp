@@ -59,18 +59,6 @@ class VaultKeyChangeTest {
         assertFalse(original.copyOfRange(0, 12).contentEquals(moved.copyOfRange(0, 12)))
     }
 
-    // --- decryptsWith ---
-
-    @Test
-    fun `an entry is readable only with the key and id it was encrypted for`() {
-        val payload = encrypted()
-
-        assertTrue(VaultKeyChange.decryptsWith(id, payload, oldKey))
-        assertFalse(VaultKeyChange.decryptsWith(id, payload, newKey))
-        assertFalse(VaultKeyChange.decryptsWith("another-id", payload, oldKey))
-        assertFalse(VaultKeyChange.decryptsWith(id, ByteArray(5), oldKey))
-    }
-
     // --- icon library ---
 
     @Test

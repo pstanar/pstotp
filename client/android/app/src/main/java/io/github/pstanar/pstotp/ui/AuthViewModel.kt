@@ -439,27 +439,39 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val _recoveryCodes = MutableStateFlow<List<String>>(emptyList())
     val recoveryCodes: StateFlow<List<String>> = _recoveryCodes.asStateFlow()
 
+    /**
+     * Finishes the recovery and moves the vault to the account's key. As with [register], a lock doesn't stop it.
+     *
+     * @param onAdopted runs once the account's key is in use, to show the vault again. The vault may be locked by then.
+     * @param onRecovered runs last, when [recoveryCodes] has the new codes.
+     */
     fun completeRecovery(
         serverUrl: String, email: String, password: String,
         sessionId: String, envelope: io.github.pstanar.pstotp.core.model.api.Envelope,
         replacementDeviceId: String,
-        onApproved: (vaultKey: ByteArray) -> Unit,
+        onAdopted: suspend () -> Unit,
+        onRecovered: () -> Unit,
     ) {
+        val ticket = session.begin()
+        // Without the old key the accounts on this phone could not move.
+        if (ticket.key == null) {
+            ticket.close()
+            _error.value = UNLOCK_FIRST
+            return
+        }
         viewModelScope.launch {
             try {
                 val result = authService.completeRecovery(
-                    serverUrl, email, password, sessionId, envelope, replacementDeviceId,
+                    serverUrl, email, password, sessionId, envelope, replacementDeviceId, ticket,
                 )
                 _recoveryCodes.value = result.recoveryCodes
-                _connectionState.value = ConnectionState.Connected
-                _serverUrl.value = serverUrl
-                _email.value = email
-                // The caller has to open the vault with the recovered key
-                // (VaultViewModel.unlockWithKey): it may differ from the one
-                // in memory, which can't read what the next sync brings.
-                onApproved(result.vaultKey)
+                onAdopted()
+                markConnected(serverUrl.trimEnd('/'), email)
+                onRecovered()
             } catch (e: Exception) {
                 _error.value = e.message ?: "Recovery failed"
+            } finally {
+                ticket.close()
             }
         }
     }

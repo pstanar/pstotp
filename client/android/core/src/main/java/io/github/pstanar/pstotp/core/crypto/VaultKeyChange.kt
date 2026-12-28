@@ -19,15 +19,6 @@ object VaultKeyChange {
     fun reencryptIconLibrary(payload: ByteArray, oldKey: ByteArray, newKey: ByteArray): ByteArray =
         IconLibraryCrypto.encrypt(newKey, IconLibraryCrypto.decrypt(oldKey, payload))
 
-    /** Whether [payload] is an entry payload that [key] can open. */
-    fun decryptsWith(id: String, payload: ByteArray, key: ByteArray): Boolean =
-        try {
-            AesGcm.decrypt(key, payload, id.toByteArray(Charsets.UTF_8))
-            true
-        } catch (_: Exception) {
-            false
-        }
-
     /**
      * Whether the biometric copy of the vault key has to be thrown away after the device adopted [newKey].
      * A biometric unlock hands back whatever key it wrapped, so one left over from a different key would decrypt

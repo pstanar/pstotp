@@ -8,12 +8,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import kotlinx.coroutines.launch
-import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
@@ -197,21 +194,14 @@ fun AppNavGraph(
         composable(Routes.RECOVERY) { backStackEntry ->
             val serverUrl = backStackEntry.arguments?.getString("serverUrl")
                 ?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: return@composable
-            val scope = rememberCoroutineScope()
             RecoveryScreen(
                 authViewModel = authViewModel,
                 serverUrl = serverUrl,
-                onRecovered = { vaultKey ->
-                    scope.launch {
-                        try {
-                            VaultSession.shared.begin().use { viewModel.unlockWithKey(it, vaultKey) }
-                            authViewModel.syncNow()
-                            navController.navigate(Routes.VAULT) {
-                                popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
-                            }
-                        } catch (_: Exception) {
-                            // Error surfaced via viewModel.error.
-                        }
+                onAdopted = viewModel::reloadAfterKeyChange,
+                onRecovered = {
+                    authViewModel.syncNow()
+                    navController.navigate(Routes.VAULT) {
+                        popUpTo(Routes.CONNECT_SERVER) { inclusive = true }
                     }
                 },
                 onBack = { navController.popBackStack() },
