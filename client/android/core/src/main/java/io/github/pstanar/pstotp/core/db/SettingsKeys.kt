@@ -9,6 +9,9 @@ object SettingsKeys {
     const val KDF_SALT = "kdf_salt"
     const val PASSWORD_VERIFIER = "password_verifier"
     const val ENCRYPTED_VAULT_KEY = "encrypted_vault_key"
+    // SHA-256 of the vault key inside ENCRYPTED_VAULT_KEY, to recognise it while the vault is locked. The key is random,
+    // so this gives nothing away. Absent after an upgrade, until the next password unlock.
+    const val VAULT_KEY_HASH = "vault_key_hash"
 
     // App mode
     const val MODE = "mode"

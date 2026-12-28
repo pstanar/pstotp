@@ -126,7 +126,7 @@ class RecoveryOutdatedTest {
     fun passkeySignInFinishedWithThePasswordSavesTheFlag() = runBlocking {
         serverSaysOutdated = true
 
-        val waiting = auth.passkeyLogin(url, EMAIL, "{}", "c") as PasskeyLoginResult.NeedPassword
+        val waiting = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) } as PasskeyLoginResult.NeedPassword
         val result = session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, waiting.signIn, it) }
 
         assertEquals(PasskeyLoginResult.Adopted, result)
@@ -135,12 +135,14 @@ class RecoveryOutdatedTest {
 
     @Test
     fun passkeySignInWithADeviceEnvelopeSavesTheFlag() = runBlocking {
+        signIn()
+        assertEquals("false", flag())
         serverSaysOutdated = true
         sendsDeviceEnvelope = true
 
-        val result = auth.passkeyLogin(url, EMAIL, "{}", "c")
+        val result = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
 
-        assertTrue("expected Approved, got $result", result is PasskeyLoginResult.Approved)
+        assertEquals(PasskeyLoginResult.Adopted, result)
         assertEquals("true", flag())
     }
 

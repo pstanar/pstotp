@@ -98,6 +98,11 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   finishes, and the vault stays locked.
 - **Android: recovering an account on a phone that already had accounts lost them**, and could leave the app impossible
   to unlock. They now move to the recovered account, as they do when connecting.
+- **Android: after connecting with a passkey, the phone's password could stop opening the vault**, and a phone with
+  accounts of its own could not connect that way at all. The app now asks for the account password once when the account
+  uses another vault key than the phone, and from then on that password opens the vault. If the password on your phone
+  already gives "Vault key mismatch", choose "Unlock with passkey" and enter the account password when asked. Phones that
+  are fine may be asked for it once too; fingerprint or face unlock then has to be turned on again.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons
   are now added to them.

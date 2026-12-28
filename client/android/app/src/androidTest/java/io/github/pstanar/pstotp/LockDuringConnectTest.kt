@@ -202,14 +202,7 @@ class LockDuringConnectTest {
         for (entry in vault.entries.value) onMain { vault.deleteEntry(entry.id) }
         until("the vault is empty") { vault.entries.value.isEmpty() }
         val localKey = repository.unlockVault(LOCAL_PASSWORD)
-        onMain {
-            auth.passkeyLogin(
-                url, EMAIL, "c", "{}", vault::unlockWithKey,
-                onSuccess = { events.add("success") },
-                onNeedPassword = { events.add("password") },
-                onComplete = { events.add("complete") },
-            )
-        }
+        passkeyLogin()
         assertTrue(reached.await(30, TimeUnit.SECONDS))
         onMain {
             vault.lock()
@@ -224,7 +217,7 @@ class LockDuringConnectTest {
         until("the sign-in ends") { "complete" in events }
 
         assertEquals(listOf("complete"), events)
-        assertEquals("Vault is locked", auth.error.value)
+        assertEquals("The vault was locked, so connecting was cancelled.", auth.error.value)
         assertEquals(ConnectionState.Error, auth.connectionState.value)
         assertArrayEquals(localKey, session.begin().key)
         assertTrue(vault.entries.value.isEmpty())
@@ -306,33 +299,32 @@ class LockDuringConnectTest {
         assertEquals("r", auth.apiClient.refreshToken)
     }
 
-    /** The screen that opens the vault with the key only borrows it. */
     @Test
-    fun aPasskeySignInWipesItsKeyWhenItEnds() {
-        for (refused in listOf(false, true)) {
-            events.clear()
-            answer.countDown()
-            lateinit var given: ByteArray
-            var usable = false
-            onMain {
-                auth.passkeyLogin(
-                    url, EMAIL, "c", "{}",
-                    unlockVault = { _, key ->
-                        given = key
-                        usable = key.contentEquals(accountKey)
-                        if (refused) error("refused")
-                    },
-                    onSuccess = { events.add("success") },
-                    onNeedPassword = { events.add("password") },
-                    onComplete = { events.add("complete") },
-                )
-            }
-            until("the sign-in ends") { "complete" in events }
+    fun aPasskeySignInWithThePhonesOwnKeyUnlocksTheVault() = runBlocking {
+        connectToTheEnd()
+        onMain { vault.lock() }
 
-            assertEquals(if (refused) listOf("complete") else listOf("success", "complete"), events)
-            assertTrue(usable)
-            assertArrayEquals(ByteArray(32), given)
-        }
+        passkeyLogin()
+        until("the sign-in ends") { "complete" in events }
+
+        assertEquals(listOf("adopted", "success", "complete"), events)
+        assertEquals(ConnectionState.Connected, auth.connectionState.value)
+        assertTrue(vault.isUnlocked.value)
+        assertEquals(2, vault.entries.value.size)
+        assertEquals(2, entriesOpenedWith(PASSWORD))
+    }
+
+    @Test
+    fun aPasskeySignInWithAnotherKeyAsksForThePassword() = runBlocking {
+        answer.countDown()
+
+        passkeyLogin()
+        until("the sign-in ends") { "complete" in events }
+
+        assertEquals(listOf("password", "complete"), events)
+        assertEquals(ConnectionState.Disconnected, auth.connectionState.value)
+        assertFalse(auth.authService.isConnected())
+        assertEquals(2, entriesOpenedWith(LOCAL_PASSWORD))
     }
 
     /** Its session was ended on the server, so the same passkey sign-in can't be tried again. */
@@ -364,6 +356,18 @@ class LockDuringConnectTest {
         assertTrue(auth.authService.isConnected())
         assertFalse(vault.isUnlocked.value)
         assertEquals(2, entriesOpenedWith(PASSWORD))
+    }
+
+    private fun passkeyLogin() {
+        events.clear()
+        onMain {
+            auth.passkeyLogin(
+                url, EMAIL, "c", "{}", ::adopted,
+                onSuccess = { events.add("success") },
+                onNeedPassword = { events.add("password") },
+                onComplete = { events.add("complete") },
+            )
+        }
     }
 
     private fun recover() {
