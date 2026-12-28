@@ -13,14 +13,19 @@ import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.IconLibraryApi
 import io.github.pstanar.pstotp.core.api.VaultApi
 import io.github.pstanar.pstotp.core.crypto.AesGcm
+import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.IconLibraryCrypto
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
+import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
+import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.IconLibraryRepository
+import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.AccountGate
 import io.github.pstanar.pstotp.core.session.VaultSession
@@ -28,8 +33,10 @@ import io.github.pstanar.pstotp.core.sync.AuthService
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.SyncService
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,10 +47,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,9 +80,13 @@ class SyncDuringSignInTest {
     private val salt = KeyDerivation.generateSalt()
     private val fake = FakeVaultServer()
     private val server = MockWebServer()
+
+    /** Has the same two accounts, as if they were on another server. */
+    private val otherServer = MockWebServer()
     private val first = fake.first
     private val second = fake.second
     private val envelopes = listOf(first, second).associateWith { passwordEnvelope(PASSWORD, salt, it.key) }
+    private val sentToOtherServer = CopyOnWriteArrayList<String>()
     @Volatile private var signingIn = first
 
     @Before
@@ -88,6 +102,13 @@ class SyncDuringSignInTest {
         }
         server.dispatcher = fake
         server.start()
+        otherServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                request.headers["Authorization"]?.let { sentToOtherServer += it }
+                return fake.dispatch(request)
+            }
+        }
+        otherServer.start()
         val phoneKey = repository.setupPassword("Local-Passw0rd")
         session.begin().use { assertTrue(session.open(it, phoneKey)) }
         signIn(first)
@@ -96,6 +117,7 @@ class SyncDuringSignInTest {
     @After
     fun tearDown() {
         server.close()
+        otherServer.close()
         db.close()
         SecureStore.clear(context)
     }
@@ -204,6 +226,174 @@ class SyncDuringSignInTest {
         assertEquals(listOf(bank), fake.pushedIds)
     }
 
+    @Test
+    fun theOldTokensAreNotSentToAnotherServer() = runBlocking {
+        client.setTokens("expired", "refresh first")
+
+        duringAnswer({ it.target.endsWith("/auth/refresh") }, running = { sync() }) { signIn(second, otherServer) }
+
+        assertFalse("was $sentToOtherServer", "Bearer first" in sentToOtherServer)
+        assertEquals("second", client.accessToken)
+        assertEquals(url(otherServer), client.baseUrl)
+    }
+
+    /** As from the list of devices, which doesn't wait for a sync. */
+    @Test
+    fun aLateTokenRefreshOfAnyRequestDoesNotReplaceTheNewTokens() = runBlocking {
+        client.setTokens("expired", "refresh first")
+
+        duringAnswer({ it.target.endsWith("/auth/refresh") }, running = { runCatching { VaultApi(client).fetchVault() } }) {
+            signIn(second)
+        }
+
+        assertEquals("second", client.accessToken)
+        assertEquals("refresh second", client.refreshToken)
+    }
+
+    /** The app starts with the stored ones, so they have to be the same as those in memory. */
+    @Test
+    fun aLateTokenRefreshIsNotStoredOverTheNewTokens() = runBlocking {
+        client.setTokens("expired", "refresh first")
+        val storing = CountDownLatch(1)
+        val moved = CountDownLatch(1)
+        var stored = ""
+        client.onTokensRefreshed = { access, _ ->
+            storing.countDown()
+            moved.await(1, TimeUnit.SECONDS)
+            stored = access
+        }
+
+        val request = async(Dispatchers.Default) { VaultApi(client).fetchVault() }
+        assertTrue(storing.await(10, TimeUnit.SECONDS))
+        client.setTokens("second", "refresh second")
+        stored = "second"
+        moved.countDown()
+        request.await()
+
+        assertEquals("second", stored)
+        assertEquals("second", client.accessToken)
+    }
+
+    @Test
+    fun aRefusedSignInToAnotherServerKeepsTheSession() = runBlocking {
+        val bank = add("Bank")
+
+        val result = session.begin().use { auth.login(url(otherServer), EMAIL, "wrong", it) }
+        sync()
+
+        assertTrue("was $result", result is LoginResult.Error)
+        assertEquals("first", client.accessToken)
+        assertEquals(setOf(bank), first.vault.keys)
+    }
+
+    @Test
+    fun newRecoveryCodesAreNotTakenToAnotherAccount() = runBlocking {
+        duringAnswer(
+            { it.target.endsWith("/codes/regenerate") },
+            running = { session.begin().use { auth.regenerateRecoveryCodes(EMAIL, PASSWORD, it) } },
+        ) { signIn(second) }
+
+        assertEquals(emptyList<String>(), UnsavedRecoveryCodes(db).load(second.key))
+        assertEquals(RecoveryCodes.COUNT, UnsavedRecoveryCodes(db).load(first.key).size)
+    }
+
+    /** Otherwise the vault would open with the earlier account's key, which reads nothing here any more. */
+    @Test
+    fun aPasswordChangeDoesNotReachAnotherAccount() = runBlocking {
+        duringAnswer(
+            { it.target.endsWith("/password/change") },
+            running = { auth.changePassword(EMAIL, PASSWORD, "New-Passw0rd", first.key) },
+        ) { signIn(second) }
+
+        assertArrayEquals(second.key, repository.unlockVault(PASSWORD))
+        assertEquals("second", client.accessToken)
+    }
+
+    /** As when its screen is closed. The server has the new password by then, so the phone needs it too. */
+    @Test
+    fun aCancelledPasswordChangeIsStillStored() = runBlocking {
+        val screen = CoroutineScope(Dispatchers.Default)
+        val arrived = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        fake.beforeAnswer = {
+            if (it.target.endsWith("/password/change")) {
+                arrived.countDown()
+                answer.await(20, TimeUnit.SECONDS)
+            }
+        }
+        val change = screen.launch { auth.changePassword(EMAIL, PASSWORD, "New-Passw0rd", first.key) }
+        assertTrue(arrived.await(20, TimeUnit.SECONDS))
+
+        screen.cancel()
+        answer.countDown()
+        change.join()
+
+        assertArrayEquals(first.key, repository.unlockVault("New-Passw0rd"))
+    }
+
+    /** The account changes between the password check and the request itself. */
+    @Test
+    fun requestsForTheEarlierAccountAreNotSentForTheNewOne() = runBlocking {
+        val sent = CopyOnWriteArrayList<String>()
+        val answer = fake.other
+        fake.other = { request ->
+            if (request.target.endsWith("/codes/regenerate") || request.target.endsWith("/password/change")) sent += request.target
+            answer(request)
+        }
+        for (request in listOf<suspend (VaultSession.Ticket) -> Unit>(
+            { auth.regenerateRecoveryCodes(EMAIL, PASSWORD, it) },
+            { auth.changePassword(EMAIL, PASSWORD, "New-Passw0rd", first.key) },
+        )) {
+            signIn(first)
+            var error: Throwable? = null
+            duringAnswer(
+                { it.target.endsWith("/auth/login") },
+                running = { error = session.begin().use { ticket -> runCatching { request(ticket) }.exceptionOrNull() } },
+            ) { signIn(second) }
+            assertTrue("was $error", error is AccountKeyMismatchException)
+        }
+
+        assertTrue("was $sent", sent.isEmpty())
+        assertArrayEquals(second.key, repository.unlockVault(PASSWORD))
+    }
+
+    /** Its new recovery codes are only stored at the end, so nothing may hold it up once the server has them. */
+    @Test
+    fun registeringWaitsForASyncBeforeTheRequest() = runBlocking {
+        assertWaitsForASync("/auth/register") { auth.register(url(server), EMAIL, PASSWORD, null, it) }
+    }
+
+    @Test
+    fun aRecoveryWaitsForASyncBeforeTheRequest() = runBlocking {
+        val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), second.key)
+        assertWaitsForASync("/recovery/session/s/complete") {
+            auth.completeRecovery(url(server), EMAIL, PASSWORD, "s", envelope, "d", it)
+        }
+    }
+
+    private suspend fun assertWaitsForASync(target: String, request: suspend (VaultSession.Ticket) -> Unit) {
+        val sent = AtomicInteger()
+        val answer = fake.other
+        fake.other = {
+            if (it.target.endsWith(target)) {
+                sent.incrementAndGet()
+                ok(JSONObject().put("userId", "u").put("deviceId", "d").put("accessToken", "second").put("refreshToken", "r"))
+            } else {
+                answer(it)
+            }
+        }
+
+        var sentDuringTheSync = 0
+        duringAnswer(
+            { it.method == "GET" },
+            running = { sync() },
+            beforeTheAnswer = { sentDuringTheSync = sent.get() },
+        ) { session.begin().use { request(it) } }
+
+        assertEquals(0, sentDuringTheSync)
+        assertEquals(1, sent.get())
+    }
+
     /**
      * Starts [running], and [meanwhile] while the server holds back its answer to the first request that matches. The
      * answer comes once [meanwhile] is done or waits for [running].
@@ -211,6 +401,7 @@ class SyncDuringSignInTest {
     private suspend fun duringAnswer(
         match: (RecordedRequest) -> Boolean,
         running: suspend () -> Unit,
+        beforeTheAnswer: () -> Unit = {},
         meanwhile: suspend () -> Unit,
     ) = coroutineScope {
         val arrived = CountDownLatch(1)
@@ -225,14 +416,17 @@ class SyncDuringSignInTest {
         assertTrue("the request never came", arrived.await(10, TimeUnit.SECONDS))
         val other = async(Dispatchers.Default) { meanwhile() }
         withTimeoutOrNull(10_000) { while (other.isActive && !AccountGate.shared.isChanging) delay(5) }
+        beforeTheAnswer()
         answer.countDown()
         work.await()
         other.await()
     }
 
-    private suspend fun signIn(account: Account) {
+    private fun url(server: MockWebServer) = "http://127.0.0.1:${server.port}/api"
+
+    private suspend fun signIn(account: Account, on: MockWebServer = server) {
         signingIn = account
-        val result = session.begin().use { auth.login("http://127.0.0.1:${server.port}/api", "me@example.com", PASSWORD, it) }
+        val result = session.begin().use { auth.login(url(on), EMAIL, PASSWORD, it) }
         assertTrue("was $result", result is LoginResult.Approved)
     }
 
@@ -260,6 +454,7 @@ class SyncDuringSignInTest {
         IconLibraryCrypto.decrypt(account.key, Base64.getDecoder().decode(account.icons.payload)).icons.map { it.label }.toSet()
 
     private companion object {
+        const val EMAIL = "me@example.com"
         const val PASSWORD = "Account-Passw0rd"
     }
 }

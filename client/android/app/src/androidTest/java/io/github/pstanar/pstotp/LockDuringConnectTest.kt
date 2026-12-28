@@ -78,11 +78,15 @@ class LockDuringConnectTest {
     private val logoutAnswer = CountDownLatch(1)
 
     @Volatile private var refuseRegeneration = false
+    @Volatile private var refuseAccount = false
 
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests.add(request.target)
+                if (refuseAccount && (request.target == "/api/auth/register" || request.target.endsWith("/complete"))) {
+                    return MockResponse.Builder().code(404).build()
+                }
                 return when (request.target) {
                     "/api/auth/login" -> held(challenge(salt))
                     "/api/auth/login/complete" -> ok(loginResponse())
@@ -442,13 +446,34 @@ class LockDuringConnectTest {
     @Test
     fun aRefusedSignInIsFollowedByASync() {
         connectToTheEnd()
-        fun synced() = requests.any { it.startsWith("/api/vault") }
         assertFalse(synced())
 
         finishPasskeySignIn("wrong")
 
         until("the sync starts") { synced() }
     }
+
+    @Test
+    fun aRefusedRecoveryIsFollowedByASync() {
+        connectToTheEnd()
+        refuseAccount = true
+
+        recover()
+
+        until("the sync starts") { synced() }
+    }
+
+    @Test
+    fun aRefusedRegistrationIsFollowedByASync() = runBlocking {
+        connectToTheEnd()
+        refuseAccount = true
+
+        assertTrue(runCatching { auth.register(url, EMAIL, PASSWORD, null, ::adopted) }.isFailure)
+
+        until("the sync starts") { synced() }
+    }
+
+    private fun synced() = requests.any { it.startsWith("/api/vault") }
 
     @Test
     fun aWrongPasswordKeepsAnEarlierConnection() = runBlocking {

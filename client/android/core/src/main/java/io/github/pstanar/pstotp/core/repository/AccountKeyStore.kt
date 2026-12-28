@@ -125,6 +125,12 @@ class AccountKeyStore(private val db: AppDatabase) {
         if (repository.isWrongKey(unreadable, entryDao.getAll().size - unreadable.size)) throw AccountKeyMismatchException()
     }
 
+    /** Whether this device has another vault key than [vaultKey] by now. False if that isn't known yet after an upgrade. */
+    suspend fun isReplaced(vaultKey: ByteArray): Boolean {
+        val current = settingsDao.get(SettingsKeys.VAULT_KEY_HASH)
+        return current != null && current != Hash.sha256Hex(vaultKey)
+    }
+
     /** The entries that neither key opens. */
     private suspend fun unreadable(oldKey: ByteArray?, newKey: ByteArray): List<String> {
         val stored = entryDao.getAll()

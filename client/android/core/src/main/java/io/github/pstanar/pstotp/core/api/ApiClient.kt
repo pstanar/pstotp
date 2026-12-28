@@ -33,7 +33,23 @@ private const val PASSWORD_RESET_REQUIRED = "Password reset required"
  * - On 401: acquires mutex, refreshes tokens, retries original request
  * - On refresh failure: throws SessionExpiredException
  */
-class ApiClient(baseUrl: String) {
+class ApiClient private constructor(baseUrl: String, private val client: OkHttpClient) {
+
+    constructor(baseUrl: String) : this(
+        baseUrl,
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build(),
+    )
+
+    /**
+     * A client without tokens for the requests that come before a session. This one's session, which may be on another
+     * server, stays as it is.
+     */
+    fun withoutSession(baseUrl: String): ApiClient =
+        ApiClient(baseUrl, client).also { it.unreachableHint = unreachableHint }
 
     /**
      * Base URL without trailing slash (e.g., "https://totp.example.com/api"). Changing it drops the tokens: they belong
@@ -41,8 +57,9 @@ class ApiClient(baseUrl: String) {
      */
     var baseUrl: String = baseUrl.trimEnd('/')
         set(value) {
-            if (value != field) clearTokens()
-            field = value
+            val url = value.trimEnd('/')
+            if (url != field) clearTokens()
+            field = url
         }
 
     var accessToken: String? = null
@@ -69,19 +86,47 @@ class ApiClient(baseUrl: String) {
         _passwordResetRequired.value = false
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    @Synchronized
     fun setTokens(access: String?, refresh: String?) {
         accessToken = access
         refreshToken = refresh
     }
 
+    /**
+     * Takes over and stores the tokens that a refresh with [used] gave. One step, so that an account the app moves to
+     * meanwhile can't have its tokens replaced, neither here nor in storage.
+     *
+     * @return false, with nothing changed, if [used] is no longer the token in use.
+     */
+    @Synchronized
+    private fun takeRefreshed(used: String, response: RefreshResponse): Boolean {
+        if (refreshToken != used) return false
+        setTokens(response.accessToken, response.refreshToken)
+        if (response.accessToken != null && response.refreshToken != null) {
+            try {
+                onTokensRefreshed?.invoke(response.accessToken, response.refreshToken)
+            } catch (_: Exception) {
+                // The server has already rotated the refresh token, so the copy in storage is now
+                // revoked. If the new one cannot be stored, the next launch would find a dead session
+                // anyway: end it now, clearly, rather than leave a revoked token behind.
+                clearTokens()
+                throw SessionExpiredException()
+            }
+        }
+        return true
+    }
+
+    /** @return false, with nothing changed, if [refused] is no longer the token in use. */
+    @Synchronized
+    private fun endSession(refused: String): Boolean {
+        if (refreshToken != refused) return false
+        clearTokens()
+        return true
+    }
+
+    @Synchronized
     fun clearTokens() {
         accessToken = null
         refreshToken = null
@@ -137,19 +182,7 @@ class ApiClient(baseUrl: String) {
                 val response = execute("POST", "/auth/refresh", refreshBody, addAuth = false) {
                     RefreshResponse.fromJson(it)
                 }
-                accessToken = response.accessToken
-                refreshToken = response.refreshToken
-                if (response.accessToken != null && response.refreshToken != null) {
-                    try {
-                        onTokensRefreshed?.invoke(response.accessToken, response.refreshToken)
-                    } catch (_: Exception) {
-                        // The server has already rotated the refresh token, so the copy in storage is now
-                        // revoked. If the new one cannot be stored, the next launch would find a dead session
-                        // anyway: end it now, clearly, rather than leave a revoked token behind.
-                        clearTokens()
-                        throw SessionExpiredException()
-                    }
-                }
+                if (!takeRefreshed(rt, response)) throw ApiException(401, "The session has changed. Please try again.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SessionExpiredException) {
@@ -157,10 +190,7 @@ class ApiClient(baseUrl: String) {
             } catch (e: Exception) {
                 // Only a refusal of the refresh token ends the session (see RefreshPolicy). An unreachable server,
                 // a 5xx from a proxy or a 429 says nothing about the token: surface it and let the caller retry.
-                if (RefreshPolicy.endsSession(e)) {
-                    clearTokens()
-                    throw SessionExpiredException()
-                }
+                if (RefreshPolicy.endsSession(e) && endSession(rt)) throw SessionExpiredException()
                 throw e
             }
         }

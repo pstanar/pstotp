@@ -91,9 +91,7 @@ fun ConnectServerScreen(
         authViewModel.clearError()
         scope.launch {
             try {
-                val webAuthnApi = authViewModel.webAuthnApi
-                authViewModel.apiClient.baseUrl = serverUrl.trim().trimEnd('/')
-                val begin = webAuthnApi.beginAssertion(email = email.trim())
+                val begin = authViewModel.authService.beginPasskeyLogin(serverUrl.trim(), email.trim())
                 val helper = CredentialManagerHelper(context as Activity)
                 val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
                 passkeyLoading = false

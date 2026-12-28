@@ -151,7 +151,7 @@ fun RegisterScreen(
                             loading = true; error = null
                             scope.launch {
                                 try {
-                                    val verified = authViewModel.authService.verifyEmail(registrationSessionId!!, verificationCode.trim())
+                                    val verified = authViewModel.authService.verifyEmail(serverUrl, registrationSessionId!!, verificationCode.trim())
                                     if (verified) {
                                         step = 2
                                     } else {

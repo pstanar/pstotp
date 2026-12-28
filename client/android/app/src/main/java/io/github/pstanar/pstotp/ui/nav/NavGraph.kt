@@ -225,7 +225,8 @@ fun AppNavGraph(
             ChangePasswordScreen(
                 authViewModel = authViewModel,
                 vaultViewModel = viewModel,
-                onBack = { navController.popBackStack() },
+                // The change goes on if the user leaves or the vault locks. Then another screen is open by the time it ends.
+                onBack = { navController.popBackStack(Routes.CHANGE_PASSWORD, inclusive = true) },
             )
         }
 
