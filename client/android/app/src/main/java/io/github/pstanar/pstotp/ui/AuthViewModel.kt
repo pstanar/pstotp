@@ -145,15 +145,16 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         return before
     }
 
-    /**
-     * A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. The
-     * sign-in may have stopped a sync, which is made up for here.
-     */
+    /** A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. */
     private fun signInFailed(before: ConnectionState, message: String) {
-        val stillConnected = before == ConnectionState.Connected
-        _connectionState.value = if (stillConnected) before else ConnectionState.Error
+        _connectionState.value = if (before == ConnectionState.Connected) before else ConnectionState.Error
         _error.value = message
-        if (stillConnected) syncNow()
+        resumeSync()
+    }
+
+    /** Makes up for a sync that a failed change of account has stopped. */
+    private fun resumeSync() {
+        if (_connectionState.value == ConnectionState.Connected) syncNow()
     }
 
     /** The account's key and session are in use, whatever happens to the screen or the vault from here on. */
@@ -353,29 +354,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Registration ---
 
-    fun registerBegin(serverUrl: String, email: String, onResult: (String?, Boolean, String?) -> Unit) {
-        viewModelScope.launch {
-            try {
-                val result = authService.registerBegin(serverUrl, email)
-                onResult(result.registrationSessionId, result.emailVerificationRequired, result.verificationCode)
-            } catch (e: Exception) {
-                _error.value = e.message ?: "Registration failed"
-                onResult(null, false, null)
-            }
-        }
-    }
-
-    fun verifyEmail(sessionId: String, code: String, onResult: (Boolean) -> Unit) {
-        viewModelScope.launch {
-            try {
-                onResult(authService.verifyEmail(sessionId, code))
-            } catch (e: Exception) {
-                _error.value = e.message ?: "Verification failed"
-                onResult(false)
-            }
-        }
-    }
-
     /**
      * Creates the account and moves the vault to its key. Once the request is sent, neither a lock nor cancelling the
      * caller stops it, the update of the connection state included.
@@ -392,7 +370,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     ) = session.begin().use { ticket ->
         // Without the old key the accounts on this phone could not move, and the new account would exist all the same.
         check(ticket.key != null) { UNLOCK_FIRST }
-        authService.register(serverUrl, email, password, registrationSessionId, ticket)
+        try {
+            authService.register(serverUrl, email, password, registrationSessionId, ticket)
+        } catch (e: Exception) {
+            resumeSync()
+            throw e
+        }
         withContext(NonCancellable) {
             onAdopted()
             markConnected(serverUrl.trimEnd('/'), email)
@@ -400,37 +383,6 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Recovery ---
-
-    fun redeemRecoveryCode(
-        serverUrl: String, email: String, password: String, code: String,
-        onResult: (sessionId: String?, releaseTime: String?, status: String?) -> Unit,
-    ) {
-        viewModelScope.launch {
-            try {
-                val redeemResult = authService.redeemRecoveryCode(serverUrl, email, password, code)
-                val material = authService.getRecoveryMaterial(serverUrl, redeemResult.recoverySessionId)
-                onResult(redeemResult.recoverySessionId, material.releaseEarliestAt, material.status)
-            } catch (e: Exception) {
-                _error.value = e.message ?: "Recovery failed"
-                onResult(null, null, null)
-            }
-        }
-    }
-
-    fun checkRecoveryMaterial(
-        serverUrl: String, sessionId: String,
-        onResult: (status: String?, releaseTime: String?) -> Unit,
-    ) {
-        viewModelScope.launch {
-            try {
-                val material = authService.getRecoveryMaterial(serverUrl, sessionId)
-                onResult(material.status, material.releaseEarliestAt)
-            } catch (e: Exception) {
-                _error.value = e.message ?: "Check failed"
-                onResult(null, null)
-            }
-        }
-    }
 
     private var completingRecovery = false
 
@@ -464,6 +416,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 markConnected(serverUrl.trimEnd('/'), email)
             } catch (e: Exception) {
                 _error.value = e.message ?: "Recovery failed"
+                resumeSync()
             } finally {
                 completingRecovery = false
                 ticket.close()

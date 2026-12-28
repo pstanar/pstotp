@@ -28,6 +28,7 @@ import io.github.pstanar.pstotp.core.model.api.PasswordVerifierDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
 import io.github.pstanar.pstotp.core.model.api.RecoveryRedeemResponse
+import io.github.pstanar.pstotp.core.model.api.WebAuthnBeginResponse
 import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.AccountKeyStore
 import io.github.pstanar.pstotp.core.repository.LocalPassword
@@ -92,8 +93,9 @@ class AuthService(
      * Makes [vaultKey] this device's vault key, in the database and in memory, then starts the account's session. What
      * is stored under the [ticket]'s key moves to the new one.
      *
-     * The tokens come after the key: with them, a sync could push entries that are still under the old key. Once
-     * started, the caller being cancelled doesn't stop it half-way. A sync that is running ends first.
+     * The tokens come after the key: with them, a sync could push entries that are still under the old key.
+     *
+     * Call it inside [AccountGate.change], and not cancellable, so that it doesn't stop half-way.
      *
      * @param cancelOnLock whether a lock since the [ticket] cancels it.
      * @param password null if nothing proves where [vaultKey] came from. Then it has to be this device's key already, and
@@ -113,23 +115,22 @@ class AuthService(
         refreshToken: String?,
         forcePasswordReset: Boolean = false,
         recoveryCodes: List<String>? = null,
-    ) = withContext(NonCancellable) {
-        gate.change {
-            session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
-                if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, recoveryCodes, beforeCommit)
-                else keyStore.keep(vaultKey, details, beforeCommit)
-            }
-            // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
-            if (accessToken == null || refreshToken == null) {
-                forgetTokens()
-                return@change
-            }
-            // Another sign-in may have changed it meanwhile, and the tokens must only go to the server that issued them.
-            apiClient.baseUrl = details.serverUrl.trimEnd('/')
-            persistTokens(accessToken, refreshToken)
-            if (forcePasswordReset) apiClient.requirePasswordReset()
-            keyStore.markConnected()
+    ) {
+        session.adopt(ticket, vaultKey, cancelOnLock) { beforeCommit ->
+            if (password != null) keyStore.replace(ticket.key, vaultKey, password, details, recoveryCodes, beforeCommit)
+            else keyStore.keep(vaultKey, details, beforeCommit)
         }
+        // Without tokens there is no session to connect with, and an earlier account's must not be used for this one.
+        if (accessToken == null || refreshToken == null) {
+            forgetTokens()
+            return
+        }
+        // An earlier account's tokens must only go to the server that issued them, and its forced password change is over.
+        apiClient.clearTokens()
+        apiClient.baseUrl = details.serverUrl
+        persistTokens(accessToken, refreshToken)
+        if (forcePasswordReset) apiClient.requirePasswordReset()
+        keyStore.markConnected()
     }
 
     /**
@@ -138,6 +139,7 @@ class AuthService(
      * @return null, or why it was refused. Then nothing has changed here, and the sign-in's session is ended on the server.
      */
     private suspend fun finishSignIn(
+        server: AuthApi,
         serverUrl: String,
         email: String,
         signIn: LoginCompleteResponse,
@@ -154,7 +156,7 @@ class AuthService(
         } catch (e: AccountKeyMismatchException) {
             e.message
         }
-        if (refusal != null) authApi.logout(signIn.refreshToken)
+        if (refusal != null) server.logout(signIn.refreshToken)
         return refusal
     }
 
@@ -175,12 +177,16 @@ class AuthService(
             email = email,
             recoveryOutdated = signIn.envelopes?.recoveryOutdated == true,
         )
-        adoptAccount(
-            ticket, vaultKey, cancelOnLock = true, password, details,
-            signIn.accessToken, signIn.refreshToken, signIn.forcePasswordReset,
-        )
-        // For future passkey sign-ins, which have no password.
-        rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+        withContext(NonCancellable) {
+            gate.change {
+                adoptAccount(
+                    ticket, vaultKey, cancelOnLock = true, password, details,
+                    signIn.accessToken, signIn.refreshToken, signIn.forcePasswordReset,
+                )
+                // For future passkey sign-ins, which have no password.
+                rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+            }
+        }
     }
 
     /** Write both tokens atomically to SecureStore and update in-memory client. */
@@ -222,17 +228,14 @@ class AuthService(
         password: String,
         ticket: VaultSession.Ticket,
     ): LoginResult {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        val server = AuthApi(apiClient.withoutSession(serverUrl))
 
         // Load or generate ECDH key pair
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val publicKeyB64 = Base64.getEncoder().encodeToString(publicKeyBytes)
-
-        val device = DeviceDto.android(publicKeyB64)
+        val device = deviceDto(ecdhKeyPair)
 
         // Step 1: Request login challenge
-        val challenge = authApi.requestLoginChallenge(email, device)
+        val challenge = server.requestLoginChallenge(email, device)
         val kdf = challenge.challenge.kdf
         val nonce = Base64.getDecoder().decode(challenge.challenge.nonce)
         val salt = Base64.getDecoder().decode(kdf.salt)
@@ -246,7 +249,7 @@ class AuthService(
         val proofB64 = Base64.getEncoder().encodeToString(proof)
 
         // Step 4: Complete login
-        val result = authApi.completeLogin(challenge.loginSessionId, proofB64)
+        val result = server.completeLogin(challenge.loginSessionId, proofB64)
 
         // Step 5: Handle device status. A pending sign-in stores nothing: with the new account's session and
         // this device's own vault key, the next sync or new recovery codes would damage the account.
@@ -257,7 +260,7 @@ class AuthService(
         // Step 6: Decrypt the vault key
         val serverVaultKey = openPasswordEnvelope(result.envelopes, authKey)
         if (serverVaultKey == null) {
-            authApi.logout(result.refreshToken)
+            server.logout(result.refreshToken)
             return LoginResult.Error("No envelope available to decrypt vault key")
         }
 
@@ -265,7 +268,7 @@ class AuthService(
         // A device that had its own local vault gets a different key from the server than it has now.
         try {
             val localPassword = LocalPassword(salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
-            val refusal = finishSignIn(serverUrl, email, result, ticket, serverVaultKey, localPassword, ecdhKeyPair)
+            val refusal = finishSignIn(server, serverUrl, email, result, ticket, serverVaultKey, localPassword, ecdhKeyPair)
             return if (refusal == null) LoginResult.Approved else LoginResult.Error(refusal)
         } finally {
             serverVaultKey.fill(0)
@@ -274,7 +277,9 @@ class AuthService(
 
     // --- Passkey login ---
 
-    val webAuthnApi = WebAuthnApi(apiClient)
+    /** Starts the ceremony that [passkeyLogin] completes. */
+    suspend fun beginPasskeyLogin(serverUrl: String, email: String): WebAuthnBeginResponse =
+        WebAuthnApi(apiClient.withoutSession(serverUrl)).beginAssertion(email = email)
 
     /**
      * Complete a passkey login after the Credential Manager ceremony.
@@ -298,13 +303,12 @@ class AuthService(
         ceremonyId: String,
         ticket: VaultSession.Ticket,
     ): PasskeyLoginResult {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        val server = apiClient.withoutSession(serverUrl)
 
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+        val device = deviceDto(ecdhKeyPair)
 
-        val result = webAuthnApi.completeAssertionForLogin(ceremonyId, assertionResponseJson, device)
+        val result = WebAuthnApi(server).completeAssertionForLogin(ceremonyId, assertionResponseJson, device)
 
         // Device pending — needs approval from an existing device
         if (result.device.status == "pending") {
@@ -323,7 +327,7 @@ class AuthService(
                 adoptSignIn(serverUrl, email, result, ticket, deviceVaultKey, password = null, ecdhKeyPair)
                 return PasskeyLoginResult.Adopted
             } catch (e: SignInCancelledException) {
-                authApi.logout(result.refreshToken)
+                AuthApi(server).logout(result.refreshToken)
                 return PasskeyLoginResult.Error(e.message!!, signInOver = true)
             } catch (_: AccountKeyMismatchException) {
                 // Not this device's key: the password has to prove it.
@@ -336,7 +340,7 @@ class AuthService(
             return PasskeyLoginResult.NeedPassword(result)
         }
 
-        authApi.logout(result.refreshToken)
+        AuthApi(server).logout(result.refreshToken)
         return PasskeyLoginResult.Error("No envelope available to decrypt vault key")
     }
 
@@ -354,14 +358,13 @@ class AuthService(
         signIn: LoginCompleteResponse,
         ticket: VaultSession.Ticket,
     ): PasskeyLoginResult {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        val server = AuthApi(apiClient.withoutSession(serverUrl))
 
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+        val device = deviceDto(ecdhKeyPair)
 
         // Get KDF config from server
-        val challenge = authApi.requestLoginChallenge(email, device)
+        val challenge = server.requestLoginChallenge(email, device)
         val kdf = challenge.challenge.kdf
         val salt = Base64.getDecoder().decode(kdf.salt)
 
@@ -371,12 +374,16 @@ class AuthService(
 
         try {
             val localPassword = LocalPassword(salt, localEnvelopeAuthKey(password, salt, kdf, authKey))
-            val refusal = finishSignIn(serverUrl, email, signIn, ticket, vaultKey, localPassword, ecdhKeyPair)
+            val refusal = finishSignIn(server, serverUrl, email, signIn, ticket, vaultKey, localPassword, ecdhKeyPair)
             return if (refusal == null) PasskeyLoginResult.Adopted else PasskeyLoginResult.Error(refusal, signInOver = true)
         } finally {
             vaultKey.fill(0)
         }
     }
+
+    /** Starts the ceremony that [recoveryWebAuthnStepUp] completes. */
+    suspend fun beginRecoveryStepUp(serverUrl: String, recoverySessionId: String): WebAuthnBeginResponse =
+        WebAuthnApi(apiClient.withoutSession(serverUrl)).beginAssertion(recoverySessionId = recoverySessionId)
 
     /**
      * Complete the WebAuthn step-up during recovery.
@@ -387,8 +394,25 @@ class AuthService(
         ceremonyId: String,
         assertionResponseJson: String,
     ) {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
-        webAuthnApi.completeAssertionForRecovery(ceremonyId, assertionResponseJson)
+        WebAuthnApi(apiClient.withoutSession(serverUrl)).completeAssertionForRecovery(ceremonyId, assertionResponseJson)
+    }
+
+    /**
+     * Runs [requestAndAdopt], which makes a change that the server can't undo and then calls [adoptAccount]. A sync that
+     * is running ends before the request: once the server has the new recovery codes, nothing may hold up storing them.
+     *
+     * Can be cancelled until the request is sent, but not after: the caller would never see the answer.
+     *
+     * @throws AccountKeyMismatchException without sending anything, if the vault can't move to [vaultKey].
+     */
+    private suspend fun moveToAccount(
+        ticket: VaultSession.Ticket,
+        vaultKey: ByteArray,
+        requestAndAdopt: suspend () -> Unit,
+    ) = gate.change {
+        keyStore.checkReplace(ticket.key, vaultKey)
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) { requestAndAdopt() }
     }
 
     /**
@@ -410,8 +434,6 @@ class AuthService(
         registrationSessionId: String?,
         ticket: VaultSession.Ticket,
     ) {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
-
         // Generate vault key and salt
         val vaultKey = KeyDerivation.generateVaultKey()
         try {
@@ -434,11 +456,10 @@ class AuthService(
 
             // ECDH device envelope
             val ecdhKeyPair = Ecdh.generateKeyPair()
-            val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
             val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
             val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
-            val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+            val device = deviceDto(ecdhKeyPair)
 
             // Recovery codes (hashed under their own salt, not the password's) and the recovery envelope. The
             // envelope is wrapped under a key derived from the password, so recovery can open it with the same
@@ -446,11 +467,8 @@ class AuthService(
             val recoveryCodeSet = RecoveryCodes.generate()
             val recovery = recoveryCodeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
 
-            keyStore.checkReplace(ticket.key, vaultKey)
-            currentCoroutineContext().ensureActive()
-            // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
-            withContext(NonCancellable) {
-                val result = authApi.register(
+            moveToAccount(ticket, vaultKey) {
+                val result = AuthApi(apiClient.withoutSession(serverUrl)).register(
                     registrationSessionId = registrationSessionId,
                     email = email,
                     passwordVerifier = passwordVerifier,
@@ -478,6 +496,10 @@ class AuthService(
      *
      * Requires step-up authentication: a fresh login challenge + proof using the
      * current password, then sends the new verifier and password envelope.
+     * Cancelling the caller doesn't stop it once the request is sent: the
+     * server may already have the new password.
+     *
+     * @throws AccountKeyMismatchException if the device moved to another account meanwhile. Nothing was sent.
      */
     suspend fun changePassword(
         email: String,
@@ -485,11 +507,10 @@ class AuthService(
         newPassword: String,
         vaultKey: ByteArray,
     ): ChangePasswordResult {
-        // Load ECDH key pair for device info (and to re-encrypt at the end)
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
 
         // Step 1: Prove the current password with a fresh login challenge
-        val (currentProof, _) = requestStepUp(email, currentPassword, ecdhKeyPair)
+        val (currentProof, _) = requestStepUp(authApi, email, currentPassword, ecdhKeyPair)
 
         // Step 2: Derive new password material
         val newSalt = KeyDerivation.generateSalt()
@@ -511,41 +532,38 @@ class AuthService(
         // a password change would open nothing.
         val newRecoveryEnvelope = RecoveryEnvelope.build(newAuthKey, vaultKey).toJson()
 
-        // Step 3: Call server
-        val response = authApi.changePassword(currentProof, newVerifierDto, newEnvelope, newRecoveryEnvelope)
+        whileStillIn(vaultKey) {
+            // Step 3: Call server
+            val response = authApi.changePassword(currentProof, newVerifierDto, newEnvelope, newRecoveryEnvelope)
 
-        // Step 4: Persist local password material FIRST (must succeed before tokens update)
-        // If this fails after the server accepted the change, offline unlock would be
-        // out of sync. By writing credentials before tokens, we ensure the critical
-        // path completes atomically before updating the session.
-        // vault key is UNCHANGED by password change, only the password-derived
-        // wrapper rotates — so biometric (which wraps the raw key) stays valid.
-        keyStore.changePassword(LocalPassword(newSalt, newAuthKey), vaultKey)
-        // The request replaced the recovery envelope along with the password.
-        saveRecoveryOutdated(false)
+            // Step 4: Persist local password material FIRST (must succeed before tokens update)
+            // If this fails after the server accepted the change, offline unlock would be
+            // out of sync. By writing credentials before tokens, we ensure the critical
+            // path completes atomically before updating the session.
+            // vault key is UNCHANGED by password change, only the password-derived
+            // wrapper rotates — so biometric (which wraps the raw key) stays valid.
+            keyStore.changePassword(LocalPassword(newSalt, newAuthKey), vaultKey)
+            // The request replaced the recovery envelope along with the password.
+            saveRecoveryOutdated(false)
 
-        // Step 5: Now safe to update tokens
-        val newAccessToken = if (response.isNull("accessToken")) null else response.getString("accessToken")
-        val newRefreshToken = if (response.isNull("refreshToken")) null else response.getString("refreshToken")
-        if (newAccessToken != null && newRefreshToken != null) {
-            persistTokens(newAccessToken, newRefreshToken)
-        }
+            // Step 5: Now safe to update tokens
+            val newAccessToken = if (response.isNull("accessToken")) null else response.getString("accessToken")
+            val newRefreshToken = if (response.isNull("refreshToken")) null else response.getString("refreshToken")
+            if (newAccessToken != null && newRefreshToken != null) {
+                persistTokens(newAccessToken, newRefreshToken)
+            }
 
-        // Re-encrypt ECDH private key with new vault key
-        persistEcdhKeyPair(ecdhKeyPair)
-
-        // The server refused the device envelope while a reset was forced, so it is made now.
-        if (apiClient.passwordResetRequired.value) {
-            apiClient.passwordResetDone()
-            rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+            // The server refused the device envelope while a reset was forced, so it is made now.
+            if (apiClient.passwordResetRequired.value) {
+                apiClient.passwordResetDone()
+                rebuildDeviceEnvelope(vaultKey, ecdhKeyPair)
+            }
         }
 
         return ChangePasswordResult.Success
     }
 
     // --- Recovery ---
-
-    private val recoveryApi = RecoveryApi(apiClient)
 
     /**
      * Step 1: Redeem a recovery code. Proves password knowledge via step-up auth.
@@ -557,12 +575,12 @@ class AuthService(
         password: String,
         recoveryCode: String,
     ): RecoveryRedeemResponse {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        val server = apiClient.withoutSession(serverUrl)
 
         // Use persisted ECDH key pair for consistent device identity across recovery steps
-        val (verifierProof, _) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
+        val (verifierProof, _) = requestStepUp(AuthApi(server), email, password, loadOrGenerateEcdhKeyPair())
 
-        return recoveryApi.redeemRecoveryCode(email, recoveryCode, verifierProof)
+        return RecoveryApi(server).redeemRecoveryCode(email, recoveryCode, verifierProof)
     }
 
     // --- Pending recovery (survives leaving the screen during the hold period) ---
@@ -587,13 +605,10 @@ class AuthService(
         serverUrl: String,
         sessionId: String,
     ): RecoveryMaterialResponse {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
-
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+        val device = deviceDto(ecdhKeyPair)
 
-        return recoveryApi.getRecoveryMaterial(sessionId, device)
+        return RecoveryApi(apiClient.withoutSession(serverUrl)).getRecoveryMaterial(sessionId, device)
     }
 
     /**
@@ -618,15 +633,14 @@ class AuthService(
         replacementDeviceId: String,
         ticket: VaultSession.Ticket,
     ) {
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        val server = apiClient.withoutSession(serverUrl)
 
         // Use the SAME persisted ECDH key pair that getRecoveryMaterial registered
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
-        val publicKeyBytes = Ecdh.exportPublicKey(ecdhKeyPair.public)
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(publicKeyBytes))
+        val device = deviceDto(ecdhKeyPair)
 
         // Get KDF config from server to derive authKey
-        val challenge = authApi.requestLoginChallenge(email, device)
+        val challenge = AuthApi(server).requestLoginChallenge(email, device)
         val kdf = challenge.challenge.kdf
         val salt = Base64.getDecoder().decode(kdf.salt)
 
@@ -646,11 +660,9 @@ class AuthService(
             val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
             val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
-            keyStore.checkReplace(ticket.key, vaultKey)
-            currentCoroutineContext().ensureActive()
-            // The request is inside as well: a caller that was cancelled while waiting would never see the answer.
-            withContext(NonCancellable) {
-                val response = recoveryApi.completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
+            moveToAccount(ticket, vaultKey) {
+                val response = RecoveryApi(server)
+                    .completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
                 // The server no longer knows the session, so there is nothing left to resume.
                 clearPendingRecovery()
                 adoptAccount(
@@ -677,9 +689,14 @@ class AuthService(
      * Answers a fresh login challenge with [password]: the step-up proof the server verifies in the request
      * that carries it, plus the password's key under the server's KDF (what the recovery envelope derives from).
      */
-    private suspend fun requestStepUp(email: String, password: String, ecdhKeyPair: KeyPair): Pair<org.json.JSONObject, ByteArray> {
-        val device = DeviceDto.android(Base64.getEncoder().encodeToString(Ecdh.exportPublicKey(ecdhKeyPair.public)))
-        val challenge = authApi.requestLoginChallenge(email, device)
+    private suspend fun requestStepUp(
+        server: AuthApi,
+        email: String,
+        password: String,
+        ecdhKeyPair: KeyPair,
+    ): Pair<org.json.JSONObject, ByteArray> {
+        val device = deviceDto(ecdhKeyPair)
+        val challenge = server.requestLoginChallenge(email, device)
         val kdf = challenge.challenge.kdf
         val salt = Base64.getDecoder().decode(kdf.salt)
         val authKey = Argon2.hash(password, salt, kdf.memoryMb, kdf.iterations, kdf.parallelism)
@@ -695,25 +712,38 @@ class AuthService(
         val vaultKey = ticket.key ?: throw VaultLockedException()
         // The server verifies the password proof before it replaces the codes, so a typo can no longer
         // produce codes whose recovery envelope could never be opened.
-        val (currentProof, authKey) = requestStepUp(email, password, loadOrGenerateEcdhKeyPair())
+        val (currentProof, authKey) = requestStepUp(authApi, email, password, loadOrGenerateEcdhKeyPair())
 
         val codeSet = RecoveryCodes.generate()
         val recovery = codeSet.toDto(RecoveryEnvelope.build(authKey, vaultKey))
-        currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) {
-            recoveryApi.regenerateCodes(recovery, currentProof)
-            session.write(ticket) { key -> UnsavedRecoveryCodes(db).store(codeSet.codes, key) }
+        whileStillIn(vaultKey) {
+            RecoveryApi(apiClient).regenerateCodes(recovery, currentProof)
+            UnsavedRecoveryCodes(db).store(codeSet.codes, vaultKey)
             saveRecoveryOutdated(false)
         }
     }
 
+    /**
+     * Sends a change to the account that [vaultKey] belongs to and stores the outcome, without the device moving to
+     * another account in between. Can be cancelled until it starts.
+     *
+     * @throws AccountKeyMismatchException without running [block], if the device has moved already.
+     */
+    private suspend fun whileStillIn(vaultKey: ByteArray, block: suspend () -> Unit) = gate.work {
+        if (keyStore.isReplaced(vaultKey)) {
+            throw AccountKeyMismatchException("This phone has moved to another account meanwhile. Nothing was changed.")
+        }
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) { block() }
+    }
+
     /** Begin registration — request verification code. */
     suspend fun registerBegin(serverUrl: String, email: String) =
-        authApi.also { apiClient.baseUrl = serverUrl.trimEnd('/') }.registerBegin(email)
+        AuthApi(apiClient.withoutSession(serverUrl)).registerBegin(email)
 
     /** Verify email during registration. */
-    suspend fun verifyEmail(registrationSessionId: String, code: String) =
-        authApi.verifyEmail(registrationSessionId, code)
+    suspend fun verifyEmail(serverUrl: String, registrationSessionId: String, code: String) =
+        AuthApi(apiClient.withoutSession(serverUrl)).verifyEmail(registrationSessionId, code)
 
     /** Ends the session on the server (best effort) and forgets it here. Is carried out even if the caller is cancelled. */
     suspend fun logout() = withContext(NonCancellable) {
@@ -740,7 +770,7 @@ class AuthService(
         val serverUrl = settingsDao.get(SettingsKeys.SERVER_URL) ?: return
         val accessToken = SecureStore.get(context, SecureStore.ACCESS_TOKEN) ?: return
         val refreshToken = SecureStore.get(context, SecureStore.REFRESH_TOKEN) ?: return
-        apiClient.baseUrl = serverUrl.trimEnd('/')
+        apiClient.baseUrl = serverUrl
         apiClient.setTokens(accessToken, refreshToken)
     }
 
@@ -770,6 +800,10 @@ class AuthService(
         persistEcdhKeyPair(keyPair)
         return keyPair
     }
+
+    /** This device, as the server knows it. */
+    private fun deviceDto(keyPair: KeyPair): DeviceDto =
+        DeviceDto.android(Base64.getEncoder().encodeToString(Ecdh.exportPublicKey(keyPair.public)))
 
     private fun persistEcdhKeyPair(keyPair: KeyPair) {
         val pubBytes = Ecdh.exportPublicKey(keyPair.public)

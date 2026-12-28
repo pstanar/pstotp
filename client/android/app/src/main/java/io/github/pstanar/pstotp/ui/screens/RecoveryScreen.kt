@@ -131,9 +131,7 @@ fun RecoveryScreen(
         error = null
         scope.launch {
             try {
-                val webAuthnApi = authViewModel.webAuthnApi
-                authViewModel.apiClient.baseUrl = serverUrl.trimEnd('/')
-                val begin = webAuthnApi.beginAssertion(recoverySessionId = sessionId!!)
+                val begin = authViewModel.authService.beginRecoveryStepUp(serverUrl, sessionId!!)
                 val helper = CredentialManagerHelper(context as Activity)
                 val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
                 authViewModel.authService.recoveryWebAuthnStepUp(serverUrl, begin.ceremonyId, assertionJson)

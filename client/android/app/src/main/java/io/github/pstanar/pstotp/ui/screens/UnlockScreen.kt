@@ -104,9 +104,7 @@ fun UnlockScreen(
         authViewModel.clearError()
         scope.launch {
             try {
-                val webAuthnApi = authViewModel.webAuthnApi
-                authViewModel.apiClient.baseUrl = serverUrl.trimEnd('/')
-                val begin = webAuthnApi.beginAssertion(email = email)
+                val begin = authViewModel.authService.beginPasskeyLogin(serverUrl, email)
                 val helper = CredentialManagerHelper(context)
                 val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
                 authViewModel.passkeyLogin(

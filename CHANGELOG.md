@@ -127,6 +127,13 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   same server. A deletion no longer reaches the other account, and an account that is there already keeps its copy.
 - **Android: signing in to another account while a sync was still running could mix the two accounts**, or delete accounts
   in the new one. The sync now stops first, also when disconnecting.
+- Android: a password change that an administrator demands for one account is no longer asked for in the next one, if you
+  signed in to that without disconnecting first.
+- **Android: new recovery codes could be lost** if the app was closed while registering or recovering had to wait for a sync
+  to stop. That now happens before the server makes them.
+- Android: a password change or new recovery codes could end up with another account if you signed in to one meanwhile. A
+  password change is now also completed if its screen is closed.
+- Android: a refused sign-in to another server left the app without its earlier session until it was restarted.
 - Android: icons added or changed quickly one after the other could undo each other. They now also appear at once instead
   of after the upload.
 - Android: after the server was restored from a backup, changes made on the phone were dropped without a word. They now

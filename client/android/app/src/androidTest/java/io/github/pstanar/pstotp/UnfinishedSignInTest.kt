@@ -171,6 +171,18 @@ class UnfinishedSignInTest {
     }
 
     @Test
+    fun aForcedPasswordChangeEndsWithItsAccount() = runBlocking {
+        client.baseUrl = url
+        client.setTokens("earlier", "earlier")
+        client.requirePasswordReset()
+
+        val result = session.begin().use { auth.login(url, EMAIL, PASSWORD, it) }
+
+        assertEquals(LoginResult.Approved, result)
+        assertFalse(client.passwordResetRequired.value)
+    }
+
+    @Test
     fun theRightPasswordAfterThePasskeyOpensALockedVault() = runBlocking {
         val repository = VaultRepository(db)
         repository.addEntry(accountKey, VaultEntryPlaintext("Bank", "me", "JBSWY3DPEHPK3PXP"))
