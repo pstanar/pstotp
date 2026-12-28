@@ -15,6 +15,7 @@ import io.github.pstanar.pstotp.core.repository.AccountKeyStore
 import io.github.pstanar.pstotp.core.repository.LocalPassword
 import io.github.pstanar.pstotp.core.repository.SessionDetails
 import io.github.pstanar.pstotp.core.repository.VaultRepository
+import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.SyncResult
 import io.github.pstanar.pstotp.core.sync.SyncService
 import kotlinx.coroutines.runBlocking
@@ -35,8 +36,9 @@ class SyncBetweenAccountsTest {
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val repository = VaultRepository(db)
     private val store = AccountKeyStore(db)
+    private val session = VaultSession()
     private val client = ApiClient("")
-    private val syncService = SyncService(db, client, VaultApi(client), repository)
+    private val syncService = SyncService(db, client, VaultApi(client), session)
     private val fake = FakeVaultServer()
     private val server = MockWebServer()
     private val first = fake.first
@@ -52,6 +54,7 @@ class SyncBetweenAccountsTest {
         server.dispatcher = fake
         server.start()
         phoneKey = runBlocking { repository.setupPassword("Local-Passw0rd") }
+        session.begin().use { assertTrue(session.open(it, phoneKey)) }
     }
 
     @After
@@ -141,18 +144,20 @@ class SyncBetweenAccountsTest {
         assertTrue(db.vaultEntryDao().getPendingSync().isEmpty())
     }
 
+    /** The change was made offline and reached no account. */
     @Test
-    fun aConflictTakesTheNewerCopyOfTheServer() = runBlocking {
+    fun aChangeThatWasNeverSentIsNotLostInAMove() = runBlocking {
         val bank = add("Bank")
         connect(first)
-        val newer = first.vault.getValue(bank)
-        first.vault[bank] = Stored(newer.payload, 5)
-        edit("Edited here")
+        connect(second)
+        edit("Edited offline")
 
-        sync()
+        val result = connect(first)
 
-        assertEquals(listOf("Bank"), shown().map { it.issuer })
-        assertEquals(5, first.vault.getValue(bank).version)
+        assertEquals(setOf("Bank", "Edited offline (conflict)"), shown().map { it.issuer }.toSet())
+        assertEquals(1, (result as SyncResult.Success).conflictCopies.size)
+        assertEquals(1, first.vault.getValue(bank).version)
+        assertEquals(2, first.vault.size)
     }
 
     @Test
@@ -228,7 +233,15 @@ class SyncBetweenAccountsTest {
     /** What a sign-in does with the phone's data, and the sync after it. */
     private suspend fun connect(account: Account): SyncResult {
         val url = "http://127.0.0.1:${server.port}/api"
-        store.replace(phoneKey, account.key, password, SessionDetails(url, account.name, "device", "me@example.com", false)) {}
+        session.begin().use { ticket ->
+            session.adopt(ticket, account.key, cancelOnLock = false) { beforeCommit ->
+                store.replace(
+                    phoneKey, account.key, password,
+                    SessionDetails(url, account.name, "device", "me@example.com", false),
+                    beforeCommit = beforeCommit,
+                )
+            }
+        }
         phoneKey = account.key
         client.baseUrl = url
         client.setTokens(account.name, "refresh")

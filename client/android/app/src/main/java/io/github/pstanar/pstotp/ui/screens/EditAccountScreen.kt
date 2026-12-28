@@ -35,7 +35,8 @@ fun EditAccountScreen(
     onSaved: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val entry = viewModel.getEntry(entryId)
+    // As it was when the form opened: a sync may bring in another version meanwhile.
+    val entry = remember(entryId) { viewModel.getEntry(entryId) }
     if (entry == null) {
         onCancel()
         return
@@ -95,7 +96,8 @@ fun EditAccountScreen(
                 onClick = {
                     saving = true
                     viewModel.updateEntry(
-                        entry.copy(
+                        opened = entry,
+                        edited = entry.copy(
                             issuer = issuer.trim().ifEmpty { "Unknown" },
                             accountName = accountName.trim(),
                             icon = icon,

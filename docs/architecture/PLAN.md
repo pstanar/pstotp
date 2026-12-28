@@ -201,14 +201,17 @@ Purpose:
 - index on `audit_events(user_id, created_at desc)`
 
 ### Offline sync conflict policy
-Use a simple explicit policy from day one: **last-write-wins per vault entry**, using server-assigned `updatedAt` plus `entryVersion`.
+Use a simple explicit policy: the server accepts an update of a vault entry only if it is based on the entry's current `entryVersion`. Otherwise the server's version stays, and Android **keeps the refused change as a second entry**. The web shows an error instead; iOS is still to follow.
 
 Rules:
 - the full encrypted vault syncs to every client
 - edits operate on one entry at a time
-- concurrent updates to the same entry resolve by accepting the latest committed write
+- an update based on an older version, or of a deleted entry, is refused with a 409
+- Android then takes the server's state and adds its own version as a new entry, named "… (conflict)", unless both are the same. It does so too when an unsent change meets a deletion
+- while the vault is locked, the versions can't be compared, so the change stays pending
+- an entry that is only sent because the device moved to another account is no change: the account's own version counts
 - deletes are soft deletes and participate in the same version ordering
-- client UI should warn when a local pending change loses a conflict
+- the user is told which entries were added
 - first-time device enrollment requires connectivity; offline mode is only available after at least one successful sync on that device
 
 Rationale:

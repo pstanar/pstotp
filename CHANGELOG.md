@@ -123,6 +123,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   encrypted export. That work now runs in the background. An export that can't be written shows an error instead of
   closing the app.
 - Android: nothing is synced until a sign-in is completely finished.
+- **Android: a change made on the phone was lost if the same account had been changed or deleted on another device.** Both
+  versions are now kept: yours is added as a separate account with "(conflict)" in its name, and a message tells you.
+- **Android: saving an account that a sync had changed while you were editing it brought its old secret back**, on all
+  devices. Only what you changed is saved now. If the sync had deleted the account, the edit was lost; now it is kept.
 - **Android: moving the app to another account and back could delete or overwrite accounts there**, if both are on the
   same server. A deletion no longer reaches the other account, and an account that is there already keeps its copy.
 - **Android: signing in to another account while a sync was still running could mix the two accounts**, or delete accounts

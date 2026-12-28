@@ -20,6 +20,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
 import io.github.pstanar.pstotp.ui.nav.AppNavGraph
+import io.github.pstanar.pstotp.ui.nav.ConflictCopiesPrompt
 import io.github.pstanar.pstotp.ui.nav.PasswordResetPrompt
 import io.github.pstanar.pstotp.ui.nav.RecoveryCodesPrompt
 import io.github.pstanar.pstotp.ui.nav.Routes
@@ -96,6 +97,8 @@ class MainActivity : FragmentActivity() {
                         }
 
                         PasswordResetPrompt(navController, authViewModel, isUnlocked)
+                        ConflictCopiesPrompt(authViewModel, isUnlocked)
+                        // Last, so that it is on top.
                         RecoveryCodesPrompt(navController, viewModel, authViewModel)
 
                         CompositionLocalProvider(

@@ -50,7 +50,7 @@ class UnfinishedSignInTest {
     private val client = ApiClient("")
     private val session = VaultSession()
     private val auth = AuthService(context, db, client, AuthApi(client), session)
-    private val sync = SyncService(db, client, VaultApi(client))
+    private val sync = SyncService(db, client, VaultApi(client), session)
 
     private val salt = KeyDerivation.generateSalt()
     private val accountKey = KeyDerivation.generateVaultKey()

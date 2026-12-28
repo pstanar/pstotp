@@ -19,6 +19,11 @@ data class VaultEntryEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val deletedAt: Long? = null,
     val pendingSync: Boolean = false,
+    /**
+     * Changed on this device since a server last had it. Not the same as [pendingSync], which is also set for entries that
+     * only have to be sent because the device moved to another account.
+     */
+    val changedHere: Boolean = false,
     val entryVersion: Int = 0,         // Server version (0 = never synced)
     val serverUpdatedAt: String? = null, // Server's updatedAt ISO timestamp
 ) {

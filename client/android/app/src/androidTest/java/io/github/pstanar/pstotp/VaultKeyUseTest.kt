@@ -264,7 +264,7 @@ class VaultKeyUseTest {
         val newKey = KeyDerivation.generateVaultKey()
 
         duringAKeyChange(newKey) {
-            vault.updateEntry(old.copy(issuer = "Renamed")) {}
+            vault.updateEntry(old, old.copy(issuer = "Renamed")) {}
             vault.addEntry(ACCOUNT) {}
             vault.confirmImport {}
             vault.addLibraryIcon("Logo", ICON)

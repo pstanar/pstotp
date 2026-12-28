@@ -63,8 +63,14 @@ class SyncDecisionsTest {
 
     // --- pulling ---
 
-    private fun local(deleted: Boolean = false, version: Int = 3, pending: Boolean = false, sort: Int = 0) =
-        LocalEntryState(deleted, version, pending, sort)
+    private fun local(
+        deleted: Boolean = false,
+        version: Int = 3,
+        pending: Boolean = false,
+        changed: Boolean = pending,
+        conflict: Boolean = false,
+        sort: Int = 0,
+    ) = LocalEntryState(deleted, version, pending, changed, conflict, sort)
 
     private fun server(deleted: Boolean = false, version: Int = 3, sort: Int = 0) = ServerEntryState(deleted, version, sort)
 
@@ -91,6 +97,34 @@ class SyncDecisionsTest {
     @Test
     fun `a newer server version does not overwrite an unsent local edit`() {
         assertEquals(PullAction.SKIP, action(local(version = 3, pending = true), server(version = 4)))
+    }
+
+    @Test
+    fun `a change that the server refused is kept next to the server's version`() {
+        assertEquals(PullAction.KEEP_BOTH, action(local(pending = true, conflict = true), server(version = 4)))
+        assertEquals(PullAction.KEEP_BOTH, action(local(pending = true, conflict = true), server(deleted = true)))
+    }
+
+    @Test
+    fun `an unsent change survives a deletion on the server`() {
+        assertEquals(PullAction.KEEP_BOTH, action(local(pending = true), server(deleted = true)))
+    }
+
+    @Test
+    fun `an entry that is only pending because of a change of account gives way to the server's version`() {
+        val moved = local(version = 0, pending = true, changed = false, conflict = true)
+        assertEquals(PullAction.REPLACE, action(moved, server(version = 1)))
+        assertEquals(PullAction.SOFT_DELETE, action(moved, server(deleted = true)))
+    }
+
+    @Test
+    fun `a refused entry takes the server's version even if that is lower`() {
+        assertEquals(PullAction.REPLACE, action(local(version = 7, pending = true, changed = false, conflict = true), server(version = 2)))
+    }
+
+    @Test
+    fun `an entry deleted after its change was refused stays deleted`() {
+        assertEquals(PullAction.SKIP, action(local(deleted = true, pending = true, conflict = true), server(version = 4)))
     }
 
     @Test

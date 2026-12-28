@@ -29,7 +29,18 @@ object SyncDecisions {
     fun stillPendingAfterPush(pushed: LocalVersion, current: LocalVersion?): Boolean =
         current != null && !current.sameAs(pushed)
 
-    class LocalEntryState(val deleted: Boolean, val version: Int, val pendingSync: Boolean, val sortOrder: Int)
+    /**
+     * @param changedHere see [io.github.pstanar.pstotp.core.db.VaultEntryEntity.changedHere].
+     * @param conflict the server just refused this device's version, because it has another one.
+     */
+    class LocalEntryState(
+        val deleted: Boolean,
+        val version: Int,
+        val pendingSync: Boolean,
+        val changedHere: Boolean,
+        val conflict: Boolean,
+        val sortOrder: Int,
+    )
     class ServerEntryState(val deleted: Boolean, val version: Int, val sortOrder: Int)
 
     enum class PullAction {
@@ -39,8 +50,10 @@ object SyncDecisions {
         INSERT,
         /** The server deleted it. */
         SOFT_DELETE,
-        /** The server has a newer version and there is no unsent local change: take payload and order. */
+        /** The server's version counts and there is no local change to lose: take payload and order. */
         REPLACE,
+        /** Changed here and on the server: the server's state counts, and this device's version becomes a second entry. */
+        KEEP_BOTH,
         /** Same version, but another device reordered: take only the sort order. */
         APPLY_SORT_ORDER,
     }
@@ -53,12 +66,13 @@ object SyncDecisions {
      * no unsent reorder of its own (that one is pushed first and wins).
      */
     fun pullAction(local: LocalEntryState?, server: ServerEntryState, localReorderPending: Boolean): PullAction {
-        if (server.deleted) {
-            return if (local != null && !local.deleted) PullAction.SOFT_DELETE else PullAction.SKIP
-        }
-        if (local == null) return PullAction.INSERT
+        if (local == null) return if (server.deleted) PullAction.SKIP else PullAction.INSERT
         // A local deletion that has not reached the server yet must not be undone by a pull.
         if (local.deleted) return PullAction.SKIP
+        if (local.changedHere && (local.conflict || server.deleted)) return PullAction.KEEP_BOTH
+        if (server.deleted) return PullAction.SOFT_DELETE
+        // Whatever its version: this device may have moved here from an account with other versions.
+        if (local.conflict) return PullAction.REPLACE
         if (local.pendingSync) return PullAction.SKIP
         if (server.version > local.version) return PullAction.REPLACE
         if (!localReorderPending && server.sortOrder != local.sortOrder) return PullAction.APPLY_SORT_ORDER
