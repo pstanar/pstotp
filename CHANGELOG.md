@@ -96,6 +96,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 - Android: locking the vault while the app connects to a server cancels the connect and leaves the phone as it was: the
   accounts are still there, and the old password still opens them. A registration that is already under way still
   finishes, and the vault stays locked.
+- **Android: recovering an account on a phone that already had accounts lost them**, and could leave the app impossible
+  to unlock. They now move to the recovered account, as they do when connecting.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons
   are now added to them.

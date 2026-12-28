@@ -169,7 +169,7 @@ class RecoveryOutdatedTest {
         earlierFlag()
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), vaultKey)
 
-        auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d")
+        session.begin().use { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", it) }
 
         assertNotEquals("true", flag())
     }

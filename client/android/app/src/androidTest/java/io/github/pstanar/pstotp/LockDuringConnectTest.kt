@@ -9,7 +9,10 @@ import io.github.pstanar.pstotp.FakeAuthServer.passwordEnvelope
 import io.github.pstanar.pstotp.ViewModelTests.app
 import io.github.pstanar.pstotp.ViewModelTests.clean
 import io.github.pstanar.pstotp.ViewModelTests.onMain
+import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
+import io.github.pstanar.pstotp.core.crypto.RecoveryCodes
+import io.github.pstanar.pstotp.core.crypto.RecoveryEnvelope
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
@@ -43,7 +46,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Connecting and registering through the view models, with a lock at the worst moment, against a fake server.
+ * Connecting, registering and recovering through the view models, with a lock at the worst moment, against a fake server.
  *
  * Run on an emulator only: it uses the app's own database, tokens and device key, and Gradle uninstalls the app
  * afterwards.
@@ -80,6 +83,7 @@ class LockDuringConnectTest {
                         held(loginResponse(device.getString("devicePublicKey")))
                     }
                     "/api/auth/register" -> held(tokens().put("deviceId", "d"))
+                    "/api/recovery/session/s/complete" -> ok(tokens())
                     "/api/devices/self/envelope" -> {
                         if (holdUpload) {
                             uploading.countDown()
@@ -268,6 +272,29 @@ class LockDuringConnectTest {
     }
 
     @Test
+    fun aRecoveryKeepsTheVaultOpenWithItsAccounts() = runBlocking {
+        recover()
+        until("the recovery ends") { "recovered" in events }
+
+        assertEquals(listOf("adopted", "recovered"), events)
+        assertEquals(RecoveryCodes.COUNT, auth.recoveryCodes.value.size)
+        assertEquals(ConnectionState.Connected, auth.connectionState.value)
+        assertArrayEquals(accountKey, session.begin().key)
+        assertEquals(2, vault.entries.value.size)
+        assertEquals(2, entriesOpenedWith(PASSWORD))
+    }
+
+    @Test
+    fun aLockedVaultIsNotRecovered() {
+        onMain { vault.lock() }
+
+        recover()
+
+        assertEquals("Vault is locked. Unlock it first.", auth.error.value)
+        assertTrue("was $requests", requests.isEmpty())
+    }
+
+    @Test
     fun aWrongPasswordKeepsAnEarlierConnection() = runBlocking {
         connectToTheEnd()
 
@@ -337,6 +364,12 @@ class LockDuringConnectTest {
         assertTrue(auth.authService.isConnected())
         assertFalse(vault.isUnlocked.value)
         assertEquals(2, entriesOpenedWith(PASSWORD))
+    }
+
+    private fun recover() {
+        answer.countDown()
+        val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
+        onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) { events.add("recovered") } }
     }
 
     private fun connect() = onMain {

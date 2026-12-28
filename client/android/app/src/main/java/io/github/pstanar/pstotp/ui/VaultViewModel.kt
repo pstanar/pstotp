@@ -436,7 +436,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Unlock the vault with a key obtained out-of-band (a sign-in with only a
-     * passkey, recovery). Suspending + throwing on failure so AuthViewModel
+     * passkey). Suspending + throwing on failure so AuthViewModel
      * can gate the "Connected" transition on actual successful decryption —
      * see AuthViewModel.tryUnlockThenConnect.
      */
@@ -453,8 +453,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Shows the vault again after a sign-in or registration replaced its key. The session already has the new key; if
-     * it was locked meanwhile there is nothing to show.
+     * Shows the vault again after a sign-in, registration or recovery replaced its key. The session already has the new
+     * key; if it was locked meanwhile there is nothing to show.
      */
     suspend fun reloadAfterKeyChange(): Unit = session.begin().use { ticket ->
         val key = ticket.key ?: return

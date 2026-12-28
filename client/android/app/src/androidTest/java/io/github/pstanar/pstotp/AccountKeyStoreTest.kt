@@ -3,10 +3,10 @@ package io.github.pstanar.pstotp
 import android.database.Cursor
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pstanar.pstotp.core.crypto.AesGcm
 import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.KeystoreHelper
-import io.github.pstanar.pstotp.core.crypto.VaultKeyChange
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsEntity
 import io.github.pstanar.pstotp.core.db.SettingsKeys
@@ -87,7 +87,8 @@ class AccountKeyStoreTest {
         assertEquals(listOf("Bank", "Mail"), repository.getAllEntries(newKey).map { it.issuer })
         val stored = db.vaultEntryDao().getAllIncludingDeleted()
         assertEquals(3, stored.size)
-        assertTrue(stored.all { VaultKeyChange.decryptsWith(it.id, it.encryptedPayload, newKey) })
+        // Throws if one is not under the new key.
+        for (entry in stored) AesGcm.decrypt(newKey, entry.encryptedPayload, entry.id.toByteArray())
         assertTrue(stored.all { it.pendingSync })
         assertEquals("true", setting(SettingsKeys.PENDING_REORDER))
         assertEquals("Logo", icons.loadLocal(newKey).icons.single().label)
