@@ -111,7 +111,7 @@ No emulator required.
 When adding Android-framework-dependent logic to `:app`, try to extract
 the pure part into `:core` as an internal top-level function and test
 that. See `buildErrorMessage` in `core/api/ApiClient.kt` or
-`isVaultKeyMismatch` in `core/repository/VaultRepository.kt` for the
+`isVaultKeyMismatch` in `core/repository/VaultKeyMismatchHeuristic.kt` for the
 pattern.
 
 ### Android-instrumented tests

@@ -19,6 +19,16 @@ import io.github.pstanar.pstotp.core.util.optStringOrNull
 import org.json.JSONObject
 import java.util.UUID
 
+/** The entries the vault key opens, and the IDs of those it doesn't. */
+class VaultContents(val entries: List<VaultEntry>, val unreadableIds: List<String>)
+
+/** The entry's JSON, or null if [vaultKey] doesn't open it. */
+internal fun VaultEntryEntity.decrypt(vaultKey: ByteArray): ByteArray? = try {
+    AesGcm.decrypt(vaultKey, encryptedPayload, id.toByteArray(Charsets.UTF_8))
+} catch (_: Exception) {
+    null
+}
+
 /**
  * Repository that handles vault encryption/decryption and persistence.
  *
@@ -78,37 +88,78 @@ class VaultRepository(private val db: AppDatabase) {
     // --- Vault CRUD ---
 
     /**
-     * Decrypt all stored entries with the given vault key.
+     * Decrypt all stored entries with the given vault key, and remember which
+     * ones don't open (see [isVaultKeyMismatch]).
      *
      * Silent `mapNotNull`-style skipping has hidden a class of wrong-key bugs
      * several times (server-returned key was discarded by the UI and every
      * synced entry was silently dropped, user saw an empty vault with no
-     * error). So: tolerate a single sporadic failure (rare storage
-     * corruption), throw on anything beyond that.
+     * error). So the entries that don't open are listed apart, for the user to
+     * be told about.
      *
-     * Mismatch when nothing decrypted (incl. a 1-entry vault whose single
-     * entry failed) or more than one entry failed. One failure is always
-     * tolerated — regardless of vault size — as long as something decrypted.
+     * @throws VaultKeyMismatchException if the key is not this vault's.
      */
-    suspend fun getAllEntries(vaultKey: ByteArray): List<VaultEntry> {
-        val all = entryDao.getAll()
-        if (all.isEmpty()) return emptyList()
-
-        val decrypted = mutableListOf<VaultEntry>()
-        var failures = 0
-        for (entity in all) {
-            try {
-                decrypted.add(decryptEntry(vaultKey, entity))
-            } catch (_: Exception) {
-                failures++
+    suspend fun readVault(vaultKey: ByteArray): VaultContents {
+        val entries = mutableListOf<VaultEntry>()
+        val unreadableIds = mutableListOf<String>()
+        var opened = 0
+        for (entity in entryDao.getAll()) {
+            val json = entity.decrypt(vaultKey)
+            if (json != null) opened++
+            val entry = json?.let {
+                try {
+                    toEntry(entity, it)
+                } catch (_: Exception) {
+                    null // Not JSON. The key is right all the same.
+                }
             }
+            if (entry != null) entries.add(entry) else unreadableIds.add(entity.id)
         }
 
-        if (isVaultKeyMismatch(failures = failures, successes = decrypted.size)) {
-            throw VaultKeyMismatchException(failures, all.size)
+        if (isWrongKey(unreadableIds, opened)) {
+            throw VaultKeyMismatchException(unreadableIds.size, unreadableIds.size + entries.size)
         }
-        return decrypted
+        val unreadable = unreadableIds.joinToString(",")
+        if (unreadable != settingsDao.get(SettingsKeys.UNREADABLE_ENTRIES).orEmpty()) {
+            settingsDao.set(SettingsEntity(SettingsKeys.UNREADABLE_ENTRIES, unreadable))
+        }
+        return VaultContents(entries, unreadableIds)
     }
+
+    /** [readVault] for callers that have no use for the unreadable entries. */
+    suspend fun getAllEntries(vaultKey: ByteArray): List<VaultEntry> = readVault(vaultKey).entries
+
+    /** The entries that didn't open at the last [readVault]. */
+    internal suspend fun knownUnreadable(): Set<String> =
+        settingsDao.get(SettingsKeys.UNREADABLE_ENTRIES).orEmpty().split(",").toSet()
+
+    /** [isVaultKeyMismatch] with the [knownUnreadable] entries. */
+    internal suspend fun isWrongKey(unreadableIds: List<String>, readable: Int): Boolean =
+        isVaultKeyMismatch(unreadableIds, readable, knownUnreadable())
+
+    /** Makes the next pull replace those of the entries [ids] that [vaultKey] doesn't open. */
+    suspend fun fetchUnreadableAgain(vaultKey: ByteArray, ids: Collection<String>) = db.withTransaction {
+        for (id in readVault(vaultKey).unreadableIds) if (id in ids) entryDao.fetchAgain(id)
+    }
+
+    /**
+     * Deletes those of the entries [ids] that [vaultKey] still doesn't open: a sync may have repaired some of them.
+     *
+     * @param onServer whether the next sync deletes them on the server too. If not, the next pull brings back those that
+     *   the server has.
+     * @throws IllegalStateException if they are too many, see [mayDeleteUnreadable].
+     */
+    suspend fun deleteUnreadable(vaultKey: ByteArray, ids: Collection<String>, onServer: Boolean): VaultContents =
+        db.withTransaction {
+            val vault = readVault(vaultKey)
+            val stillUnreadable = vault.unreadableIds.filter { it in ids }
+            check(stillUnreadable.isEmpty() || mayDeleteUnreadable(vault.unreadableIds.size, vault.entries.size))
+            for (id in stillUnreadable) {
+                deleteEntry(id)
+                if (!onServer) entryDao.hardDelete(id)
+            }
+            readVault(vaultKey)
+        }
 
     // Every write marks the entry (and a reorder marks the order) as not yet seen by the server, whatever the
     // mode: the flag means "the server has not seen this", not "this device is connected". It used to be set only
@@ -277,8 +328,7 @@ class VaultRepository(private val db: AppDatabase) {
 
     // --- Encryption helpers ---
 
-    private fun decryptEntry(vaultKey: ByteArray, entity: VaultEntryEntity): VaultEntry {
-        val json = AesGcm.decrypt(vaultKey, entity.encryptedPayload, entity.id.toByteArray(Charsets.UTF_8))
+    private fun toEntry(entity: VaultEntryEntity, json: ByteArray): VaultEntry {
         val plaintext = jsonToPlaintext(json)
         return VaultEntry(
             id = entity.id,
@@ -307,12 +357,13 @@ class VaultRepository(private val db: AppDatabase) {
         return obj.toString().toByteArray(Charsets.UTF_8)
     }
 
+    /** Fills in what an entry leaves out, as the web client does: its older imports stored whatever the file held. */
     private fun jsonToPlaintext(json: ByteArray): VaultEntryPlaintext {
         val obj = JSONObject(String(json, Charsets.UTF_8))
         return VaultEntryPlaintext(
-            issuer = obj.getString("issuer"),
-            accountName = obj.getString("accountName"),
-            secret = obj.getString("secret"),
+            issuer = obj.optStringOrNull("issuer").orEmpty(),
+            accountName = obj.optStringOrNull("accountName").orEmpty(),
+            secret = obj.optStringOrNull("secret").orEmpty(),
             algorithm = obj.optString("algorithm", "SHA1"),
             digits = obj.optInt("digits", 6),
             period = obj.optInt("period", 30),

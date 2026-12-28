@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp
 
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.pstanar.pstotp.FakeAuthServer.COULD_BE_LOST
 import io.github.pstanar.pstotp.FakeAuthServer.challenge
 import io.github.pstanar.pstotp.FakeAuthServer.json
 import io.github.pstanar.pstotp.FakeAuthServer.ok
@@ -143,7 +144,7 @@ class UnfinishedSignInTest {
 
         assertTrue("expected Error, got $result", result is PasskeyLoginResult.Error)
         assertEquals(
-            "This account's key does not open the accounts on this phone. Nothing was changed.",
+            COULD_BE_LOST,
             (result as PasskeyLoginResult.Error).message,
         )
         assertEquals("r", revokedRefreshToken)

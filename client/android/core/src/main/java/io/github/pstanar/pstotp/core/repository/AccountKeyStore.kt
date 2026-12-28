@@ -27,14 +27,16 @@ class SessionDetails(
 )
 
 /** The account's vault key can't read the entries stored here, so nothing was changed. */
-class AccountKeyMismatchException :
-    Exception("This account's key does not open the accounts on this phone. Nothing was changed.")
+class AccountKeyMismatchException(
+    message: String = "This account's key does not open the accounts on this phone. Nothing was changed.",
+) : Exception(message)
 
 /** Makes an account's vault key the one this device's stored data is encrypted with. */
 class AccountKeyStore(private val db: AppDatabase) {
 
     private val settingsDao = db.settingsDao()
     private val entryDao = db.vaultEntryDao()
+    private val repository = VaultRepository(db)
 
     /**
      * Moves everything stored under [oldKey] to [newKey] and stores the [password] envelope and the [session], all in
@@ -46,7 +48,7 @@ class AccountKeyStore(private val db: AppDatabase) {
      * @param oldKey null if it isn't known. Then nothing is moved, and [newKey] has to open the entries as they are.
      * @param recoveryCodes the account's new recovery codes, kept until the user has saved them; null if it has no new ones.
      * @param beforeCommit runs last in the transaction. An exception from it undoes the change and is passed on.
-     * @throws AccountKeyMismatchException if the vault would not open with [newKey].
+     * @throws AccountKeyMismatchException as [checkReplace].
      */
     suspend fun replace(
         oldKey: ByteArray?,
@@ -60,6 +62,7 @@ class AccountKeyStore(private val db: AppDatabase) {
         // Also around the Keystore step after the transaction.
         withContext(NonCancellable) {
             inOneTransaction {
+                checkReplace(oldKey, newKey)
                 if (oldKey != null && !oldKey.contentEquals(newKey)) {
                     moveEntries(oldKey, newKey)
                     moveIconLibrary(oldKey, newKey)
@@ -67,11 +70,12 @@ class AccountKeyStore(private val db: AppDatabase) {
                     // new account already has, instead of replacing them.
                     settingsDao.delete(SettingsKeys.ICON_LIBRARY_SERVER_VERSION)
                 }
+                // Pushing them would only hand garbage to the other devices, and the account may have good copies.
+                for (id in unreadable(oldKey, newKey)) entryDao.fetchAgain(id)
                 savePasswordEnvelope(password, newKey)
                 if (biometricKeyIsStale) clearBiometricSettings()
                 saveSession(session)
                 if (recoveryCodes != null) UnsavedRecoveryCodes(db).store(recoveryCodes, newKey)
-                checkVaultOpens(newKey)
                 beforeCommit()
             }
             // Only now: a rollback could not bring the Keystore key back. Without the settings cleared above, a key
@@ -96,10 +100,34 @@ class AccountKeyStore(private val db: AppDatabase) {
      */
     suspend fun keep(key: ByteArray, session: SessionDetails, beforeCommit: () -> Unit) = inOneTransaction {
         if (settingsDao.get(SettingsKeys.VAULT_KEY_HASH) != Hash.sha256Hex(key)) throw AccountKeyMismatchException()
+        checkReplace(key, key)
         saveSession(session)
-        checkVaultOpens(key)
         beforeCommit()
     }
+
+    /**
+     * Whether [replace] would accept these keys. To be asked before a request that the server can't undo.
+     *
+     * @throws AccountKeyMismatchException if the vault would not open with [newKey], or if entries could be lost: without
+     *   [oldKey], those that [newKey] doesn't open may be fine under the key this device has now.
+     */
+    suspend fun checkReplace(oldKey: ByteArray?, newKey: ByteArray) {
+        val unreadable = unreadable(oldKey, newKey)
+        val couldBeLost = oldKey == null && !repository.knownUnreadable().containsAll(unreadable) &&
+            settingsDao.get(SettingsKeys.VAULT_KEY_HASH) != Hash.sha256Hex(newKey)
+        if (couldBeLost) {
+            throw AccountKeyMismatchException(
+                "This account's key does not open all the accounts on this phone. Nothing was changed. " +
+                    "Unlock with this phone's password first, then connect in Settings.",
+            )
+        }
+        if (repository.isWrongKey(unreadable, entryDao.getAll().size - unreadable.size)) throw AccountKeyMismatchException()
+    }
+
+    /** The entries that neither key opens. */
+    private suspend fun unreadable(oldKey: ByteArray?, newKey: ByteArray): List<String> = entryDao.getAll()
+        .filter { it.decrypt(newKey) == null && (oldKey == null || it.decrypt(oldKey) == null) }
+        .map { it.id }
 
     /** Makes [password] the one that opens the vault offline. The [vaultKey] has to be the one already in use. */
     suspend fun changePassword(password: LocalPassword, vaultKey: ByteArray) =
@@ -110,7 +138,7 @@ class AccountKeyStore(private val db: AppDatabase) {
 
     /**
      * Deleted entries are moved as well, since their deletion may still have to be synced. An entry that [oldKey]
-     * can't read is left as it is and not queued: pushing it would only hand garbage to the other devices.
+     * can't read is left as it is.
      */
     private suspend fun moveEntries(oldKey: ByteArray, newKey: ByteArray) {
         for (entity in entryDao.getAllIncludingDeleted()) {
@@ -159,14 +187,6 @@ class AccountKeyStore(private val db: AppDatabase) {
         set(SettingsKeys.EMAIL, session.email)
         set(SettingsKeys.RECOVERY_OUTDATED, session.recoveryOutdated.toString())
         set(SettingsKeys.MODE, SettingsKeys.MODE_STANDALONE)
-    }
-
-    private suspend fun checkVaultOpens(key: ByteArray) {
-        try {
-            VaultRepository(db).getAllEntries(key)
-        } catch (_: VaultKeyMismatchException) {
-            throw AccountKeyMismatchException()
-        }
     }
 
     /** Cancelling the caller doesn't stop it, and it doesn't throw once the transaction has committed. */

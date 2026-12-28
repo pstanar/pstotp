@@ -108,6 +108,11 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   Codes". This applies to registering, recovering an account and regenerating the codes.
 - Android: locking the vault now always clears the accounts from memory, also when another open window of the app locks it
   or when a sync, an import or a new account finishes just after the lock. An import that wasn't confirmed is dropped.
+- **Android: two accounts that could not be decrypted kept the whole vault closed.** The vault now opens with the other
+  accounts, and a notice shows how many are missing and lets you delete them, after fetching the server's copies again.
+  A single one was left out without a word before. They also no longer make registering or recovering an account fail after the server has finished it, which
+  lost the new recovery codes. Damaged accounts are no longer uploaded when connecting.
+- Android: accounts without an account name or issuer, which older web imports could store, were not shown.
 - Android: nothing is synced until a sign-in is completely finished.
 - Android: a sign-in whose vault key doesn't open the accounts on the phone is refused and changes nothing.
 - Android: connecting a phone to an account could replace the icons in that account's icon library. The phone's icons

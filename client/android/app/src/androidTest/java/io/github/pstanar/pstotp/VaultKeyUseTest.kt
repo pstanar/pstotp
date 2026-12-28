@@ -12,7 +12,6 @@ import io.github.pstanar.pstotp.core.crypto.IconLibraryCrypto
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsKeys
-import io.github.pstanar.pstotp.core.db.VaultEntryEntity
 import io.github.pstanar.pstotp.core.model.IconLibraryBlob
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.VaultEntry
@@ -235,18 +234,24 @@ class VaultKeyUseTest {
         assertTrue(repository.getAllEntries(newKey).isEmpty())
     }
 
-    /** Reading the entries back fails here, and trying again must not add them twice. */
+    /** The second account can't be stored here, and trying again must not add the first one twice. */
     @Test
     fun anImportThatFailsAddsNothing() = runBlocking {
-        for (id in listOf("a", "b")) {
-            db.vaultEntryDao().upsert(VaultEntryEntity(id, ByteArray(40), sortOrder = 0, createdAt = 0, updatedAt = 0))
-        }
         prepareImport(2)
-        onMain { vault.confirmImport {} }
-        until("the import fails") { vault.error.value != null }
+        val database = db.openHelper.writableDatabase
+        database.execSQL(
+            "CREATE TRIGGER only_one BEFORE INSERT ON vault_entries WHEN (SELECT COUNT(*) FROM vault_entries) > 0 " +
+                "BEGIN SELECT RAISE(ABORT, 'full'); END",
+        )
+        try {
+            onMain { vault.confirmImport {} }
+            until("the import fails") { vault.error.value != null }
+        } finally {
+            database.execSQL("DROP TRIGGER only_one")
+        }
 
         assertTrue("was ${vault.error.value}", vault.error.value!!.startsWith("Import failed: "))
-        assertEquals(listOf("a", "b"), db.vaultEntryDao().getAll().map { it.id }.sorted())
+        assertTrue(db.vaultEntryDao().getAll().isEmpty())
     }
 
     /** A slow server must not hold up other saves. */

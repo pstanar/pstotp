@@ -73,6 +73,10 @@ interface VaultEntryDao {
     @Query("UPDATE vault_entries SET entryVersion = :version, serverUpdatedAt = :serverUpdatedAt WHERE id = :id")
     suspend fun updateServerState(id: String, version: Int, serverUpdatedAt: String)
 
+    /** Takes an entry off the push queue and lets the next pull replace it with the server's copy, if there is one. */
+    @Query("UPDATE vault_entries SET pendingSync = 0, entryVersion = 0 WHERE id = :id")
+    suspend fun fetchAgain(id: String)
+
     /** Mark an entry as needing sync. */
     @Query("UPDATE vault_entries SET pendingSync = 1 WHERE id = :id")
     suspend fun markPendingSync(id: String)

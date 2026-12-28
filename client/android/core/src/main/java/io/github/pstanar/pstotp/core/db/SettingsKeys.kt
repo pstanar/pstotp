@@ -13,6 +13,9 @@ object SettingsKeys {
     // so this gives nothing away. Absent after an upgrade, until the next password unlock.
     const val VAULT_KEY_HASH = "vault_key_hash"
 
+    // IDs of the entries that didn't open when the vault was last read, separated by commas. See isVaultKeyMismatch.
+    const val UNREADABLE_ENTRIES = "unreadable_entries"
+
     // App mode
     const val MODE = "mode"
     const val MODE_STANDALONE = "standalone"

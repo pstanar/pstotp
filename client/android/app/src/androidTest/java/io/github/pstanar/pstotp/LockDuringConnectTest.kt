@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp
 
 import androidx.lifecycle.viewModelScope
+import io.github.pstanar.pstotp.FakeAuthServer.COULD_BE_LOST
 import io.github.pstanar.pstotp.FakeAuthServer.challenge
 import io.github.pstanar.pstotp.FakeAuthServer.deviceEnvelope
 import io.github.pstanar.pstotp.FakeAuthServer.json
@@ -24,6 +25,9 @@ import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -42,9 +46,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * Connecting, registering and recovering through the view models, with a lock at the worst moment, against a fake server.
@@ -436,7 +437,7 @@ class LockDuringConnectTest {
         finishPasskeySignIn(PASSWORD)
 
         assertEquals(listOf("over", "complete"), events)
-        assertEquals("This account's key does not open the accounts on this phone. Nothing was changed.", auth.error.value)
+        assertEquals(COULD_BE_LOST, auth.error.value)
         assertEquals("r", revokedRefreshToken)
         assertFalse(vault.isUnlocked.value)
         assertEquals(2, entriesOpenedWith(LOCAL_PASSWORD))
@@ -451,7 +452,7 @@ class LockDuringConnectTest {
         finishPasskeySignIn(PASSWORD, vaultKey = KeyDerivation.generateVaultKey())
 
         assertEquals(listOf("over", "complete"), events)
-        assertEquals("This account's key does not open the accounts on this phone. Nothing was changed.", auth.error.value)
+        assertEquals(COULD_BE_LOST, auth.error.value)
         assertEquals(ConnectionState.Connected, auth.connectionState.value)
         assertTrue(auth.authService.isConnected())
         assertFalse(vault.isUnlocked.value)

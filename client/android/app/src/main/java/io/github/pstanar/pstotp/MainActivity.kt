@@ -40,6 +40,7 @@ class MainActivity : FragmentActivity() {
             val viewModel: VaultViewModel = viewModel()
             val authViewModel: AuthViewModel = viewModel()
             viewModel.onSyncNeeded = { authViewModel.syncNow() }
+            viewModel.syncAndWait = authViewModel::syncAndWait
             authViewModel.onSyncComplete = {
                 viewModel.reloadEntries()
                 // Converge the icon library with server state on every sync

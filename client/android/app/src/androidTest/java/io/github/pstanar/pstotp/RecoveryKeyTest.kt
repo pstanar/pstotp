@@ -14,10 +14,13 @@ import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.model.PendingRecovery
 import io.github.pstanar.pstotp.core.model.VaultEntryPlaintext
+import io.github.pstanar.pstotp.core.repository.AccountKeyMismatchException
 import io.github.pstanar.pstotp.core.repository.UnsavedRecoveryCodes
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -34,8 +37,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * What recovering an account does to a phone that already has accounts of its own, against a fake server.
@@ -106,6 +107,31 @@ class RecoveryKeyTest {
         assertArrayEquals(accountKey, session.begin().key)
         assertEquals(2, db.vaultEntryDao().getPendingSync().size)
         assertNull(auth.loadPendingRecovery())
+    }
+
+    @Test
+    fun unreadableEntriesDoNotStopARecovery() = runBlocking {
+        val foreignKey = KeyDerivation.generateVaultKey()
+        for (issuer in listOf("X", "Y")) repository.addEntry(foreignKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP"))
+        answer.countDown()
+
+        recover()
+
+        assertMoved()
+        assertEquals(RecoveryCodes.COUNT, UnsavedRecoveryCodes(db).load(accountKey).size)
+    }
+
+    /** Afterwards would be too late: the server would have replaced the recovery codes. */
+    @Test
+    fun aVaultThatCannotMoveIsRefusedBeforeTheRecoveryIsCompleted() = runBlocking {
+        for (entry in db.vaultEntryDao().getAll()) db.vaultEntryDao().upsert(entry.copy(encryptedPayload = ByteArray(40)))
+        answer.countDown()
+
+        val error = runCatching { recover() }.exceptionOrNull()
+
+        assertTrue("was $error", error is AccountKeyMismatchException)
+        assertEquals("the recovery was completed", 1, completing.count)
+        assertEquals("s", auth.loadPendingRecovery()?.sessionId)
     }
 
     /** The server completes a recovery only once and has replaced the codes by then, so there is no way back. */
