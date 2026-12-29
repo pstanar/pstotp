@@ -212,8 +212,11 @@ with `dotnet ef migrations script`.
 In Development the server applies migrations automatically on startup. In
 production it applies them for SQLite (zero-config) but **not** for the
 other providers — those are expected to be applied deliberately with
-`dotnet ef database update` or an equivalent step in the deployment
-pipeline.
+`PsTotp.Server.Api --migrate` (see `docs/DEPLOY.md`). Don't use
+`dotnet ef database update` or a generated SQL script on a database with
+accounts: the server also converts data around the migrations
+(`DatabaseUpgrade`), which those skip. Without it every device needs
+approval again. If it happened, run `--migrate`.
 
 ## Adding an API endpoint
 

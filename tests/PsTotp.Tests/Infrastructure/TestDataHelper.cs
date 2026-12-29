@@ -15,8 +15,8 @@ public static class TestDataHelper
     public static readonly byte[] NewTestVerifier = SHA256.HashData("new-test-password-verifier"u8);
     public static readonly string NewTestVerifierBase64 = Convert.ToBase64String(NewTestVerifier);
 
-    // Stable device public key for test devices (65 bytes, mimics ECDH P-256 uncompressed point)
-    public static readonly string TestDevicePublicKey = Convert.ToBase64String(SHA256.HashData("test-device-key"u8).Concat(SHA256.HashData("test-device-key-2"u8)).Concat(new byte[] { 0x04 }).ToArray()[..65]);
+    // The key of the device that registers a test account
+    public static readonly string TestDevicePublicKey = TestDeviceKeys.New();
 
     // A known salt for KDF config (must be defined before recovery code hashes)
     public static readonly byte[] TestSalt = SHA256.HashData("test-salt"u8)[..16];
@@ -87,8 +87,8 @@ public static class TestDataHelper
     /// </summary>
     public static object CreateLoginRequest(string email, string? deviceName = null, string? devicePublicKey = null)
     {
-        // Default to the test device key for "Test Device" (matches registration), empty for new devices
-        var key = devicePublicKey ?? (deviceName is null or "Test Device" ? TestDevicePublicKey : "");
+        // Default to the test device key for "Test Device" (matches registration), another one for new devices
+        var key = devicePublicKey ?? (deviceName is null or "Test Device" ? TestDevicePublicKey : TestDeviceKeys.New());
 
         return new
         {

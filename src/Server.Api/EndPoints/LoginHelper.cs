@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
@@ -14,38 +15,52 @@ public static class LoginHelper
     public static bool IsWebClient(string? clientType) =>
         string.Equals(clientType, AuthConstants.WebClientType, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The account's device with this public key, unless it was revoked.</summary>
+    public static async Task<Device?> FindActiveDeviceAsync(AppDbContext db, Guid userId, string? devicePublicKey) =>
+        DeviceKey.Hash(devicePublicKey) is { } hash
+            ? await db.Devices.FirstOrDefaultAsync(d => d.UserId == userId && d.ActiveKeyHash == hash)
+            : null;
+
+    public static Device NewPendingDevice(Guid userId, DeviceDto deviceDto) => new()
+    {
+        Id = Guid.NewGuid(),
+        UserId = userId,
+        DeviceName = deviceDto.DeviceName,
+        Platform = deviceDto.Platform,
+        ClientType = deviceDto.ClientType,
+        DevicePublicKey = deviceDto.DevicePublicKey,
+        ActiveKeyHash = DeviceKey.Hash(deviceDto.DevicePublicKey),
+        Status = DeviceStatus.Pending,
+        CreatedAt = DateTime.UtcNow,
+    };
+
     /// <summary>
-    /// Match an existing device by ECDH public key, or create a new pending device.
+    /// Matches an existing device by its public key, or saves a new pending one, along with the caller's other changes.
+    /// Call it outside a transaction: on PostgreSQL the failed insert would end the caller's.
     /// </summary>
     public static async Task<Device> MatchOrCreateDevice(
         AppDbContext db, Guid userId, DeviceDto deviceDto)
     {
-        Device? device = null;
-        if (!string.IsNullOrEmpty(deviceDto.DevicePublicKey))
-        {
-            device = await db.Devices.FirstOrDefaultAsync(d =>
-                d.UserId == userId && d.DevicePublicKey == deviceDto.DevicePublicKey
-                && d.Status != DeviceStatus.Revoked);
-
-            device?.DeviceName = deviceDto.DeviceName;
-        }
-
+        var device = await FindActiveDeviceAsync(db, userId, deviceDto.DevicePublicKey);
         if (device is null)
         {
-            device = new Device
-            {
-                Id = Guid.NewGuid(),
-                UserId = userId,
-                DeviceName = deviceDto.DeviceName,
-                Platform = deviceDto.Platform,
-                ClientType = deviceDto.ClientType,
-                DevicePublicKey = deviceDto.DevicePublicKey,
-                Status = DeviceStatus.Pending,
-                CreatedAt = DateTime.UtcNow,
-            };
+            device = NewPendingDevice(userId, deviceDto);
             db.Devices.Add(device);
+            try
+            {
+                await db.SaveChangesAsync();
+                return device;
+            }
+            catch (DbUpdateException)
+            {
+                // Another request may have added the same device at the same time.
+                db.Entry(device).State = EntityState.Detached;
+                device = await FindActiveDeviceAsync(db, userId, deviceDto.DevicePublicKey);
+                if (device is null) throw;
+            }
         }
 
+        device.DeviceName = deviceDto.DeviceName;
         return device;
     }
 

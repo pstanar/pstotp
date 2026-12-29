@@ -58,8 +58,14 @@ public static class DeviceEndpoints
         if (pendingDevice is null)
             return Results.NotFound();
 
-        pendingDevice.Status = DeviceStatus.Approved;
-        pendingDevice.ApprovedAt = DateTime.UtcNow;
+        // Only a device that is still pending can be approved; it may be rejected at the same time.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var approved = await db.Devices.Where(d => d.Id == deviceId && d.Status == DeviceStatus.Pending)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.Status, DeviceStatus.Approved)
+                .SetProperty(d => d.ApprovedAt, DateTime.UtcNow));
+        if (approved == 0)
+            return Results.NotFound();
 
         // Store the device envelope
         var envelope = new VaultKeyEnvelope
@@ -79,6 +85,7 @@ public static class DeviceEndpoints
             httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
         return Results.Ok(new ApproveDeviceResponse(deviceId, "approved"));
     }
 
@@ -100,8 +107,7 @@ public static class DeviceEndpoints
 
         await using var transaction = await db.Database.BeginTransactionAsync();
 
-        pendingDevice.Status = DeviceStatus.Revoked;
-        pendingDevice.RevokedAt = DateTime.UtcNow;
+        pendingDevice.Revoke();
 
         audit.LogEvent(AuditEvents.DeviceRejected, userId, deviceId,
             eventData: new { pendingDevice.DeviceName },
@@ -133,8 +139,7 @@ public static class DeviceEndpoints
 
         await using var transaction = await db.Database.BeginTransactionAsync();
 
-        device.Status = DeviceStatus.Revoked;
-        device.RevokedAt = DateTime.UtcNow;
+        device.Revoke();
 
         var envelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
             e.DeviceId == deviceId && e.UserId == userId && e.EnvelopeType == EnvelopeType.Device && e.RevokedAt == null);

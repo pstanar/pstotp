@@ -66,6 +66,10 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ActiveKeyHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTime?>("ApprovedAt")
                         .HasColumnType("datetime2");
 
@@ -101,6 +105,10 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId", "ActiveKeyHash")
+                        .IsUnique()
+                        .HasFilter("[ActiveKeyHash] IS NOT NULL");
 
                     b.HasIndex("UserId", "Status");
 

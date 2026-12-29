@@ -192,6 +192,7 @@ public static class RegistrationEndpoints
             ClientType = request.Device.ClientType,
             Status = DeviceStatus.Approved,
             DevicePublicKey = request.Device.DevicePublicKey,
+            ActiveKeyHash = DeviceKey.Hash(request.Device.DevicePublicKey),
             CreatedAt = now,
             ApprovedAt = now,
         };

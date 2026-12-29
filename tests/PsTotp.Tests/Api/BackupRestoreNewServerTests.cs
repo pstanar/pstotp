@@ -97,6 +97,33 @@ public class BackupRestoreNewServerTests : IntegrationTestBase
     }
 
     [TestMethod]
+    public async Task Restoring_A_Backup_With_Duplicate_Devices_Keeps_One()
+    {
+        var (adminClient, adminId) = await RegisterAdminAsync();
+        var backup = EditBackup(await ExportBackupAsync(adminClient), json =>
+        {
+            var data = JsonNode.Parse(json)!;
+            var second = data["devices"]![0]!.DeepClone();
+            second["id"] = Guid.NewGuid();
+            data["devices"]!.AsArray().Add(second);
+            return data.ToJsonString();
+        });
+
+        var response = await RestoreAsync(adminClient, backup);
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            var devices = await db.Devices.Where(d => d.UserId == Guid.Parse(adminId)).ToListAsync(TestContext.CancellationToken);
+            Assert.HasCount(2, devices);
+            var kept = devices.Single(d => d.Status != DeviceStatus.Revoked);
+            Assert.AreEqual(DeviceKey.Hash(kept.DevicePublicKey), kept.ActiveKeyHash);
+        }
+        adminClient.Dispose();
+    }
+
+    [TestMethod]
     public async Task A_Restore_That_Fails_Half_Way_Changes_Nothing()
     {
         var (adminClient, adminId) = await RegisterAdminAsync();

@@ -242,26 +242,12 @@ public static class RecoveryFlowEndpoints
         }
         else
         {
-            // It stays pending until Complete, so an abandoned or cancelled recovery leaves no approved device. A
-            // sign-in attempt from the same device may have left a pending row; two rows with one key would make
-            // later sign-ins ambiguous.
-            replacementDevice = string.IsNullOrEmpty(request.ReplacementDevice.DevicePublicKey)
-                ? null
-                : await db.Devices.FirstOrDefaultAsync(d => d.UserId == session.UserId
-                    && d.DevicePublicKey == request.ReplacementDevice.DevicePublicKey && d.Status == DeviceStatus.Pending);
+            // A new one stays pending until Complete, so an abandoned or cancelled recovery leaves no approved device.
+            replacementDevice = await LoginHelper.FindActiveDeviceAsync(
+                db, session.UserId, request.ReplacementDevice.DevicePublicKey);
             if (replacementDevice is null)
             {
-                replacementDevice = new Device
-                {
-                    Id = Guid.NewGuid(),
-                    UserId = session.UserId,
-                    DeviceName = request.ReplacementDevice.DeviceName,
-                    Platform = request.ReplacementDevice.Platform,
-                    ClientType = request.ReplacementDevice.ClientType,
-                    DevicePublicKey = request.ReplacementDevice.DevicePublicKey,
-                    Status = DeviceStatus.Pending,
-                    CreatedAt = DateTime.UtcNow,
-                };
+                replacementDevice = LoginHelper.NewPendingDevice(session.UserId, request.ReplacementDevice);
                 db.Devices.Add(replacementDevice);
             }
             var newDeviceId = replacementDevice.Id;
@@ -276,7 +262,19 @@ public static class RecoveryFlowEndpoints
             eventData: new { RecoverySessionId = session.Id },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            // The device may have signed in at the same time, and has a row of its own now.
+            await transaction.RollbackAsync();
+            db.ChangeTracker.Clear();
+            if (await LoginHelper.FindActiveDeviceAsync(db, session.UserId, request.ReplacementDevice.DevicePublicKey) is null)
+                throw;
+            return Results.Conflict(new { Error = "The recovery changed in the meantime. Please try again." });
+        }
         await transaction.CommitAsync();
 
         EnvelopeDto? envelopeDto = recoveryEnvelope != null

@@ -14,15 +14,18 @@ public static class DatabaseUpgrade
     /// <summary>
     /// Normalises the stored emails, then applies the pending migrations. The emails are done here and not in a
     /// migration because the databases disagree on lower case: SQLite's <c>lower()</c> only knows ASCII, for one.
+    /// Afterwards it fills in the key hashes of the devices, see <see cref="DeviceKeyUpgrade"/>.
     /// </summary>
+    /// <returns>The number of duplicate devices that were revoked.</returns>
     /// <exception cref="DuplicateEmailException">Nothing was changed.</exception>
-    public static async Task RunAsync(AppDbContext db)
+    public static async Task<int> RunAsync(AppDbContext db)
     {
         // Without an applied migration the database is new, or not even there yet.
         if ((await db.Database.GetAppliedMigrationsAsync()).Any())
             await NormalizeEmailsAsync(db);
 
         await db.Database.MigrateAsync();
+        return await DeviceKeyUpgrade.RunAsync(db);
     }
 
     private static async Task NormalizeEmailsAsync(AppDbContext db)
@@ -45,9 +48,11 @@ public static class DatabaseUpgrade
 
     private static async Task<string> DescribeAsync(AppDbContext db, List<Guid> ids)
     {
-        var accounts = await db.Users.Where(u => ids.Contains(u.Id))
-            .Select(u => new { u.Id, u.Email, u.CreatedAt, u.LastLoginAt, Entries = u.VaultEntries.Count(e => e.DeletedAt == null) })
-            .ToListAsync();
+        // Filtered in memory: MySQL's provider can't translate a query with a list of IDs.
+        var accounts = (await db.Users
+                .Select(u => new { u.Id, u.Email, u.CreatedAt, u.LastLoginAt, Entries = u.VaultEntries.Count(e => e.DeletedAt == null) })
+                .ToListAsync())
+            .Where(u => ids.Contains(u.Id));
 
         var text = new StringBuilder(
             "The database was not upgraded: these accounts have the same email address except for upper and lower case or spaces, " +

@@ -66,6 +66,10 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ActiveKeyHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime?>("ApprovedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -101,6 +105,9 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId", "ActiveKeyHash")
+                        .IsUnique();
 
                     b.HasIndex("UserId", "Status");
 

@@ -17,7 +17,7 @@ public class DeviceSecurityTests : IntegrationTestBase
         var (_, approverClient) = await RegisterTestUserAsync(email);
 
         // Login from new device with a known public key → pending
-        var newDeviceKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(65));
+        var newDeviceKey = NewDeviceKey();
         var loginResult = await LoginTestUserAsync(email, "New Device", newDeviceKey);
         var pendingDeviceId = loginResult.Device.DeviceId;
 
@@ -57,7 +57,7 @@ public class DeviceSecurityTests : IntegrationTestBase
         await Client.PostAsJsonAsync("/api/auth/register", registerRequest);
 
         // Login with same device name but different public key → should create NEW pending device
-        var differentKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(65));
+        var differentKey = NewDeviceKey();
         var loginResponse = await Client.PostAsJsonAsync("/api/auth/login", new
         {
             email,

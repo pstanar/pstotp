@@ -86,7 +86,7 @@ try
             if (pending.Count > 0)
                 Log.Information("Applying {Count} pending migration(s): {Migrations}",
                     pending.Count, string.Join(", ", pending));
-            await DatabaseUpgrade.RunAsync(db);
+            UpgradeLog.DuplicateDevices(await DatabaseUpgrade.RunAsync(db));
             Log.Information(pending.Count > 0
                 ? "Migrations applied successfully"
                 : "No pending migrations — database is up to date");

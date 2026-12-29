@@ -63,6 +63,10 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("char(36)");
 
+                    b.Property<string>("ActiveKeyHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
                     b.Property<DateTime?>("ApprovedAt")
                         .HasColumnType("datetime(6)");
 
@@ -98,6 +102,9 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                         .HasColumnType("char(36)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId", "ActiveKeyHash")
+                        .IsUnique();
 
                     b.HasIndex("UserId", "Status");
 

@@ -202,7 +202,7 @@ public class RecoveryHardeningTests : IntegrationTestBase
         // Try to get material → should fail
         var materialResponse = await Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
         {
-            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = "" },
+            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = NewDeviceKey() },
         });
 
         Assert.AreEqual(HttpStatusCode.NotFound, materialResponse.StatusCode);

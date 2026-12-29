@@ -45,7 +45,7 @@ public class RecoveryMaterialPendingResponseTests : IntegrationTestBase
         // Immediately request material → should be pending
         var materialResponse = await Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
         {
-            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = "" },
+            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = NewDeviceKey() },
         });
 
         Assert.AreEqual(HttpStatusCode.OK, materialResponse.StatusCode);
@@ -91,7 +91,7 @@ public class RecoveryMaterialPendingResponseTests : IntegrationTestBase
         // Request material → should be ready
         var materialResponse = await Client.PostAsJsonAsync($"/api/recovery/session/{sessionId}/material", new
         {
-            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = "some-key" },
+            replacementDevice = new { deviceName = "Recovery Device", platform = "test", clientType = "mobile", devicePublicKey = NewDeviceKey() },
         });
 
         Assert.AreEqual(HttpStatusCode.OK, materialResponse.StatusCode);
