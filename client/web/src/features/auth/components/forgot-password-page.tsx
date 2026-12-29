@@ -15,6 +15,7 @@ import {
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
 import { computeDeviceProof } from "@/lib/device-proof";
+import { checkVaultKey } from "@/lib/known-vault-key";
 import {
   openVault,
   rebuildDeviceEnvelope,
@@ -36,6 +37,7 @@ export function ForgotPasswordPage() {
   const [codeSent, setCodeSent] = useState(false);
   const [localCode, setLocalCode] = useState<string | null>(null);
   const [vaultKey, setVaultKeyLocal] = useState<Uint8Array | null>(null);
+  const [uncheckedKey, setUncheckedKey] = useState(false);
 
   const loginStore = useAuthStore((s) => s.login);
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
@@ -77,6 +79,13 @@ export function ForgotPasswordPage() {
       if (result.deviceEnvelope) {
         const key = await tryDecryptDeviceEnvelopeByKey(result.deviceEnvelope);
         if (key) {
+          const check = await checkVaultKey(email, key);
+          if (check === "different") {
+            key.fill(0);
+            setError("The server sent a key that isn't the one this browser used before.");
+            return;
+          }
+          setUncheckedKey(check === "unknown");
           setVaultKeyLocal(key);
           setStep("new-password");
           return;
@@ -131,7 +140,7 @@ export function ForgotPasswordPage() {
       const { keyPair } = await getDeviceInfoWithKeyPair();
       await saveDeviceKeyPair(result.device.deviceId, keyPair);
 
-      // Unlock vault
+      // Unlock vault. The key isn't remembered: the next sign-in with the password proves it.
       setVaultKey(vaultKey);
       await openVault(vaultKey);
 
@@ -207,6 +216,12 @@ export function ForgotPasswordPage() {
           <div className="rounded-md border border-green-500/30 bg-green-500/10 px-4 py-2 text-sm text-green-700 dark:text-green-400">
             Identity verified. Set your new password.
           </div>
+          {uncheckedKey && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+              This browser can&apos;t check that the server sent the right key, because you haven&apos;t signed in with your
+              password here since the last update. Continue only if you trust the server.
+            </div>
+          )}
           <input type="email" value={email} autoComplete="username" readOnly hidden aria-hidden="true" tabIndex={-1} />
           <Input id="new-password" type="password" required label="New Password" value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" autoFocus />

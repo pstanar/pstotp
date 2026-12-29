@@ -23,6 +23,7 @@ import { redeemRecoveryCode, getRecoveryMaterial, completeRecovery } from "@/fea
 import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webauthn-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
+import { rememberVaultKey } from "@/lib/known-vault-key";
 import { computeDeviceProof } from "@/lib/device-proof";
 import { openVaultUnlessResetForced } from "@/features/auth/utils/vault-unlock";
 import type { DeviceChallenge, Envelope } from "@/types/api-types";
@@ -167,6 +168,7 @@ export function RecoveryPage() {
       deviceStatus: "approved", role: null,
       passwordResetRequired: completeResult.forcePasswordReset,
     });
+    await rememberVaultKey(recovery.email, vaultKey);
     try {
       await saveDeviceKeyPair(replacementDeviceId, keyPair);
       setVaultKey(vaultKey);

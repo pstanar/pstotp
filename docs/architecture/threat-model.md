@@ -31,7 +31,9 @@
 - Access the vault from a new device without the approval step
 
 **Mitigations:**
-- New-device approval requires an existing trusted device to authorize
+- New-device approval requires an existing trusted device to authorize, and the code that the new device shows
+- A device is recognised by proof that it holds its private key, at every sign-in, password reset and recovery. Its public
+  key isn't secret and is not enough
 - Password-only sessions on web are ephemeral (no persistent unwrap material)
 - Audit logging of all login attempts and device registrations
 - Rate limiting on login endpoints
@@ -83,7 +85,8 @@
 
 **What they can do:**
 - Attempt offline brute-force against password verifiers (Argon2id with m=64MB makes this expensive)
-- Attempt to impersonate users if they crack a verifier (authentication only, still no vault key)
+- Open the vault of a user whose password they guess that way: the password also opens the password envelope. Impersonating
+  the user at the server then still needs an approved device
 - Correlate device metadata and audit trails
 
 **What they cannot do:**
@@ -94,13 +97,13 @@
 
 **Mitigations:**
 - Argon2id with aggressive parameters (m=64MB, t=3, p=4) for password verifier
-- Separate HKDF derivation paths for auth verifier vs. envelope key — cracking the verifier does not yield the envelope key
+- Separate HKDF derivation paths for auth verifier vs. envelope key — the verifier itself does not yield the envelope key, only the password does
 - All vault content encrypted client-side before upload
 - Recovery codes stored as slow hashes only
 - Database encryption at rest (PostgreSQL TDE or disk-level)
 - Regular security patching and access controls on database host
 
-**Residual risk:** Device metadata and audit trails are visible in plaintext. Issuer and account names are encrypted inside vault entry payloads, so no TOTP account metadata leaks.
+**Residual risk:** A weak password can be guessed offline, and opens the vault. Device metadata and audit trails are visible in plaintext. Issuer and account names are encrypted inside vault entry payloads, so no TOTP account metadata leaks.
 
 ---
 
@@ -117,6 +120,7 @@
 - Complete recovery — requires a valid recovery code (offline artifact) plus password, optionally YubiKey
 - Bypass the recovery hold period (24–48 hours) — user receives notifications and can cancel
 - Approve a new device — requires an existing approved device, not email
+- Reset the password from a device of their own — a reset is completed only on an approved device, which proves its key
 
 **Mitigations:**
 - Email is a notification channel only, never an authorization factor for vault access
@@ -153,12 +157,46 @@
 
 **Residual risk:** A full MITM with TLS bypass could deny service or delay sync but cannot decrypt vault contents (client-side encryption). Session hijacking via stolen JWT is time-bounded by token expiry.
 
+### T6: Compromised server
+
+**Attacker has:** control of the server or its database, and can answer the clients as they like.
+
+**What they can do:**
+- Read what T3 exposes and guess passwords offline as there. They can also send weaker key derivation settings at the next
+  sign-in, down to the minimum that the clients accept (32 MB, 2 iterations), which makes guessing cheaper
+- Delete or withhold data, and refuse service
+- Serve changed web code. That code runs with everything the user types and opens, so nothing below protects a browser
+  that loads it. The Android app doesn't load code from the server
+
+**What they cannot do (with unchanged clients):**
+- Have the vault key sealed to a key of their own when a device is approved: the approving client compares the code that
+  the user reads from the new device with the key it is about to use
+- Have a client adopt a vault key of their choice through a device envelope, which anyone who knows the device's public key
+  can make: the clients keep a hash of the key that the password opened, and otherwise ask for the password
+
+**Mitigations:**
+- The approval code is slow to compute and depends only on the new device's key and on the email typed on each device, never
+  on a value from the server
+- After a password sign-in, the vault key is taken from the password envelope only
+
+**Residual risk:**
+- Malicious web code, as above
+- A password reset in a browser that has no hash yet (no password sign-in there since the update that introduced it) can't
+  check the key. The page warns, and the user decides whether to trust the server. If the server planted a key of its own
+  there, the new password envelope holds that key. The user's other devices accept it at their next password sign-in,
+  and what is encrypted with it from then on can be read by the server
+- A weak password, as in T3
+- A user who approves a device with a code that didn't come from the device itself
+
+---
+
 ## Summary matrix
 
 | Threat | Vault secrets exposed? | Requires additional factor? | Primary defense |
 |---|---|---|---|
 | T1: Stolen password | No (without device approval) | Device approval | Multi-factor device bootstrap |
 | T2: Stolen unlocked device | Yes (while unlocked) | Physical access | Auto-lock, step-up auth |
-| T3: Stolen server DB | No | N/A | Client-side encryption, separated key derivation |
+| T3: Stolen server DB | No (unless the password is guessed) | N/A | Client-side encryption, separated key derivation |
 | T4: Malicious recovery | No | Recovery code + password | Email is notification-only |
 | T5: Replay/tampering | No | TLS bypass | HTTPS, AEAD, nonce-based challenge |
+| T6: Compromised server | No (except for the residual risks above) | Code read from the new device | Client-side encryption, approval code, known vault key |

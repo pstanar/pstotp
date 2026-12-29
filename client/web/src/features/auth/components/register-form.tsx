@@ -12,6 +12,7 @@ import { register, registerBegin, verifyEmail } from "@/features/auth/api/auth-a
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
+import { rememberVaultKey } from "@/lib/known-vault-key";
 
 interface RegisterFormProps {
   onSwitchToLogin: () => void;
@@ -72,6 +73,7 @@ export function RegisterForm({ onSwitchToLogin }: RegisterFormProps) {
 
     login({ userId: result.userId, email, deviceId: result.deviceId, deviceStatus: "approved", role: null });
     await saveDeviceKeyPair(result.deviceId, keyPair);
+    await rememberVaultKey(email, vaultKey);
     setVaultKey(vaultKey);
     unlock([]);
     return codeSet.codes;

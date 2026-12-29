@@ -104,6 +104,11 @@ Prerequisites for this flow to finish:
 - **The browser must still hold its device key.** In another browser,
   or after clearing site data, the page says that it doesn't have your
   device key. No other device can do this step for you.
+- **The browser checks the key it gets from the server.** It compares it with
+  the key your password opened there before, and stops if they differ. If you
+  haven't signed in there with your password since the update that added this
+  check, it can't compare, and the page warns you. Continue only if you trust
+  the server.
 
 Your recovery codes keep working after a reset, together with the new
 password. Resets made with versions before this was fixed broke them:

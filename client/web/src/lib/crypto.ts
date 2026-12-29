@@ -273,9 +273,10 @@ export function generateRecoveryCode(): string {
 }
 
 /**
- * SHA-256 of arbitrary bytes, returned as lowercase hex. Used for icon
- * content de-duplication (hashing raw source bytes and resized data-URLs).
- * Not a secret-handling primitive — just a stable content fingerprint.
+ * SHA-256 of arbitrary bytes, returned as lowercase hex: a stable
+ * fingerprint, for icon de-duplication and to recognise the vault key.
+ * That is safe for a vault key only because it is 256 random bits. Never
+ * use it for passwords or codes, which can be guessed.
  */
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);

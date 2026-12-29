@@ -10,12 +10,7 @@ vi.mock("@tanstack/react-router", () => ({
   Link: (props: { children: React.ReactNode }) => <a>{props.children}</a>,
   useNavigate: () => vi.fn(),
 }));
-// jsdom has no IndexedDB
-vi.mock("@/lib/device-key-store", () => ({
-  saveDeviceKeyPair: async () => {},
-  loadDeviceKeyPair: async () => mocks.keyPair.current,
-  getOrCreateLocalKeyPair: async () => mocks.keyPair.current,
-}));
+vi.mock("@/lib/device-key-store", async () => (await import("./fake-key-store")).fakeKeyStore(mocks.keyPair));
 vi.mock("@simplewebauthn/browser", () => ({ startAuthentication: async () => ({}) }));
 vi.mock("@/lib/approval-code", async (orig) => {
   const real = await orig<typeof import("@/lib/approval-code")>();
