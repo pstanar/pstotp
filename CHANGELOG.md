@@ -6,9 +6,10 @@ User-visible and operator-visible changes. Newest first.
 
 ### Breaking: API changes (server, web and Android must be updated together)
 
-The server now requires proof of the password for two operations that used to rely on the access token alone, and a
-new recovery envelope whenever the password is replaced. Web and Android are updated in the same release; an older
-client gets an error on these operations.
+The server now requires proof of the password for two operations that used to rely on the access token alone, a new
+recovery envelope whenever the password is replaced, and proof of the device's key to sign in. Web and Android are
+updated in the same release; an older client gets an error on these operations. **An older Android app can't sign in to
+an updated server.** The new app can still sign in to an older server.
 
 - `POST /api/recovery/codes/regenerate` requires `currentProof` (`{ loginSessionId, clientProof }`: the answer to a
   fresh login challenge, as for a password change). Without it the request is a 400; with a wrong or reused proof
@@ -17,6 +18,11 @@ client gets an error on these operations.
   envelope is wrapped under a key derived from the password, so it now changes in the same transaction as the
   password. A request without it is a 400, so a client that does not send it cannot change the password.
 - `POST /api/auth/password/reset/complete` requires `newRecoveryEnvelope` too, for the same reason.
+- Password sign-in, passkey sign-in, password reset and recovery require `deviceProof`, the answer to the new
+  `deviceChallenge`. See "Proof of the device key" in `docs/API.md`. A sign-in or recovery without it is a 400, and one
+  with a wrong proof a 403.
+- `POST /api/devices/{deviceId}/approve` requires `approvalAuth` to be `{ "type": "code" }`. Any other type is a 400.
+- A password reset can be finished only on the approved device that started it.
 
 ### Upgrading: one account per email address
 
@@ -27,8 +33,27 @@ accounts stored with capital letters can't sign in.
 If two accounts differ only by case or spaces, the upgrade changes nothing, lists them, and exits. Resolve them with the
 new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLESHOOTING.md`.
 
+### Upgrading: devices
+
+- Approved devices stay approved and signed in. Devices waiting for approval have to sign in again.
+- An account now has at most one active device per key. The upgrade keeps an approved one if there is one, and revokes
+  the duplicates; the audit log lists them. This comes with two migrations (`DeviceActiveKeyHash`,
+  `DeviceChallengeKey`). Except on SQLite, **run `--migrate`**, not `dotnet ef database update` or an SQL script: those
+  skip a step, and then every device needs approval again. If that happened, run `--migrate`.
+- Each browser asks for the password once, at the next passkey sign-in, unless you have signed in there with the
+  password since the upgrade.
+- If you think someone else has used your account, change the password after the upgrade. That ends all other sessions
+  within 15 minutes.
+
 ### Security
 
+- **Signing in, resetting a password and recovering an account need proof of the device's key**, which never leaves the
+  device.
+- **Approving a device needs the code that the device shows** (web and Android). The approving device checks that the
+  code belongs to the key it is about to approve.
+- Web: the browser remembers a hash of the vault key that the password opened, and accepts a key from the server only if
+  it matches. Otherwise a passkey sign-in asks for the password, and "Forgot password" stops. A browser that has nothing
+  to compare with yet shows a warning before the reset.
 - A device that isn't approved is refused by every endpoint that needs a sign-in.
 - The device set up by an account recovery is approved when the recovery completes. Cancelling the recovery, or letting
   it expire, revokes the device, and an expired recovery can't be completed any more. Rejecting or revoking the device
