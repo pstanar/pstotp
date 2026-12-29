@@ -189,8 +189,9 @@ export function tryParseAegis(json: unknown, skipped: SkippedEntry[] = []): Vaul
       accountName: (typeof e.name === "string" && e.name) || "Account",
       secret: secret.toUpperCase(),
       algorithm: String(info.algo ?? "SHA1").toUpperCase(),
-      digits: typeof info.digits === "number" ? info.digits : 6,
-      period: typeof info.period === "number" ? info.period : 30,
+      // As the file has them: validation reads them, and rejects what is no number.
+      digits: info.digits as number,
+      period: info.period as number,
       icon: embeddedIconDataUrl(e.icon, e.icon_mime),
     });
   }
@@ -230,8 +231,8 @@ export function tryParse2Fas(json: unknown, skipped: SkippedEntry[] = []): Vault
       accountName: account,
       secret: secret.toUpperCase(),
       algorithm: String(otp.algorithm ?? "SHA1").toUpperCase(),
-      digits: typeof otp.digits === "number" ? otp.digits : 6,
-      period: typeof otp.period === "number" ? otp.period : 30,
+      digits: otp.digits as number,
+      period: otp.period as number,
       // 2FAS icons are usually brand-id references (objects we can't
       // resolve to bytes); only a rare embedded custom image string yields
       // a data URL here.

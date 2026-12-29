@@ -29,14 +29,16 @@ fun CountdownRing(
     strokeWidth: Dp = 2.5.dp,
     content: @Composable () -> Unit,
 ) {
+    // An entry stored or synced from before entries were validated can have a period of 0.
+    val step = period.coerceAtLeast(1)
     var fraction by remember { mutableFloatStateOf(1f) }
 
     // Update fraction every 500ms
-    LaunchedEffect(period) {
+    LaunchedEffect(step) {
         while (true) {
             val now = System.currentTimeMillis() / 1000
-            val elapsed = now % period
-            fraction = 1f - (elapsed.toFloat() / period)
+            val elapsed = now % step
+            fraction = 1f - (elapsed.toFloat() / step)
             delay(500)
         }
     }

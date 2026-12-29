@@ -128,7 +128,7 @@ fun TotpCard(
             }
 
             // Service icon with countdown ring — spans full card height
-            CountdownRing(period = entry.period.coerceAtLeast(1), size = 48.dp) {
+            CountdownRing(period = entry.period, size = 48.dp) {
                 ServiceIcon(issuer = entry.issuer, icon = entry.icon, size = 36)
             }
 

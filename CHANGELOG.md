@@ -86,6 +86,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   restore failed with an error 500 and left the database as it was. Existing backup files work now too. Files over about
   30 MB were refused; the server now accepts any backup it can export. Behind nginx, `client_max_body_size` has to allow
   it too, see `docs/DEPLOY.md`.
+- **Android imported accounts that give wrong codes.** 2FAS tokens of other types were imported as TOTP, and MD5 or
+  unknown algorithms from Google Authenticator as SHA1. As on the web, they are now left out and listed with the
+  reason, and one bad account no longer rejects the whole file. A file can hold several Google Authenticator links.
+  A period over a day is refused, and an entry with a period of 0 no longer crashes the grid view.
 - **An import could replace working secrets.** An account with the same issuer and name as one in the vault was
   overwritten by default, also when its secret differed. Now one that gives the same codes is skipped, and one that
   differs is added as a copy. Overwrite is still a choice, and keeps the icon if the file has none. In the web app, an

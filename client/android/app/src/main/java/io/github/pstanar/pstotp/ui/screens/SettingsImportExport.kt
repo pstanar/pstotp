@@ -144,9 +144,11 @@ fun ImportPreviewHost(viewModel: VaultViewModel, onImported: () -> Unit = {}) {
     val context = LocalContext.current
     val candidates by viewModel.importCandidates.collectAsStateWithLifecycle()
     val addIconsToLibrary by viewModel.addIconsToLibrary.collectAsStateWithLifecycle()
+    val skipped by viewModel.importSkipped.collectAsStateWithLifecycle()
     candidates?.let { list ->
         ImportPreviewDialog(
             candidates = list,
+            skipped = skipped,
             addIconsToLibrary = addIconsToLibrary,
             onSetAddIconsToLibrary = viewModel::setAddIconsToLibrary,
             onSetDuplicateAction = viewModel::setDuplicateAction,
@@ -253,6 +255,7 @@ private fun ImportPasswordDialog(
 @Composable
 private fun ImportPreviewDialog(
     candidates: List<io.github.pstanar.pstotp.core.model.ImportCandidate>,
+    skipped: List<io.github.pstanar.pstotp.core.model.SkippedEntry>,
     addIconsToLibrary: Boolean,
     onSetAddIconsToLibrary: (Boolean) -> Unit,
     onSetDuplicateAction: (ImportAction) -> Unit,
@@ -277,6 +280,16 @@ private fun ImportPreviewDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (skipped.isNotEmpty()) {
+                    Column(modifier = Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState())) {
+                        val color = MaterialTheme.colorScheme.error
+                        Text("${skipped.size} skipped:", style = MaterialTheme.typography.labelMedium, color = color)
+                        skipped.forEach {
+                            Text("${it.name}: ${it.reason}", style = MaterialTheme.typography.bodySmall, color = color)
+                        }
+                    }
+                }
+
                 if (duplicateCount > 0) {
                     Text("Duplicates:", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

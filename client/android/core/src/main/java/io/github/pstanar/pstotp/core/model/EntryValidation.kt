@@ -2,17 +2,28 @@ package io.github.pstanar.pstotp.core.model
 
 import io.github.pstanar.pstotp.core.crypto.Base32
 import io.github.pstanar.pstotp.core.crypto.TotpGenerator
+import org.json.JSONObject
+
+/** An account an import left out, and why. */
+data class SkippedEntry(val name: String, val reason: String)
+
+/** An import split into the accounts that can be used and the ones left out. */
+data class CheckedImport(val valid: List<VaultEntryPlaintext>, val skipped: List<SkippedEntry>)
 
 /**
  * Validation for a new entry, however it arrives: typed in, pasted, scanned, or read from an import file.
  *
  * A secret that is not decodable Base32, a period of 0 or an unknown algorithm used to be accepted and then
  * failed every time the card generated a code. Rejecting them up front means an unusable entry is never stored.
- * (The iOS client does the same: `EntryValidation`.)
+ * The web client has the same rules (`entry-validation.ts`), and both are tested against `entry-vectors.json`.
  */
 object EntryValidation {
 
-    private val SECRET_NOISE = Regex("[\\s=-]")
+    /** A day. Longer periods are no real TOTP accounts, and huge ones overflow on other clients. */
+    private const val MAX_PERIOD = 86400
+
+    /** `\s` is ASCII only here, so the other spaces the web client drops are listed too. */
+    private val SECRET_NOISE = Regex("[\\s\\p{Z}\\uFEFF=-]")
 
     /**
      * The canonical form of a typed or imported secret: whitespace, "-" separators and "=" padding dropped, upper
@@ -51,23 +62,58 @@ object EntryValidation {
         }
         require(key.isNotEmpty()) { "Secret key is not valid Base32" }
         require(entry.digits in 4..10) { "Digits must be between 4 and 10" }
-        require(entry.period > 0) { "Period must be a positive number" }
+        require(entry.period in 1..MAX_PERIOD) { "Period must be between 1 and $MAX_PERIOD seconds" }
         val algorithm = entry.algorithm.uppercase()
         require(algorithm in TotpGenerator.SUPPORTED_ALGORITHMS) { "Unsupported algorithm: ${entry.algorithm}" }
         return entry.copy(secret = secret, algorithm = algorithm)
     }
 
     /**
-     * Validates every entry of an import, so a file with one bad account fails as a whole and names it, instead
-     * of importing part of it.
+     * Splits an import into the usable accounts and the ones left out, so that one bad account does not lose the rest.
+     * The accounts the parser already left out come first in the skipped ones.
      */
-    fun validatedImport(entries: List<VaultEntryPlaintext>): List<VaultEntryPlaintext> =
-        entries.map { entry ->
+    fun partition(entries: List<VaultEntryPlaintext>, leftOut: List<SkippedEntry> = emptyList()): CheckedImport {
+        val valid = mutableListOf<VaultEntryPlaintext>()
+        val skipped = leftOut.toMutableList()
+        for (entry in entries) {
             try {
-                validated(entry)
+                valid.add(validated(entry))
             } catch (e: IllegalArgumentException) {
-                val who = listOf(entry.issuer, entry.accountName).filter { it.isNotBlank() }.joinToString(" / ")
-                throw IllegalArgumentException("${who.ifEmpty { "An account" }}: ${e.message}")
+                skipped.add(SkippedEntry(skippedName(entry.issuer, entry.accountName), e.message ?: "Invalid entry"))
             }
         }
+        return CheckedImport(valid, skipped)
+    }
+
+    /** How a left-out account is named to the user. */
+    fun skippedName(issuer: String, accountName: String): String =
+        listOf(issuer, accountName).filter { it.isNotEmpty() }.joinToString(" / ").ifEmpty { "An account" }
+
+    /**
+     * An account as a JSON file holds it, not yet validated: what is missing takes its default, and a number that is
+     * none is kept as one that [validated] rejects.
+     */
+    fun fromJson(json: JSONObject): VaultEntryPlaintext = VaultEntryPlaintext(
+        issuer = json.text("issuer"),
+        accountName = json.text("accountName"),
+        secret = json.text("secret"),
+        algorithm = json.text("algorithm").ifEmpty { "SHA1" },
+        digits = wholeNumber(json, "digits", 6),
+        period = wholeNumber(json, "period", 30),
+        icon = json.opt("icon") as? String,
+    )
+
+    /** The number at [key], also written as text; [fallback] when absent, and -1 when it is no whole number. */
+    fun wholeNumber(json: JSONObject, key: String, fallback: Int): Int =
+        when (val value = json.opt(key)) {
+            null, JSONObject.NULL -> fallback
+            is Number -> value.toInt().takeIf { it.toDouble() == value.toDouble() } ?: -1
+            is String -> value.takeIf { text -> text.all { it in '0'..'9' } }?.toIntOrNull() ?: -1
+            else -> -1
+        }
+
+    /**
+     * The text at [key], or "" when there is none. Not `optString`: Android's reads a JSON null as the text "null".
+     */
+    internal fun JSONObject.text(key: String): String = opt(key) as? String ?: ""
 }

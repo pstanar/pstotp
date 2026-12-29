@@ -45,10 +45,14 @@ object OtpauthScan {
     /** Whether [code] is a Google Authenticator migration link, which goes through the import preview. */
     fun isMigration(code: String): Boolean = code.startsWith(MIGRATION)
 
-    /** How many accounts a migration link holds; 0 when it is damaged or not a migration link (never throws). */
+    /**
+     * How many accounts a migration link holds, also ones an import would leave out; 0 when it is damaged or not a
+     * migration link (never throws).
+     */
     fun migrationAccountCount(link: String): Int =
         try {
-            ExternalImports.tryParseGoogleAuthMigration(link)?.size ?: 0
+            val skipped = mutableListOf<SkippedEntry>()
+            (ExternalImports.tryParseGoogleAuthMigration(link, skipped)?.size ?: 0) + skipped.size
         } catch (_: Exception) {
             0
         }

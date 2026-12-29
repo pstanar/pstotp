@@ -64,40 +64,22 @@ object VaultExport {
 
     /**
      * Import from any supported format. Auto-detects between:
-     *   - otpauth:// URIs (one per line)
-     *   - otpauth-migration:// (Google Authenticator transfer)
+     *   - otpauth:// and otpauth-migration:// (Google Authenticator transfer) links, one per line
      *   - pstotp-plain / pstotp-export (our own JSON)
      *   - Aegis plain JSON
      *   - 2FAS JSON
      *
-     * @return list of parsed entries, or NeedsPassword for encrypted files.
+     * @param parseUri reads one otpauth:// link; tests replace it, as it needs Android's Uri.
+     * @return the usable accounts and the ones left out, or NeedsPassword for encrypted files.
      */
-    fun importAutoDetect(content: String): ImportResult {
+    fun importAutoDetect(
+        content: String,
+        parseUri: (String) -> VaultEntryPlaintext = OtpauthUri::parse,
+    ): ImportResult {
         val trimmed = content.trim()
 
-        // otpauth-migration:// (Google Authenticator export) — check first
-        // so it doesn't fall into the plain otpauth:// branch below.
-        if (trimmed.startsWith("otpauth-migration://")) {
-            return try {
-                val entries = ExternalImports.tryParseGoogleAuthMigration(trimmed)
-                    ?: return ImportResult.Error("Could not decode Google Authenticator export")
-                if (entries.isEmpty()) ImportResult.Error("No TOTP accounts found in export")
-                else validatedResult(entries)
-            } catch (e: Exception) {
-                ImportResult.Error("Invalid Google Authenticator export: ${e.message}")
-            }
-        }
-
-        // otpauth:// URI list
-        if (trimmed.startsWith("otpauth://")) {
-            return try {
-                val entries = trimmed.lines()
-                    .filter { it.trim().startsWith("otpauth://") }
-                    .map { OtpauthUri.parse(it.trim()) }
-                ImportResult.Success(entries)
-            } catch (e: IllegalArgumentException) {
-                ImportResult.Error("Invalid otpauth URI: ${e.message}")
-            }
+        if (trimmed.startsWith("otpauth://") || trimmed.startsWith("otpauth-migration://")) {
+            return parseLinks(trimmed, parseUri)
         }
 
         // JSON formats — parse once, then dispatch by shape.
@@ -113,19 +95,50 @@ object VaultExport {
         }
 
         if (format == "pstotp-plain" && json.has("entries")) {
-            return validatedResult(jsonArrayToPlaintexts(json.getJSONArray("entries")))
+            return checked(jsonArrayToPlaintexts(json.getJSONArray("entries")))
         }
 
-        ExternalImports.tryParseAegis(json)?.let { return validatedResult(it) }
-        ExternalImports.tryParse2Fas(json)?.let { return validatedResult(it) }
+        val skipped = mutableListOf<SkippedEntry>()
+        val thirdParty = ExternalImports.tryParseAegis(json, skipped) ?: ExternalImports.tryParse2Fas(json, skipped)
+        return thirdParty?.let { checked(it, skipped) } ?: ImportResult.Error("Unrecognized file format")
+    }
 
-        return ImportResult.Error("Unrecognized file format")
+    /**
+     * Reads links, one per line. A line that can't be used is reported by its number (blank lines are not counted),
+     * and the rest are still read.
+     */
+    private fun parseLinks(content: String, parseUri: (String) -> VaultEntryPlaintext): ImportResult {
+        val parsed = mutableListOf<VaultEntryPlaintext>()
+        val skipped = mutableListOf<SkippedEntry>()
+        val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        lines.forEachIndexed { index, line ->
+            fun reject(reason: String) {
+                skipped.add(SkippedEntry("Link ${index + 1}", reason))
+            }
+            when {
+                line.startsWith("otpauth-migration://") -> {
+                    val found = try {
+                        ExternalImports.tryParseGoogleAuthMigration(line, skipped)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (found != null) parsed.addAll(found) else reject("Damaged Google Authenticator link")
+                }
+                line.startsWith("otpauth://") -> try {
+                    parsed.add(parseUri(line))
+                } catch (e: IllegalArgumentException) {
+                    reject(e.message ?: "Invalid URI")
+                }
+                else -> reject("Not an otpauth link")
+            }
+        }
+        return checked(parsed, skipped)
     }
 
     /**
      * Import encrypted export file with password.
      */
-    suspend fun importEncrypted(content: String, password: String): List<VaultEntryPlaintext> {
+    suspend fun importEncrypted(content: String, password: String): ImportResult {
         val json = JSONObject(content)
         val salt = Base64.getDecoder().decode(json.getString("salt"))
         val ciphertext = Base64.getDecoder().decode(json.getString("ciphertext"))
@@ -139,19 +152,20 @@ object VaultExport {
         val plainJson = AesGcm.decrypt(encKey, payload)
 
         val arr = JSONArray(String(plainJson, Charsets.UTF_8))
-        return EntryValidation.validatedImport(jsonArrayToPlaintexts(arr))
+        return checked(jsonArrayToPlaintexts(arr))
     }
 
-    /** Success when every account is usable; otherwise an error naming the first bad one (nothing is imported). */
-    private fun validatedResult(entries: List<VaultEntryPlaintext>): ImportResult =
-        try {
-            ImportResult.Success(EntryValidation.validatedImport(entries))
-        } catch (e: IllegalArgumentException) {
-            ImportResult.Error("Cannot import: ${e.message}")
-        }
+    private fun checked(entries: List<VaultEntryPlaintext>, leftOut: List<SkippedEntry> = emptyList()): ImportResult {
+        val result = EntryValidation.partition(entries, leftOut)
+        return if (result.valid.isEmpty() && result.skipped.isEmpty()) ImportResult.Error("No accounts found in the file")
+        else ImportResult.Success(result.valid, result.skipped)
+    }
 
     sealed class ImportResult {
-        data class Success(val entries: List<VaultEntryPlaintext>) : ImportResult()
+        data class Success(
+            val entries: List<VaultEntryPlaintext>,
+            val skipped: List<SkippedEntry> = emptyList(),
+        ) : ImportResult()
         data object NeedsPassword : ImportResult()
         data class Error(val message: String) : ImportResult()
     }
@@ -172,18 +186,6 @@ object VaultExport {
         return arr
     }
 
-    private fun jsonArrayToPlaintexts(arr: JSONArray): List<VaultEntryPlaintext> {
-        return (0 until arr.length()).map { i ->
-            val obj = arr.getJSONObject(i)
-            VaultEntryPlaintext(
-                issuer = obj.getString("issuer"),
-                accountName = obj.getString("accountName"),
-                secret = obj.getString("secret"),
-                algorithm = obj.optString("algorithm", "SHA1"),
-                digits = obj.optInt("digits", 6),
-                period = obj.optInt("period", 30),
-                icon = if (obj.has("icon")) obj.getString("icon") else null,
-            )
-        }
-    }
+    private fun jsonArrayToPlaintexts(arr: JSONArray): List<VaultEntryPlaintext> =
+        (0 until arr.length()).map { EntryValidation.fromJson(arr.optJSONObject(it) ?: JSONObject()) }
 }
