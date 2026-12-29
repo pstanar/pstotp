@@ -139,9 +139,10 @@ specific gotchas:
   devices" before it contacts a local address, `10.0.2.2` included. To
   test without it, use loopback: `adb reverse tcp:5000 tcp:5000` and
   `http://127.0.0.1:5000/api`.
-- **Server URL format.** In the Connect Server screen, enter the URL
-  with `/api` on the end — e.g. `http://10.0.2.2:5000/api`. The Android
-  `ApiClient` appends endpoint paths to that base.
+- **Server URL format.** In the Connect Server screen, enter the
+  server's address — e.g. `http://10.0.2.2:5000`. The app adds `/api`
+  when the address doesn't end with it, and `https://` when there is no
+  scheme, so a plain HTTP server needs `http://` typed.
 - **`AllowedOrigins` on the server** must include whatever host the
   app will see. For emulator testing, that means
   `http://10.0.2.2:5000` in your `appsettings.Development.json`
