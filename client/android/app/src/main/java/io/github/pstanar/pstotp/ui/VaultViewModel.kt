@@ -769,9 +769,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _importCandidates = MutableStateFlow<List<ImportCandidate>?>(null)
     val importCandidates: StateFlow<List<ImportCandidate>?> = _importCandidates.asStateFlow()
 
-    private val _duplicateAction = MutableStateFlow(ImportAction.OVERWRITE)
-    val duplicateAction: StateFlow<ImportAction> = _duplicateAction.asStateFlow()
-
     /** (done, total) when downloading URL icons during import, or null when not active. */
     private val _iconProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val iconProgress: StateFlow<Pair<Int, Int>?> = _iconProgress.asStateFlow()
@@ -886,7 +883,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Set the global action for all duplicate entries. */
     fun setDuplicateAction(action: ImportAction) {
-        _duplicateAction.value = action
         _importCandidates.value = _importCandidates.value?.map { c ->
             if (c.isDuplicate) c.copy(action = action) else c
         }
@@ -914,7 +910,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             if (ticket.key == null) return@launchWithTicket
             try {
                 var imported = 0
-                val allEntries = _entries.value.toMutableList() // Track additions for name deduplication
+                val before = _entries.value
+                val allEntries = before.toMutableList() // Track additions for name deduplication
                 // All or nothing: a failure part-way used to leave some accounts imported and report only
                 // "Import failed". Reading the result back is part of it, or a retry would add the accounts again.
                 val entries = session.write(ticket) { key ->
@@ -924,28 +921,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
                             val match = candidate.existingMatch
                             if (candidate.action == ImportAction.OVERWRITE && match != null) {
-                                val updated = match.copy(
-                                    issuer = candidate.imported.issuer,
-                                    accountName = candidate.imported.accountName,
-                                    secret = candidate.imported.secret,
-                                    algorithm = candidate.imported.algorithm,
-                                    digits = candidate.imported.digits,
-                                    period = candidate.imported.period,
-                                    icon = candidate.imported.icon,
-                                )
-                                repository.updateEntry(key, updated)
+                                repository.updateEntry(key, ImportCandidate.overwritten(match, candidate.imported))
                             } else {
-                                val plaintext = if (match != null) {
-                                    candidate.imported.copy(
-                                        accountName = ImportCandidate.makeUniqueName(
-                                            candidate.imported.accountName,
-                                            candidate.imported.issuer,
-                                            allEntries,
-                                        )
-                                    )
-                                } else {
-                                    candidate.imported
-                                }
+                                val name = ImportCandidate.copyName(candidate.imported, before, allEntries)
+                                val plaintext = candidate.imported.copy(accountName = name)
                                 val entry = repository.addEntry(key, plaintext)
                                 allEntries.add(entry)
                             }

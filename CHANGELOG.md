@@ -86,6 +86,10 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   restore failed with an error 500 and left the database as it was. Existing backup files work now too. Files over about
   30 MB were refused; the server now accepts any backup it can export. Behind nginx, `client_max_body_size` has to allow
   it too, see `docs/DEPLOY.md`.
+- **An import could replace working secrets.** An account with the same issuer and name as one in the vault was
+  overwritten by default, also when its secret differed. Now one that gives the same codes is skipped, and one that
+  differs is added as a copy. Overwrite is still a choice, and keeps the icon if the file has none. In the web app, an
+  account the server refuses no longer stops the rest of the import.
 - **The admin backup export failed above about 125 MB of data.** It now works up to about 375 MB, a file of 500 MB.
   Above that it is refused with an explanation instead of an error 500.
 - Server: two devices that saved the same account at the same moment both got an OK, and one change was lost. The second

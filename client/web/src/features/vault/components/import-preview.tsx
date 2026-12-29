@@ -9,10 +9,10 @@ import { apiClient, ApiError } from "@/lib/api-client";
 import { isWiped, VaultLockedError } from "@/lib/crypto";
 import { useIconLibraryStore } from "@/stores/useIconLibraryStore";
 import type { IconInput } from "@/stores/useIconLibraryStore";
-import type { VaultEntry } from "@/types/vault-types";
+import type { VaultEntry, VaultEntryPlaintext } from "@/types/vault-types";
 import { cn } from "@/lib/css-utils";
 import type { SkippedEntry } from "@/features/vault/utils/entry-validation";
-import { makeUniqueName } from "@/features/vault/utils/import-candidates";
+import { copyName, hasSameCodes, overwritten } from "@/features/vault/utils/import-candidates";
 import type { ImportAction, ImportCandidate } from "@/features/vault/utils/import-candidates";
 
 interface ImportPreviewProps {
@@ -39,7 +39,6 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
   const addIconsBatch = useIconLibraryStore((s) => s.addIconsBatch);
 
   const [candidates, setCandidates] = useState<ImportCandidate[]>(initial);
-  const [duplicateAction, setDuplicateAction] = useState<ImportAction>("overwrite");
   const [addToLibrary, setAddToLibrary] = useState(true);
   const [importing, setImporting] = useState(false);
 
@@ -48,7 +47,6 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
   const hasIcons = candidates.some(c => c.action !== "skip" && c.imported.icon?.startsWith("data:"));
 
   const handleDuplicateActionChange = (action: ImportAction) => {
-    setDuplicateAction(action);
     setCandidates(prev => prev.map(c => c.existingMatch ? { ...c, action } : c));
   };
 
@@ -58,13 +56,13 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
    * throws — the entries are already imported, so a library failure is
    * non-fatal.
    */
-  const maybeAddIconsToLibrary = async (): Promise<string> => {
+  const maybeAddIconsToLibrary = async (stored: ImportCandidate[]): Promise<string> => {
     if (!addToLibrary || !vaultKey) return "";
     const seen = new Set<string>();
     const items: IconInput[] = [];
-    for (const c of candidates) {
+    for (const c of stored) {
       const icon = c.imported.icon;
-      if (c.action === "skip" || !icon?.startsWith("data:") || seen.has(icon)) continue;
+      if (!icon?.startsWith("data:") || seen.has(icon)) continue;
       seen.add(icon);
       items.push({
         // makeIcon owns the blank-label fallback.
@@ -91,33 +89,46 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
   const handleConfirmImport = async () => {
     if (!vaultKey) return;
     setImporting(true);
-    let imported = 0;
+    const stored: ImportCandidate[] = [];
+    const refused: string[] = [];
+    const notImported = () => refused.length === 0 ? "" : `. Not imported: ${refused.join(", ")}`;
+
+    const overwrite = async (match: VaultEntry, source: VaultEntryPlaintext) => {
+      const plaintext = overwritten(match, source);
+      const payload = await encryptEntry(vaultKey, plaintext, match.id);
+      const response = await upsertEntry(match.id, payload, match.version);
+      updateEntry(match.id, { ...plaintext, version: response.entryVersion });
+    };
+
+    const allEntries = [...entries]; // Track additions for name deduplication
+    const add = async (source: VaultEntryPlaintext) => {
+      const id = crypto.randomUUID();
+      const plaintext = { ...source, accountName: copyName(source, entries, allEntries) };
+      const entry: VaultEntry = { ...plaintext, id, version: 1 };
+      const payload = await encryptEntry(vaultKey, plaintext, id);
+      await upsertEntry(id, payload, 0);
+      if (!isWiped(vaultKey)) addEntry(entry);
+      allEntries.push(entry);
+    };
+
     try {
-      const allEntries = [...entries]; // Track additions for name deduplication
       for (const candidate of candidates) {
         if (candidate.action === "skip") continue;
-
-        if (candidate.action === "overwrite" && candidate.existingMatch) {
-          const id = candidate.existingMatch.id;
-          const version = candidate.existingMatch.version;
-          const payload = await encryptEntry(vaultKey, candidate.imported, id);
-          const response = await upsertEntry(id, payload, version);
-          updateEntry(id, { ...candidate.imported, version: response.entryVersion });
-        } else {
-          const id = crypto.randomUUID();
-          const plaintext = { ...candidate.imported };
-          if (candidate.existingMatch) {
-            plaintext.accountName = makeUniqueName(plaintext.accountName, plaintext.issuer, allEntries);
+        try {
+          if (candidate.action === "overwrite" && candidate.existingMatch) {
+            await overwrite(candidate.existingMatch, candidate.imported);
+          } else {
+            await add(candidate.imported);
           }
-          const entry: VaultEntry = { ...plaintext, id, version: 1 };
-          const payload = await encryptEntry(vaultKey, plaintext, id);
-          await upsertEntry(id, payload, 0);
-          if (!isWiped(vaultKey)) addEntry(entry);
-          allEntries.push(entry);
+          stored.push(candidate);
+        } catch (err) {
+          // Only this entry was refused; anything else would hit the others too.
+          if (!(err instanceof ApiError && (err.status === 400 || err.status === 409))) throw err;
+          refused.push(`${candidate.imported.issuer} / ${candidate.imported.accountName} (${err.message})`);
         }
-        imported++;
       }
-      toast(`Imported ${imported} entries${await maybeAddIconsToLibrary()}`);
+      const summary = `Imported ${stored.length} entries${await maybeAddIconsToLibrary(stored)}`;
+      toast(summary + notImported(), refused.length === 0 ? "success" : "error");
       void apiClient.post("/account/vault/imported");
       onFinished();
     } catch (err) {
@@ -128,13 +139,12 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
       // attempted refresh+retry, so a 401 here means re-auth failed),
       // and any other ApiError-flavoured failure. Falls back to the
       // generic toast for non-API errors (network, JSON corruption).
-      if (err instanceof ApiError) {
-        toast(err.message, "error");
-      } else if (err instanceof VaultLockedError) {
-        toast(`The vault was locked, so the import stopped after ${imported} of ${activeCount} entries`, "error");
-      } else {
-        toast("Import failed", "error");
+      let message = "Import failed";
+      if (err instanceof ApiError) message = err.message;
+      else if (err instanceof VaultLockedError) {
+        message = `The vault was locked, so the import stopped after ${stored.length} of ${activeCount} entries`;
       }
+      toast(message + notImported(), "error");
     } finally {
       setImporting(false);
     }
@@ -164,7 +174,7 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
           <div className="flex gap-1">
             {(["overwrite", "add", "skip"] as const).map(action => (
               <Button key={action} type="button" size="sm"
-                variant={duplicateAction === action ? "primary" : "secondary"}
+                variant={duplicates.every(c => c.action === action) ? "primary" : "secondary"}
                 className="h-6 px-2 text-[11px]"
                 onClick={() => handleDuplicateActionChange(action)}>
                 {action === "overwrite" ? "Overwrite" : action === "add" ? "Add copy" : "Skip"}
@@ -185,7 +195,7 @@ export function ImportPreview({ candidates: initial, skipped = [], iconSourceByt
               {c.imported.issuer} — {c.imported.accountName}
               {c.existingMatch && (
                 <span className="ml-1.5 text-[10px] text-amber-600 dark:text-amber-400 font-medium uppercase">
-                  duplicate
+                  {hasSameCodes(c.existingMatch, c.imported) ? "duplicate" : "different codes"}
                 </span>
               )}
             </span>

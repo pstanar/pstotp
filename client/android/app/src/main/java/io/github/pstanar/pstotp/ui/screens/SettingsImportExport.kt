@@ -143,12 +143,10 @@ fun SettingsImportExport(viewModel: VaultViewModel?) {
 fun ImportPreviewHost(viewModel: VaultViewModel, onImported: () -> Unit = {}) {
     val context = LocalContext.current
     val candidates by viewModel.importCandidates.collectAsStateWithLifecycle()
-    val currentDuplicateAction by viewModel.duplicateAction.collectAsStateWithLifecycle()
     val addIconsToLibrary by viewModel.addIconsToLibrary.collectAsStateWithLifecycle()
     candidates?.let { list ->
         ImportPreviewDialog(
             candidates = list,
-            duplicateAction = currentDuplicateAction,
             addIconsToLibrary = addIconsToLibrary,
             onSetAddIconsToLibrary = viewModel::setAddIconsToLibrary,
             onSetDuplicateAction = viewModel::setDuplicateAction,
@@ -255,7 +253,6 @@ private fun ImportPasswordDialog(
 @Composable
 private fun ImportPreviewDialog(
     candidates: List<io.github.pstanar.pstotp.core.model.ImportCandidate>,
-    duplicateAction: ImportAction,
     addIconsToLibrary: Boolean,
     onSetAddIconsToLibrary: (Boolean) -> Unit,
     onSetDuplicateAction: (ImportAction) -> Unit,
@@ -285,7 +282,7 @@ private fun ImportPreviewDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ImportAction.entries.forEach { action ->
                             FilterChip(
-                                selected = duplicateAction == action,
+                                selected = candidates.all { !it.isDuplicate || it.action == action },
                                 onClick = { onSetDuplicateAction(action) },
                                 label = { Text(action.label(), style = MaterialTheme.typography.labelSmall) },
                             )
@@ -322,7 +319,7 @@ private fun ImportPreviewDialog(
                                 )
                                 if (candidate.isDuplicate) {
                                     Text(
-                                        "DUPLICATE",
+                                        if (candidate.hasSameCodes) "DUPLICATE" else "DIFFERENT CODES",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary,
                                     )
