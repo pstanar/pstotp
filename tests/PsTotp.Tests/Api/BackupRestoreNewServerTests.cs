@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PsTotp.Server.Api;
+using PsTotp.Server.Api.EndPoints;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Tests.Infrastructure;
@@ -117,17 +118,14 @@ public class BackupRestoreNewServerTests : IntegrationTestBase
     [TestMethod]
     public void The_Restore_Endpoint_Accepts_Every_Backup_The_Server_Can_Write()
     {
-        // The payload is one base64 string, and the JSON writer refuses one over 166,666,666 characters. It writes each
-        // "+", on average one character in 64, as six.
-        const long largestBackup = 180_000_000;
         var (scope, _) = GetDbContext();
         using (scope)
         {
             var endpoint = scope.ServiceProvider.GetRequiredService<EndpointDataSource>().Endpoints
                 .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText == "/api/admin/restore");
 
-            Assert.IsGreaterThan(largestBackup, endpoint.Metadata.GetMetadata<IRequestSizeLimitMetadata>()?.MaxRequestBodySize ?? 0);
-            Assert.IsGreaterThan(largestBackup, endpoint.Metadata.GetMetadata<IFormOptionsMetadata>()?.MultipartBodyLengthLimit ?? 0);
+            Assert.AreEqual(BackupEndpoints.MaxRestoreBytes, endpoint.Metadata.GetMetadata<IRequestSizeLimitMetadata>()?.MaxRequestBodySize);
+            Assert.AreEqual(BackupEndpoints.MaxRestoreBytes, endpoint.Metadata.GetMetadata<IFormOptionsMetadata>()?.MultipartBodyLengthLimit);
         }
     }
 

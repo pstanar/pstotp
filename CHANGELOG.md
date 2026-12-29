@@ -86,6 +86,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   restore failed with an error 500 and left the database as it was. Existing backup files work now too. Files over about
   30 MB were refused; the server now accepts any backup it can export. Behind nginx, `client_max_body_size` has to allow
   it too, see `docs/DEPLOY.md`.
+- **The admin backup export failed above about 125 MB of data.** It now works up to about 375 MB, a file of 500 MB.
+  Above that it is refused with an explanation instead of an error 500.
 - Server: two devices that saved the same account at the same moment both got an OK, and one change was lost. The second
   one now gets the usual version conflict (409).
 - Server: saving a deleted account answered OK although it stayed deleted. It is now a conflict (409), and the apps take
