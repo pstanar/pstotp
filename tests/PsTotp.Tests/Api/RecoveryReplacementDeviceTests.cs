@@ -5,6 +5,8 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using PsTotp.Server.Application.Crypto;
+using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Services;
 using PsTotp.Tests.Infrastructure;
@@ -179,9 +181,64 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
         Assert.AreEqual(HttpStatusCode.OK, (await CompleteAsync(retry)).StatusCode);
     }
 
+    [TestMethod]
+    public async Task Asking_For_The_Material_Again_Gives_The_Same_Challenge()
+    {
+        var recovery = await StartAsync();
+
+        var again = await MaterialAsync(recovery.SessionId, recovery.DeviceKey);
+
+        Assert.IsNotNull(recovery.Proof);
+        Assert.AreEqual(recovery.Proof, TestDeviceKeys.Prove(recovery.DeviceKey, DeviceChallengeIn(again), DeviceProof.Recovery, recovery.SessionId));
+    }
+
+    [TestMethod]
+    [DataRow(false, HttpStatusCode.BadRequest, "Update the app to finish the recovery.")]
+    [DataRow(true, HttpStatusCode.Forbidden, "This device could not prove its identity.")]
+    public async Task A_Recovery_Needs_The_Device_Proof_And_Stays_Open_Without_It(bool wrong, HttpStatusCode status, string error)
+    {
+        var recovery = await StartAsync();
+
+        var refused = await CompleteAsync(recovery with { Proof = wrong ? TestDeviceKeys.WrongProof : null });
+
+        await AssertErrorAsync(refused, status, error);
+        Assert.AreEqual(DeviceStatus.Pending, await GetDeviceStatusAsync(recovery));
+        Assert.AreEqual(RecoverySessionStatus.Ready, await GetSessionStatusAsync(recovery));
+        Assert.AreEqual(HttpStatusCode.OK, (await CompleteAsync(recovery)).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Another_Device_Has_To_Enter_The_Code_Again()
+    {
+        var recovery = await StartAsync();
+        var otherKey = NewDeviceKey();
+
+        var refused = await GetRecoveryMaterialAsync(recovery.SessionId, otherKey);
+
+        await AssertErrorAsync(refused, HttpStatusCode.Conflict, "Enter the recovery code again to continue on this device.");
+        var resumed = await StartAsync(recovery.Email, otherKey);
+        Assert.AreEqual(HttpStatusCode.OK, (await CompleteAsync(resumed)).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task A_Recovery_Released_Before_The_Upgrade_Can_Finish()
+    {
+        var recovery = await StartAsync();
+        var (scope, db) = GetDbContext();
+        using (scope)
+            await db.RecoverySessions.Where(s => s.Id == recovery.SessionId).ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.DeviceChallengeKey, (byte[]?)null), TestContext.CancellationToken);
+
+        var challenge = DeviceChallengeIn(await MaterialAsync(recovery.SessionId, recovery.DeviceKey));
+
+        Assert.IsNotNull(challenge);
+        var proof = TestDeviceKeys.Prove(recovery.DeviceKey, challenge, DeviceProof.Recovery, recovery.SessionId);
+        Assert.AreEqual(HttpStatusCode.OK, (await CompleteAsync(recovery with { Proof = proof })).StatusCode);
+    }
+
     // --- Helpers ---
 
-    private sealed record Recovery(string Email, Guid UserId, HttpClient Owner, Guid SessionId, Guid DeviceId, string DeviceKey);
+    private sealed record Recovery(string Email, Guid UserId, HttpClient Owner, Guid SessionId, Guid DeviceId, string DeviceKey, DeviceProofDto? Proof);
 
     private readonly Dictionary<string, (Guid UserId, HttpClient Owner)> _accounts = [];
 
@@ -215,7 +272,8 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
         Assert.AreEqual(HttpStatusCode.OK, material.StatusCode);
         var body = await material.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
         Assert.AreEqual("ready", body.GetProperty("status").GetString());
-        return new Recovery(email, account.UserId, account.Owner, sessionId, body.GetProperty("replacementDeviceId").GetGuid(), deviceKey);
+        return new Recovery(email, account.UserId, account.Owner, sessionId, body.GetProperty("replacementDeviceId").GetGuid(), deviceKey,
+            TestDeviceKeys.Prove(deviceKey, DeviceChallengeIn(body), DeviceProof.Recovery, sessionId));
     }
 
     private Task<HttpResponseMessage> CompleteAsync(Recovery recovery) =>
@@ -230,7 +288,11 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
                 recoveryEnvelopeVersion = 1,
                 recoveryCodeHashes = TestDataHelper.TestRecoveryCodeHashes,
             },
+            deviceProof = recovery.Proof,
         }, TestContext.CancellationToken);
+
+    private async Task<JsonElement> MaterialAsync(Guid sessionId, string deviceKey) =>
+        await (await GetRecoveryMaterialAsync(sessionId, deviceKey)).Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
 
     private async Task<HttpResponseMessage> CancelAsync(Recovery recovery, bool byAdmin)
     {

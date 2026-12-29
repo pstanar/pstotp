@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.core.api
 
 import io.github.pstanar.pstotp.core.model.api.BeginRegistrationResponse
 import io.github.pstanar.pstotp.core.model.api.DeviceDto
+import io.github.pstanar.pstotp.core.model.api.DeviceProof
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.core.model.api.LoginChallengeResponse
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
@@ -21,10 +22,15 @@ class AuthApi(private val client: ApiClient) {
         return client.postPublic("/auth/login", body) { LoginChallengeResponse.fromJson(it) }
     }
 
-    suspend fun completeLogin(loginSessionId: String, clientProof: String): LoginCompleteResponse {
+    suspend fun completeLogin(
+        loginSessionId: String,
+        clientProof: String,
+        deviceProof: DeviceProof?,
+    ): LoginCompleteResponse {
         val body = JSONObject().apply {
             put("loginSessionId", loginSessionId)
             put("clientProof", clientProof)
+            deviceProof?.let { put("deviceProof", it.toJson()) }
         }
         return client.postPublic("/auth/login/complete", body) { LoginCompleteResponse.fromJson(it) }
     }

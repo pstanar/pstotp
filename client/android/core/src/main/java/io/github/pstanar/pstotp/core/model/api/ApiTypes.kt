@@ -43,6 +43,20 @@ data class KdfConfig(
     }
 }
 
+/** The server's half of a device proof, see [io.github.pstanar.pstotp.core.crypto.DeviceProofs]. */
+data class DeviceChallenge(val version: Int, val publicKey: String) {
+    companion object {
+        fun fromJson(json: JSONObject) = DeviceChallenge(json.getInt("version"), json.getString("publicKey"))
+    }
+}
+
+data class DeviceProof(val version: Int, val proof: String) {
+    fun toJson() = JSONObject().apply {
+        put("version", version)
+        put("proof", proof)
+    }
+}
+
 /** Encrypted envelope (password, device, or recovery). */
 data class Envelope(
     val ciphertext: String,

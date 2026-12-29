@@ -19,13 +19,16 @@ public sealed record RecoveryRedeemResponse(
 
 public sealed record RecoveryMaterialRequest(DeviceDto ReplacementDevice);
 
+/// <param name="DeviceChallenge">Only with the status "ready".</param>
 public sealed record RecoveryMaterialResponse(
     string Status,
     EnvelopeDto? RecoveryEnvelope,
     Guid? ReplacementDeviceId,
-    DateTime? ReleaseEarliestAt);
+    DateTime? ReleaseEarliestAt,
+    DeviceChallengeDto? DeviceChallenge = null);
 
 public sealed record RecoveryCompleteRequest(
     Guid ReplacementDeviceId,
     EnvelopeDto DeviceEnvelope,
-    RecoveryDto RotatedRecovery);
+    RecoveryDto RotatedRecovery,
+    DeviceProofDto? DeviceProof = null);

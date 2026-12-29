@@ -1,6 +1,8 @@
 package io.github.pstanar.pstotp.core.model.api
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ApiTypesTest {
@@ -34,5 +36,24 @@ class ApiTypesTest {
     fun `RecoveryDto default version is 1`() {
         val dto = RecoveryDto("ct", "nc", recoveryCodeHashes = listOf("h1"))
         assertEquals(1, dto.recoveryEnvelopeVersion)
+    }
+
+    /** Servers older than the device proofs send no challenge. */
+    @Test
+    fun `the device challenge is optional`() {
+        val login = JSONObject("""{"loginSessionId":"s","challenge":{"nonce":"n","kdf":{"algorithm":"argon2id","memoryMb":64,"iterations":3,"parallelism":4,"salt":"s"}}}""")
+        val passkey = JSONObject("""{"ceremonyId":"c","publicKeyOptions":{}}""")
+        val recovery = JSONObject("""{"status":"ready"}""")
+        assertNull(LoginChallengeResponse.fromJson(login).deviceChallenge)
+        assertNull(WebAuthnBeginResponse.fromJson(passkey).deviceChallenge)
+        assertNull(RecoveryMaterialResponse.fromJson(recovery).deviceChallenge)
+
+        for (json in listOf(login, passkey, recovery)) {
+            json.put("deviceChallenge", JSONObject().put("version", 1).put("publicKey", "AAEC"))
+        }
+        val expected = DeviceChallenge(1, "AAEC")
+        assertEquals(expected, LoginChallengeResponse.fromJson(login).deviceChallenge)
+        assertEquals(expected, WebAuthnBeginResponse.fromJson(passkey).deviceChallenge)
+        assertEquals(expected, RecoveryMaterialResponse.fromJson(recovery).deviceChallenge)
     }
 }

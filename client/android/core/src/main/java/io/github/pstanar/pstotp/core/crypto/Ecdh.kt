@@ -84,12 +84,16 @@ object Ecdh {
      * Derive the AES wrapping key from an ECDH shared secret.
      * ECDH raw shared secret → HKDF-SHA256(info="device-envelope-v1") → 32 bytes.
      */
-    fun deriveWrappingKey(privateKey: PrivateKey, publicKey: PublicKey): ByteArray {
+    fun deriveWrappingKey(privateKey: PrivateKey, publicKey: PublicKey): ByteArray =
+        deriveKey(privateKey, publicKey, DEVICE_ENVELOPE_CONTEXT)
+
+    /** A 32-byte key that only the holders of the two private keys can compute. Each use needs its own [context]. */
+    fun deriveKey(privateKey: PrivateKey, publicKey: PublicKey, context: String): ByteArray {
         val agreement = KeyAgreement.getInstance("ECDH")
         agreement.init(privateKey)
         agreement.doPhase(publicKey, true)
         val sharedSecret = agreement.generateSecret()
-        return Hkdf.derive(sharedSecret, DEVICE_ENVELOPE_CONTEXT)
+        return Hkdf.derive(sharedSecret, context)
     }
 
     /**

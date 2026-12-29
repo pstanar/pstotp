@@ -151,6 +151,18 @@ public class DeviceKeyUpgradeTests
     }
 
     [TestMethod]
+    public async Task The_Upgrade_Ends_Sessions_Of_Pending_Devices()
+    {
+        var approved = AddDevice(DeviceStatus.Approved, day: 1);
+        AddToken(AddDevice(DeviceStatus.Pending, day: 2, key: TestDeviceKeys.New()));
+        var kept = AddToken(approved);
+
+        await UpgradeAsync();
+
+        Assert.AreEqual(kept, (await _db.RefreshTokens.SingleAsync(Ct)).Id);
+    }
+
+    [TestMethod]
     public async Task The_Same_Key_In_Two_Accounts_Is_No_Duplicate()
     {
         var first = AddDevice(DeviceStatus.Approved, day: 1);

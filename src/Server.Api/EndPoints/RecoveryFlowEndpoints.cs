@@ -230,8 +230,8 @@ public static class RecoveryFlowEndpoints
             return Results.NotFound();
 
         // Idempotent: reuse existing replacement device if already created (repeated polling)
-        var replacementDeviceId = await db.RecoverySessions
-            .Where(s => s.Id == sessionId).Select(s => s.ReplacementDeviceId).FirstAsync();
+        var (replacementDeviceId, challengeKey) = await db.RecoverySessions.Where(s => s.Id == sessionId)
+            .Select(s => new ValueTuple<Guid?, byte[]?>(s.ReplacementDeviceId, s.DeviceChallengeKey)).FirstAsync();
         Device? replacementDevice;
         if (replacementDeviceId.HasValue)
         {
@@ -239,6 +239,9 @@ public static class RecoveryFlowEndpoints
             // The owner turned the device down, which stops the recovery too.
             if (replacementDevice is null or { Status: DeviceStatus.Revoked })
                 return Results.NotFound();
+            // Entering the code again gives this device a session of its own (see ResumeAsync).
+            if (DeviceKey.Hash(replacementDevice.DevicePublicKey) != DeviceKey.Hash(request.ReplacementDevice.DevicePublicKey))
+                return Results.Conflict(new { Error = "Enter the recovery code again to continue on this device." });
         }
         else
         {
@@ -253,6 +256,13 @@ public static class RecoveryFlowEndpoints
             var newDeviceId = replacementDevice.Id;
             await db.RecoverySessions.Where(s => s.Id == sessionId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.ReplacementDeviceId, newDeviceId));
+        }
+
+        if (challengeKey is null)
+        {
+            challengeKey = DeviceProof.NewKey();
+            await db.RecoverySessions.Where(s => s.Id == sessionId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.DeviceChallengeKey, challengeKey));
         }
 
         var recoveryEnvelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
@@ -280,7 +290,7 @@ public static class RecoveryFlowEndpoints
         EnvelopeDto? envelopeDto = recoveryEnvelope != null
             ? EnvelopeHelper.FromBytes(recoveryEnvelope.WrappedKeyPayload) : null;
 
-        return Results.Ok(new RecoveryMaterialResponse("ready", envelopeDto, replacementDevice.Id, null));
+        return Results.Ok(new RecoveryMaterialResponse("ready", envelopeDto, replacementDevice.Id, null, DeviceProof.Challenge(challengeKey)));
     }
 
     public static async Task<IResult> Complete(
@@ -294,6 +304,8 @@ public static class RecoveryFlowEndpoints
         if ((EnvelopeGuard.Check(request.RotatedRecovery)
             ?? EnvelopeGuard.CheckEncodingOnly(request.DeviceEnvelope, "Device envelope")) is { } badEnvelope)
             return badEnvelope;
+        if (request.DeviceProof is null)
+            return Results.BadRequest(new { Error = "Update the app to finish the recovery." });
 
         // Completes at most once, and not after a cancellation or the expiry (see GetMaterial). Returning before the
         // commit undoes it.
@@ -314,6 +326,8 @@ public static class RecoveryFlowEndpoints
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == replacementDeviceId);
         if (device is null or { Status: DeviceStatus.Revoked })
             return Results.NotFound();
+        if (!DeviceProof.IsValid(session.DeviceChallengeKey, device.DevicePublicKey, DeviceProof.Recovery, session.Id, request.DeviceProof))
+            return Results.Json(new { Error = AuthConstants.ErrorDeviceNotProven }, statusCode: 403);
 
         device.Status = DeviceStatus.Approved;
         device.ApprovedAt ??= DateTime.UtcNow;

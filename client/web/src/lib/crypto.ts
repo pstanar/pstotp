@@ -120,6 +120,12 @@ export function deriveRecoveryUnlockKey(
 
 // --- HMAC-SHA256 (Web Crypto) ---
 
+export async function hmacSha256(key: Uint8Array, message: Uint8Array): Promise<Uint8Array> {
+  const hmacKey = await crypto.subtle.importKey(
+    "raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, message as BufferSource));
+}
+
 export async function computeClientProof(
   verifier: Uint8Array,
   nonce: Uint8Array,
@@ -132,15 +138,7 @@ export async function computeClientProof(
   message.set(nonce, 0);
   message.set(sessionIdBytes, nonce.length);
 
-  const key = await crypto.subtle.importKey(
-    "raw",
-    verifier as BufferSource,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const signature = await crypto.subtle.sign("HMAC", key, message as BufferSource);
-  return new Uint8Array(signature);
+  return hmacSha256(verifier, message);
 }
 
 // --- Vault lock ---
@@ -336,31 +334,22 @@ export async function deriveEcdhWrappingKey(
   privateKey: CryptoKey,
   publicKey: CryptoKey,
 ): Promise<Uint8Array> {
+  return deriveEcdhKey(privateKey, publicKey, DEVICE_ENVELOPE_CONTEXT);
+}
+
+/** A 32-byte key that only the holders of the two private keys can compute. Each use needs its own context. */
+export async function deriveEcdhKey(
+  privateKey: CryptoKey,
+  publicKey: CryptoKey,
+  context: string,
+): Promise<Uint8Array> {
   // ECDH → raw shared secret
   const sharedBits = await crypto.subtle.deriveBits(
     { name: "ECDH", public: publicKey },
     privateKey,
     256,
   );
-  // HKDF-SHA256 to derive a 32-byte AES wrapping key
-  const hkdfKey = await crypto.subtle.importKey(
-    "raw",
-    sharedBits,
-    "HKDF",
-    false,
-    ["deriveBits"],
-  );
-  const derived = await crypto.subtle.deriveBits(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: new Uint8Array(0),
-      info: new TextEncoder().encode(DEVICE_ENVELOPE_CONTEXT),
-    },
-    hkdfKey,
-    256,
-  );
-  return new Uint8Array(derived);
+  return hkdfDerive(new Uint8Array(sharedBits), context);
 }
 
 /** Pack an ECDH device envelope: ephemeralPublicKey(65) || nonce(12) || ciphertext+tag */

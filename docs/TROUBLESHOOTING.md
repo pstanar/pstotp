@@ -227,6 +227,26 @@ vs a 429 pattern. If they're rate-limited, tell them to wait 15
 minutes or restart the server (the limiter is in-memory). If server clock is off,
 `sudo timedatectl status` / Windows Time service.
 
+### "Update the app to sign in to this server."
+
+**Cause.** The server is newer than the app or the page. Signing in now needs proof of the device's key, which older
+versions don't send. Devices that are still signed in keep working until they have to sign in again.
+
+**Fix.** Update the Android app. In a browser, reload the page. "Update the app to finish the recovery." means the same
+for a recovery; the recovery isn't lost.
+
+A "Forgot password" page that was open during the upgrade says instead that the browser doesn't have your device key.
+Reload it and start the reset again.
+
+### "This device could not prove its identity."
+
+**Cause.** The password, passkey or recovery code was right, but the answer didn't match the device's key. The audit log
+has a `login_failed` with the reason `device_proof` for a sign-in. If the user didn't try to sign in then, someone else
+knows their password.
+
+**Fix.** Try again, after reloading the page in a browser. If the user doesn't recognize the attempt, they should change
+the password.
+
 ### 429 Too Many Requests on /api/auth/login
 
 **Cause.** Rate limiter hit: 5 failures per email per 15 minutes.

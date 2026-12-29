@@ -24,11 +24,12 @@ vi.mock("@/lib/device-key-store", () => ({
 vi.mock("@/features/vault/api/vault-api", () => ({ fetchVault: async () => ({ entries: [] }) }));
 vi.mock("@/features/devices/api/devices-api", () => ({ updateSelfEnvelope: async () => {} }));
 vi.mock("@/features/auth/api/auth-api", () => ({
-  beginPasswordReset: async () => ({ resetSessionId: "686ae08b-5549-470e-bd01-054afcd89b85", codeSent: true }),
+  beginPasswordReset: async () => ({ resetSessionId: "686ae08b-5549-470e-bd01-054afcd89b85", codeSent: true, deviceChallenge: DEVICE_CHALLENGE }),
   verifyPasswordResetCode: mocks.verify,
   completePasswordReset: mocks.completePasswordReset,
 }));
 
+import { DEVICE_CHALLENGE } from "./device-challenge";
 import { ForgotPasswordPage } from "@/features/auth/components/forgot-password-page";
 import {
   aesGcmDecrypt,

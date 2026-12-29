@@ -63,6 +63,7 @@ public class EmailRecoveryRateLimitTests : IntegrationTestBase
             {
                 loginSessionId = c!.LoginSessionId,
                 clientProof = wrongProof,
+                deviceProof = LoginDeviceProof(c),
             });
         }
 
@@ -75,6 +76,7 @@ public class EmailRecoveryRateLimitTests : IntegrationTestBase
         {
             loginSessionId = c6!.LoginSessionId,
             clientProof = wrongProof6,
+            deviceProof = LoginDeviceProof(c6),
         });
 
         Assert.AreEqual((HttpStatusCode)429, response.StatusCode);

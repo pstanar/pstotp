@@ -123,6 +123,9 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("bytea");
+
                     b.Property<string>("DeviceJson")
                         .HasColumnType("text");
 
@@ -156,8 +159,14 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("bytea");
+
                     b.Property<Guid?>("DeviceId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("DeviceProven")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Email")
                         .IsRequired()
@@ -232,6 +241,9 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("bytea");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
@@ -514,6 +526,9 @@ namespace PsTotp.Server.Infrastructure.Postgres.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("bytea");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");

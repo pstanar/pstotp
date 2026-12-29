@@ -367,7 +367,7 @@ class SyncDuringSignInTest {
     fun aRecoveryWaitsForASyncBeforeTheRequest() = runBlocking {
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), second.key)
         assertWaitsForASync("/recovery/session/s/complete") {
-            auth.completeRecovery(url(server), EMAIL, PASSWORD, "s", envelope, "d", it)
+            auth.completeRecovery(url(server), EMAIL, PASSWORD, "s", envelope, "d", it, null)
         }
     }
 

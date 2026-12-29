@@ -102,6 +102,7 @@ fun ConnectServerScreen(
                     email = email.trim(),
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
+                    deviceChallenge = begin.deviceChallenge,
                     onAdopted = vaultViewModel::reloadAfterKeyChange,
                     onSuccess = {
                         authViewModel.syncNow()

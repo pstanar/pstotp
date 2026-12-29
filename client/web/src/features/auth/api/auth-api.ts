@@ -6,7 +6,9 @@ import type {
   RegisterResponse,
   BeginRegistrationResponse,
   PasswordChangeResponse,
+  DeviceChallenge,
   DeviceDto,
+  DeviceProof,
   Envelope,
   KdfConfig,
   PasswordVerifierDto,
@@ -25,10 +27,12 @@ export function requestLoginChallenge(
 export function completeLogin(
   loginSessionId: string,
   clientProof: string,
+  deviceProof: DeviceProof,
 ): Promise<LoginCompleteResponse> {
   return apiClient.post<LoginCompleteResponse>("/auth/login/complete", {
     loginSessionId,
     clientProof,
+    deviceProof,
   });
 }
 
@@ -59,15 +63,16 @@ export function register(
 export function beginPasswordReset(
   email: string,
   device?: DeviceDto,
-): Promise<{ resetSessionId: string; codeSent: boolean; verificationCode?: string }> {
+): Promise<{ resetSessionId: string; codeSent: boolean; verificationCode?: string; deviceChallenge: DeviceChallenge }> {
   return apiClient.post("/auth/password/reset/begin", { email, device });
 }
 
 export function verifyPasswordResetCode(
   resetSessionId: string,
   verificationCode: string,
+  deviceProof: DeviceProof,
 ): Promise<{ verified: boolean; kdf?: KdfConfig; deviceEnvelope?: Envelope }> {
-  return apiClient.post("/auth/password/reset/verify", { resetSessionId, verificationCode });
+  return apiClient.post("/auth/password/reset/verify", { resetSessionId, verificationCode, deviceProof });
 }
 
 export function completePasswordReset(

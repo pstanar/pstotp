@@ -14,12 +14,13 @@ import {
 } from "@/features/auth/api/auth-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
+import { computeDeviceProof } from "@/lib/device-proof";
 import {
   openVault,
   rebuildDeviceEnvelope,
 } from "@/features/auth/utils/vault-unlock";
 import { buildNewPasswordMaterial } from "@/features/auth/utils/new-password";
-import type { Envelope } from "@/types/api-types";
+import type { DeviceChallenge, Envelope } from "@/types/api-types";
 
 type Step = "email" | "code" | "new-password" | "processing" | "no-device-key" | "done";
 
@@ -31,6 +32,7 @@ export function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<Step>("email");
   const [resetSessionId, setResetSessionId] = useState<string | null>(null);
+  const [deviceChallenge, setDeviceChallenge] = useState<DeviceChallenge | null>(null);
   const [codeSent, setCodeSent] = useState(false);
   const [localCode, setLocalCode] = useState<string | null>(null);
   const [vaultKey, setVaultKeyLocal] = useState<Uint8Array | null>(null);
@@ -47,6 +49,7 @@ export function ForgotPasswordPage() {
       const { device } = await getDeviceInfoWithKeyPair();
       const result = await beginPasswordReset(email, device);
       setResetSessionId(result.resetSessionId);
+      setDeviceChallenge(result.deviceChallenge);
       setCodeSent(result.codeSent);
       setLocalCode(result.verificationCode ?? null);
       setStep("code");
@@ -59,10 +62,12 @@ export function ForgotPasswordPage() {
     e.preventDefault();
     setError(null);
 
-    if (!resetSessionId) return;
+    if (!resetSessionId || !deviceChallenge) return;
 
     try {
-      const result = await verifyPasswordResetCode(resetSessionId, code);
+      const { keyPair } = await getDeviceInfoWithKeyPair();
+      const deviceProof = await computeDeviceProof(keyPair, deviceChallenge, "password-reset", resetSessionId);
+      const result = await verifyPasswordResetCode(resetSessionId, code, deviceProof);
       if (!result.verified) {
         setError("Invalid verification code.");
         return;
@@ -81,7 +86,7 @@ export function ForgotPasswordPage() {
       // No device key available
       setStep("no-device-key");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Verification failed.");
+      setError(err instanceof Error ? err.message : "Verification failed.");
     }
   };
 

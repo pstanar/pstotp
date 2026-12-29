@@ -18,6 +18,7 @@ import { requestLoginChallenge, completeLogin } from "@/features/auth/api/auth-a
 import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webauthn-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
+import { computeDeviceProof } from "@/lib/device-proof";
 import {
   openVaultUnlessResetForced,
   tryDecryptDeviceEnvelope,
@@ -68,7 +69,8 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       setStatus("authenticating");
       const nonce = fromBase64(challenge.challenge.nonce);
       const proof = await computeClientProof(verifier, nonce, challenge.loginSessionId);
-      const result = await completeLogin(challenge.loginSessionId, toBase64(proof));
+      const deviceProof = await computeDeviceProof(keyPair, challenge.deviceChallenge, "login", challenge.loginSessionId);
+      const result = await completeLogin(challenge.loginSessionId, toBase64(proof), deviceProof);
 
       // Only the password envelope proves where the vault key came from: a device envelope can be made by anyone
       // who knows the device's public key.
@@ -124,9 +126,11 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
     try {
       setStatus("webauthn");
       const { device, keyPair } = await getDeviceInfoWithKeyPair();
-      const { ceremonyId, publicKeyOptions } = await beginAssertion(email || undefined);
+      const { ceremonyId, publicKeyOptions, deviceChallenge } = await beginAssertion(email || undefined);
+      if (!deviceChallenge) throw new Error("The server sent no device challenge.");
       const assertionResp = await startAuthentication({ optionsJSON: publicKeyOptions });
-      const result = await completeAssertion(ceremonyId, assertionResp, device);
+      const deviceProof = await computeDeviceProof(keyPair, deviceChallenge, "passkey", ceremonyId);
+      const result = await completeAssertion(ceremonyId, assertionResp, device, deviceProof);
 
       if (!result.device) {
         setError("Passkey verified but no device info returned.");

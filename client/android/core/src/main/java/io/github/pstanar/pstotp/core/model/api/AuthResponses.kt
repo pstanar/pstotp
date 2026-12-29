@@ -6,11 +6,14 @@ import org.json.JSONObject
 data class LoginChallengeResponse(
     val loginSessionId: String,
     val challenge: LoginChallenge,
+    /** Null from a server that is older than the device proofs. */
+    val deviceChallenge: DeviceChallenge?,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = LoginChallengeResponse(
             loginSessionId = json.getString("loginSessionId"),
             challenge = LoginChallenge.fromJson(json.getJSONObject("challenge")),
+            deviceChallenge = json.optJSONObject("deviceChallenge")?.let { DeviceChallenge.fromJson(it) },
         )
     }
 }

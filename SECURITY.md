@@ -114,7 +114,7 @@ conversation (see `docs/ADMIN.md` → *Crypto parameters*).
 | **HKDF-SHA-256** | Key derivation with explicit per-purpose context strings (e.g. `vault-password-envelope-v1`). Separates authKey from envelope-wrap keys and verifier keys so one leak doesn't implicate the others. |
 | **AES-256-GCM** | Authenticated encryption for vault entries, vault-key envelopes, and backup files. Vault entries use the entry ID as associated data so a server can't swap ciphertexts between entries undetected. |
 | **HMAC-SHA-256** | Password proof over the server-issued login nonce + session ID. |
-| **ECDH P-256** | Per-device key pair used to wrap vault keys into device-specific envelopes; public key is the device identity. |
+| **ECDH P-256** | Per-device key pair used to wrap vault keys into device-specific envelopes; public key is the device identity. Signing in, password reset and recovery require proof of the private key. |
 | **WebAuthn / FIDO2** | Passkey registration and passwordless login. Attestation `none`, `residentKey=preferred`, `userVerification=preferred`. |
 
 All crypto payloads include explicit version fields so we can rotate

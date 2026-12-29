@@ -24,6 +24,7 @@ import io.github.pstanar.pstotp.core.db.AppDatabase
 import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.api.WebAuthnApi
+import io.github.pstanar.pstotp.core.model.api.DeviceChallenge
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
@@ -218,6 +219,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         email: String,
         ceremonyId: String,
         assertionResponseJson: String,
+        deviceChallenge: DeviceChallenge?,
         onAdopted: suspend () -> Unit,
         onSuccess: () -> Unit,
         onNeedPassword: (signIn: LoginCompleteResponse) -> Unit,
@@ -228,7 +230,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                when (val result = authService.passkeyLogin(serverUrl, email, assertionResponseJson, ceremonyId, ticket)) {
+                val result = authService.passkeyLogin(
+                    serverUrl, email, assertionResponseJson, ceremonyId, ticket, deviceChallenge,
+                )
+                when (result) {
                     is PasskeyLoginResult.Adopted -> finishConnecting(serverUrl, email, onAdopted, onSuccess)
                     is PasskeyLoginResult.NeedPassword -> {
                         // Nothing is stored yet, so an earlier session still counts.
@@ -412,6 +417,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         serverUrl: String, email: String, password: String,
         sessionId: String, envelope: io.github.pstanar.pstotp.core.model.api.Envelope,
         replacementDeviceId: String,
+        deviceChallenge: DeviceChallenge?,
         onAdopted: suspend () -> Unit,
     ) {
         if (completingRecovery) return
@@ -426,7 +432,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 authService.completeRecovery(
-                    serverUrl, email, password, sessionId, envelope, replacementDeviceId, ticket,
+                    serverUrl, email, password, sessionId, envelope, replacementDeviceId, ticket, deviceChallenge,
                 )
                 onAdopted()
                 markConnected(serverUrl.trimEnd('/'), email)

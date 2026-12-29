@@ -18,7 +18,7 @@ public class PendingDeviceRouteTests : IntegrationTestBase
     {
         await RegisterTestUserAsync("admin@example.com");
         // An admin's password, from a new device: the token carries the admin role.
-        var login = await LoginTestUserAsync("admin@example.com", "New laptop", TestDataHelper.TestSaltBase64);
+        var login = await LoginTestUserAsync("admin@example.com", "New laptop");
         Assert.AreEqual("pending", login.Device.Status);
 
         // Read from the routing table, so an endpoint added later is covered without touching this test.

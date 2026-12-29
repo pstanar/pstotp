@@ -26,6 +26,7 @@ public class TokenService(AppDbContext db, IConfiguration configuration) : IToke
             new(JwtRegisteredClaimNames.Sub, userId.ToString()),
             new(JwtRegisteredClaimNames.Email, email),
             new(Application.SharedConstants.DeviceIdClaim, deviceId.ToString()),
+            new(Application.SharedConstants.TokenVersionClaim, Application.SharedConstants.TokenVersion),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
         };
 

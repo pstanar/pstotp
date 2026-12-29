@@ -68,6 +68,7 @@ public class LoginEnumerationResistanceTests : IntegrationTestBase
         {
             loginSessionId = challenge!.LoginSessionId,
             clientProof = wrongProof,
+            deviceProof = LoginDeviceProof(challenge),
         }, cancellationToken: TestContext.CancellationToken);
 
         Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
@@ -89,6 +90,7 @@ public class LoginEnumerationResistanceTests : IntegrationTestBase
             {
                 loginSessionId = c!.LoginSessionId,
                 clientProof = wrongProof,
+                deviceProof = LoginDeviceProof(c),
             });
         }
 
@@ -100,6 +102,7 @@ public class LoginEnumerationResistanceTests : IntegrationTestBase
         {
             loginSessionId = c6!.LoginSessionId,
             clientProof = wrongProof6,
+            deviceProof = LoginDeviceProof(c6),
         });
 
         Assert.AreEqual((HttpStatusCode)429, response.StatusCode);

@@ -29,13 +29,13 @@ vi.mock("@/lib/device-key-store", () => ({
 vi.mock("@/features/vault/api/vault-api", () => ({ fetchVault: mocks.fetchVault }));
 vi.mock("@/features/devices/api/devices-api", () => ({ updateSelfEnvelope: mocks.updateSelfEnvelope }));
 vi.mock("@/features/auth/api/auth-api", () => ({
-  requestLoginChallenge: async () => ({ loginSessionId: SESSION_ID, challenge: { nonce: btoa("0123456789abcdef"), kdf: KDF } }),
+  requestLoginChallenge: async () => ({ loginSessionId: SESSION_ID, challenge: { nonce: btoa("0123456789abcdef"), kdf: KDF }, deviceChallenge: DEVICE_CHALLENGE }),
   completeLogin: mocks.completeLogin,
   changePassword: mocks.changePassword,
 }));
 vi.mock("@simplewebauthn/browser", () => ({ startAuthentication: async () => ({}) }));
 vi.mock("@/features/webauthn/api/webauthn-api", () => ({
-  beginAssertion: async () => ({ ceremonyId: "c", publicKeyOptions: {} }),
+  beginAssertion: async () => ({ ceremonyId: SESSION_ID, publicKeyOptions: {}, deviceChallenge: DEVICE_CHALLENGE }),
   completeAssertion: mocks.completeAssertion,
 }));
 vi.mock("@/features/recovery/api/recovery-api", () => ({
@@ -44,6 +44,7 @@ vi.mock("@/features/recovery/api/recovery-api", () => ({
   completeRecovery: mocks.completeRecovery,
 }));
 
+import { DEVICE_CHALLENGE } from "./device-challenge";
 import { LoginForm } from "@/features/auth/components/login-form";
 import { PasswordResetGate } from "@/features/auth/components/password-reset-gate";
 import { RecoveryPage } from "@/features/recovery/components/recovery-page";
@@ -240,7 +241,7 @@ describe("recovery while a password reset is forced", () => {
     const authKey = await derivePasswordAuthKey(PASSWORD, fromBase64(KDF.salt), KDF);
     const { ciphertext, nonce } = await aesGcmEncrypt(await deriveRecoveryUnlockKey(authKey), generateVaultKey());
     mocks.material.mockResolvedValue({
-      status: "ready", replacementDeviceId: "d",
+      status: "ready", replacementDeviceId: "d", deviceChallenge: DEVICE_CHALLENGE,
       recoveryEnvelope: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce), version: 1 },
     });
     mocks.completeRecovery.mockResolvedValue({ userId: "u", forcePasswordReset: true });

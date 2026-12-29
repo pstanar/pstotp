@@ -18,7 +18,9 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
+using PsTotp.Server.Application;
 using PsTotp.Server.Application.Crypto;
+using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -184,7 +186,8 @@ public abstract class IntegrationTestBase
     /// <c>AppBuilder.ConfigureAuthentication</c>) and the helper-level
     /// defence-in-depth paths without having to forge a JWT by hand.
     /// </summary>
-    protected HttpClient CreateClientWithRawClaims(string? sub, string? deviceId, string? email = "raw@example.com")
+    protected HttpClient CreateClientWithRawClaims(string? sub, string? deviceId, string? email = "raw@example.com",
+        string? tokenVersion = SharedConstants.TokenVersion)
     {
         var key = new SymmetricSecurityKey(
             Convert.FromBase64String(PsTotpWebApplicationFactory.TestJwtSecret));
@@ -197,6 +200,7 @@ public abstract class IntegrationTestBase
         if (sub is not null) claims.Add(new Claim(JwtRegisteredClaimNames.Sub, sub));
         if (deviceId is not null) claims.Add(new Claim("device_id", deviceId));
         if (email is not null) claims.Add(new Claim(JwtRegisteredClaimNames.Email, email));
+        if (tokenVersion is not null) claims.Add(new Claim(SharedConstants.TokenVersionClaim, tokenVersion));
 
         var token = new JwtSecurityToken(
             issuer: "pstotp",
@@ -239,6 +243,7 @@ public abstract class IntegrationTestBase
 
     protected async Task<LoginResult> LoginTestUserAsync(string email, string? deviceName = null, string? devicePublicKey = null)
     {
+        devicePublicKey ??= deviceName is null or "Test Device" ? TestDataHelper.TestDevicePublicKey : NewDeviceKey();
         var loginRequest = TestDataHelper.CreateLoginRequest(email, deviceName, devicePublicKey);
         var challengeResponse = await Client.PostAsJsonAsync("/api/auth/login", loginRequest);
         challengeResponse.EnsureSuccessStatusCode();
@@ -249,7 +254,7 @@ public abstract class IntegrationTestBase
         var nonce = Convert.FromBase64String(challenge.Challenge.Nonce);
         var proof = TestDataHelper.ComputeClientProof(nonce, Guid.Parse(challenge.LoginSessionId));
 
-        var completeRequest = new { loginSessionId = challenge.LoginSessionId, clientProof = proof };
+        var completeRequest = new { loginSessionId = challenge.LoginSessionId, clientProof = proof, deviceProof = LoginDeviceProof(challenge, devicePublicKey) };
         var completeResponse = await Client.PostAsJsonAsync("/api/auth/login/complete", completeRequest);
         completeResponse.EnsureSuccessStatusCode();
 
@@ -258,6 +263,15 @@ public abstract class IntegrationTestBase
 
         return result;
     }
+
+    /// <summary>What the device sends to finish a sign-in; <paramref name="devicePublicKey"/> is the registered one by default.</summary>
+    protected static DeviceProofDto? LoginDeviceProof(LoginChallengeResult challenge, string? devicePublicKey = null) =>
+        TestDeviceKeys.Prove(devicePublicKey ?? TestDataHelper.TestDevicePublicKey, challenge.DeviceChallenge,
+            DeviceProof.Login, Guid.Parse(challenge.LoginSessionId));
+
+    /// <summary>The <c>deviceChallenge</c> in a response, if it has one.</summary>
+    protected static DeviceChallengeDto? DeviceChallengeIn(JsonElement body) =>
+        body.TryGetProperty("deviceChallenge", out var challenge) ? challenge.Deserialize<DeviceChallengeDto>(JsonOptions) : null;
 
     /// <summary>A unique, valid email address for a throwaway test account.</summary>
     protected static string NewEmail() => $"test-{Guid.NewGuid():N}@example.com";
@@ -321,7 +335,7 @@ public abstract class IntegrationTestBase
 
     /// <summary>
     /// Requests a login challenge for <paramref name="email"/> and answers it: the step-up proof that
-    /// password change, recovery-code regeneration and recovery redemption require. With
+    /// password change, recovery-code regeneration and recovery redemption require. It also works for a sign-in. With
     /// <paramref name="wrongPassword"/> the proof is computed from a different verifier.
     /// </summary>
     protected async Task<StepUpProofBody> GetStepUpProofAsync(string email, bool wrongPassword = false)
@@ -336,7 +350,7 @@ public abstract class IntegrationTestBase
         var proof = wrongPassword
             ? TestDataHelper.ComputeClientProofWith(TestDataHelper.NewTestVerifier, nonce, sessionId)
             : TestDataHelper.ComputeClientProof(nonce, sessionId);
-        return new StepUpProofBody(challenge.LoginSessionId, proof);
+        return new StepUpProofBody(challenge.LoginSessionId, proof, LoginDeviceProof(challenge));
     }
 
     protected static string NewDeviceKey() => TestDeviceKeys.New();
@@ -416,11 +430,26 @@ public abstract class IntegrationTestBase
     /// <param name="devicePublicKey">As in <see cref="BeginPasswordResetAsync"/>.</param>
     protected async Task<string> VerifiedPasswordResetAsync(string email, string? devicePublicKey = null)
     {
-        var sessionId = (await BeginPasswordResetAsync(email, devicePublicKey)).GetProperty("resetSessionId").GetString()!;
+        var begin = await BeginPasswordResetAsync(email, devicePublicKey);
+        var sessionId = begin.GetProperty("resetSessionId").GetString()!;
+        var deviceProof = devicePublicKey == "" ? null : ResetDeviceProof(begin, devicePublicKey);
         var verify = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
-            new { resetSessionId = sessionId, verificationCode = await GetResetCodeAsync(sessionId) });
+            new { resetSessionId = sessionId, verificationCode = await GetResetCodeAsync(sessionId), deviceProof });
         verify.EnsureSuccessStatusCode();
         return sessionId;
+    }
+
+    /// <summary>What the device sends along with the code of a password reset.</summary>
+    protected static DeviceProofDto? ResetDeviceProof(JsonElement begin, string? devicePublicKey = null) =>
+        TestDeviceKeys.Prove(devicePublicKey ?? TestDataHelper.TestDevicePublicKey, DeviceChallengeIn(begin),
+            DeviceProof.PasswordReset, begin.GetProperty("resetSessionId").GetGuid());
+
+    protected static async Task<JsonElement> AssertErrorAsync(HttpResponseMessage response, HttpStatusCode status, string error)
+    {
+        Assert.AreEqual(status, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual(error, body.GetProperty("error").GetString());
+        return body;
     }
 
     /// <summary>Body of <c>POST /recovery/codes/regenerate</c>; <paramref name="hashes"/> defaults to eight new ones.</summary>
@@ -448,6 +477,7 @@ public abstract class IntegrationTestBase
             new(JwtRegisteredClaimNames.Sub, userId.ToString()),
             new(JwtRegisteredClaimNames.Email, email),
             new("device_id", deviceId.ToString()),
+            new(SharedConstants.TokenVersionClaim, SharedConstants.TokenVersion),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
         };
 
@@ -485,9 +515,9 @@ public abstract class IntegrationTestBase
 
     // --- Result DTOs ---
 
-    protected sealed record StepUpProofBody(string LoginSessionId, string ClientProof);
+    protected sealed record StepUpProofBody(string LoginSessionId, string ClientProof, DeviceProofDto? DeviceProof);
     protected sealed record RegisterResult(string UserId, string DeviceId, string? AccessToken, string? RefreshToken);
-    protected sealed record LoginChallengeResult(string LoginSessionId, LoginChallengeData Challenge);
+    protected sealed record LoginChallengeResult(string LoginSessionId, LoginChallengeData Challenge, DeviceChallengeDto? DeviceChallenge);
     protected sealed record LoginChallengeData(string Nonce, KdfData Kdf);
     protected sealed record KdfData(string Algorithm, int MemoryMb, int Iterations, int Parallelism, string Salt);
     protected sealed record LoginResult(string? AccessToken, string? RefreshToken, LoginDeviceData Device, LoginEnvelopesData? Envelopes, string? ApprovalRequestId);

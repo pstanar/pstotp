@@ -190,7 +190,7 @@ public class RecoveryResumeTests : IntegrationTestBase
         return email;
     }
 
-    private async Task<string?> GetMaterialStatusAsync(Guid sessionId, string deviceKey = "")
+    private async Task<string?> GetMaterialStatusAsync(Guid sessionId, string? deviceKey = null)
     {
         var response = await GetRecoveryMaterialAsync(sessionId, deviceKey);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);

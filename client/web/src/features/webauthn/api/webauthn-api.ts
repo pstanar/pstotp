@@ -5,7 +5,7 @@ import type {
   AuthenticationResponseJSON,
 } from "@simplewebauthn/browser";
 import { apiClient } from "@/lib/api-client";
-import type { WebAuthnCredentialInfo, LoginCompleteResponse } from "@/types/api-types";
+import type { DeviceChallenge, DeviceProof, WebAuthnCredentialInfo, LoginCompleteResponse } from "@/types/api-types";
 
 // Registration (authenticated)
 export function beginRegistration(): Promise<{
@@ -34,6 +34,8 @@ export function beginAssertion(
 ): Promise<{
   ceremonyId: string;
   publicKeyOptions: PublicKeyCredentialRequestOptionsJSON;
+  /** Not for a recovery, whose passkey step signs no device in. */
+  deviceChallenge?: DeviceChallenge;
 }> {
   return apiClient.post("/webauthn/assert/begin", { email, recoverySessionId });
 }
@@ -42,6 +44,7 @@ export function completeAssertion(
   ceremonyId: string,
   assertionResponse: AuthenticationResponseJSON,
   device?: { deviceName: string; platform: string; clientType: string; devicePublicKey: string },
+  deviceProof?: DeviceProof,
 ): Promise<{
   success?: boolean;
   userId?: string;
@@ -57,6 +60,7 @@ export function completeAssertion(
     ceremonyId,
     assertionResponse,
     device,
+    deviceProof,
   });
 }
 

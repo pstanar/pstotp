@@ -126,7 +126,7 @@ class RecoveryOutdatedTest {
     fun passkeySignInFinishedWithThePasswordSavesTheFlag() = runBlocking {
         serverSaysOutdated = true
 
-        val waiting = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) } as PasskeyLoginResult.NeedPassword
+        val waiting = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it, null) } as PasskeyLoginResult.NeedPassword
         val result = session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, waiting.signIn, it) }
 
         assertEquals(PasskeyLoginResult.Adopted, result)
@@ -140,7 +140,7 @@ class RecoveryOutdatedTest {
         serverSaysOutdated = true
         sendsDeviceEnvelope = true
 
-        val result = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
+        val result = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it, null) }
 
         assertEquals(PasskeyLoginResult.Adopted, result)
         assertEquals("true", flag())
@@ -171,7 +171,7 @@ class RecoveryOutdatedTest {
         earlierFlag()
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), vaultKey)
 
-        session.begin().use { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", it) }
+        session.begin().use { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", it, null) }
 
         assertNotEquals("true", flag())
     }

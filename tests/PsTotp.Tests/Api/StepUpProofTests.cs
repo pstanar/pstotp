@@ -154,7 +154,7 @@ public class StepUpProofTests : IntegrationTestBase
 
         // B's session was not consumed: B can still finish their own login with it.
         var complete = await Client.PostAsJsonAsync("/api/auth/login/complete",
-            new { proofForB.LoginSessionId, proofForB.ClientProof }, TestContext.CancellationToken);
+            proofForB, TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, complete.StatusCode);
     }
 

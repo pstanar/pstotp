@@ -23,8 +23,9 @@ import { redeemRecoveryCode, getRecoveryMaterial, completeRecovery } from "@/fea
 import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webauthn-api";
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
+import { computeDeviceProof } from "@/lib/device-proof";
 import { openVaultUnlessResetForced } from "@/features/auth/utils/vault-unlock";
-import type { Envelope } from "@/types/api-types";
+import type { DeviceChallenge, Envelope } from "@/types/api-types";
 
 type Step = "input" | "processing" | "webauthn" | "completing" | "done";
 
@@ -126,17 +127,20 @@ export function RecoveryPage() {
       return false;
     }
     if (material.status !== "ready") throw new Error(`Unexpected recovery status: ${material.status}`);
-    if (!material.recoveryEnvelope || !material.replacementDeviceId) throw new Error("Recovery material incomplete.");
+    if (!material.recoveryEnvelope || !material.replacementDeviceId || !material.deviceChallenge)
+      throw new Error("Recovery material incomplete.");
 
     setStep("completing");
     const authKey = knownAuthKey ?? (await requestStepUpProof(recovery.email, password)).authKey;
-    await finishRecovery(recovery, authKey, keyPair, material.recoveryEnvelope, material.replacementDeviceId);
+    await finishRecovery(
+      recovery, authKey, keyPair, material.recoveryEnvelope, material.replacementDeviceId, material.deviceChallenge,
+    );
     return true;
   };
 
   const finishRecovery = async (
     recovery: PendingRecovery, authKey: Uint8Array, keyPair: CryptoKeyPair,
-    envelope: Envelope, replacementDeviceId: string,
+    envelope: Envelope, replacementDeviceId: string, deviceChallenge: DeviceChallenge,
   ) => {
     const recoveryUnlockKey = await deriveRecoveryUnlockKey(authKey);
     let vaultKey: Uint8Array;
@@ -154,6 +158,7 @@ export function RecoveryPage() {
       recovery.sessionId, replacementDeviceId,
       { ciphertext: devEnvelope.ciphertext, nonce: devEnvelope.nonce, version: 1 },
       toRecoveryDto(newRecoveryEnvelope, codeSet),
+      await computeDeviceProof(keyPair, deviceChallenge, "recovery", recovery.sessionId),
     );
     clearPendingRecovery(recovery.sessionId);
 
