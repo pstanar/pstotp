@@ -50,6 +50,10 @@ public static class DeviceEndpoints
         var userId = DeviceAuthHelper.GetUserId(user);
         var callerDeviceId = DeviceAuthHelper.GetDeviceId(user);
 
+        // Keeps out clients that don't ask for the code of the device. The code itself can't be checked here: it protects
+        // the user from a server that lists another key.
+        if (request.ApprovalAuth?.Type != "code")
+            return Results.BadRequest(new { Error = AuthConstants.ErrorUpdateToApprove });
         if (EnvelopeGuard.CheckEncodingOnly(request.DeviceEnvelope, "Device envelope") is { } badEnvelope)
             return badEnvelope;
 

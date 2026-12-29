@@ -1163,7 +1163,14 @@
             "format": "uuid"
           },
           "approvalAuth": {
-            "$ref": "#/components/schemas/ApprovalAuth"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalAuth"
+              }
+            ]
           },
           "deviceEnvelope": {
             "$ref": "#/components/schemas/EnvelopeDto"

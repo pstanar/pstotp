@@ -266,7 +266,32 @@ There is no "clear force reset" button. Servers up to and including 0.9.3
 never cleared the flag, so update the server if a changed password
 doesn't help.
 
-### "This device is pending approval" on a brand-new, single-device account
+### "This code belongs to another device" when approving a device
+
+**Cause.** The code entered doesn't match the device chosen in the list. Usually another waiting device was chosen: all
+Android phones have the same name, and so can two browsers. It also happens when the two devices were signed in with
+different spellings of the account's email, for example after `--rename-account`: the approving device still uses the
+old address until its next sign-in.
+
+**Fix.** Compare the time of the request, and try the other waiting device. After a renamed account, sign out and in
+again with the new address on the approving device, then on the new one. Enter only a code that you read from the new
+device itself. If the code is right and still refused, reject the request and sign in again on the new device. If that
+doesn't help either, don't approve it: the server may be sending another key than the device's.
+
+### "The name of this device contains its code"
+
+**Cause.** Someone gave the new device that name so that you would copy the code from it.
+
+**Fix.** Reject the request and change your password: whoever made the request knows it.
+
+### "Update the app to approve devices." or "Failed to approve device."
+
+**Cause.** The approving app or browser tab is older than the server and doesn't ask for the code. An old browser tab only
+says "Failed to approve device."
+
+**Fix.** Reload the browser tab, or update the app.
+
+### "This device needs approval" on a brand-new, single-device account
 
 **Cause.** The device created at registration time is auto-approved —
 this only happens when the login-time device doesn't match that one.
@@ -511,8 +536,8 @@ rebuild envelopes.
 **Cause.** The client persists `deviceId`/`userId`/`email`/`role` in
 `localStorage`, scoped to the origin. Wiping the server-side database
 doesn't touch the browser's storage, so it keeps presenting identity
-the fresh DB has never seen — see also ["This device is pending
-approval" on a brand-new, single-device account](#this-device-is-pending-approval-on-a-brand-new-single-device-account)
+the fresh DB has never seen — see also ["This device needs
+approval" on a brand-new, single-device account](#this-device-needs-approval-on-a-brand-new-single-device-account)
 above, which is usually the same root cause.
 
 **Fix.** Clear local storage for the site (DevTools → Application →

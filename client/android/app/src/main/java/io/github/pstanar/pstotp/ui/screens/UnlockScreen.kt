@@ -31,7 +31,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -46,6 +48,7 @@ import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
 import io.github.pstanar.pstotp.ui.VaultViewModel
+import io.github.pstanar.pstotp.ui.components.ApprovalCodeCard
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.util.BiometricHelper
 import io.github.pstanar.pstotp.util.CredentialManagerHelper
@@ -63,6 +66,7 @@ fun UnlockScreen(
     var passkeyLoading by remember { mutableStateOf(false) }
     val error by viewModel.error.collectAsStateWithLifecycle()
     val authError by (authViewModel?.error?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) })
+    val pendingApproval by (authViewModel?.pendingApproval?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) })
     val biometricEnabled by viewModel.isBiometricEnabled.collectAsStateWithLifecycle()
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -175,6 +179,7 @@ fun UnlockScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -216,6 +221,11 @@ fun UnlockScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(32.dp))
+
+        pendingApproval?.let {
+            ApprovalCodeCard(it)
+            Spacer(modifier = Modifier.height(16.dp))
+        }
 
         val submitPassword: () -> Unit = submit@{
             if (password.isEmpty() || loading) return@submit

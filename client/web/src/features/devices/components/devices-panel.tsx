@@ -1,9 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { Monitor, Smartphone, Check, Clock, X, RefreshCw, ShieldOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { fetchDevices, approveDevice, rejectDevice, revokeDevice } from "@/features/devices/api/devices-api";
-import { useVaultStore } from "@/stores/useVaultStore";
-import { importEcdhPublicKey, packEcdhDeviceEnvelope, fromBase64 } from "@/lib/crypto";
+import { ApproveDeviceDialog } from "@/features/devices/components/approve-device-dialog";
+import { fetchDevices, rejectDevice, revokeDevice } from "@/features/devices/api/devices-api";
 import type { DeviceInfo } from "@/types/api-types";
 
 export function DevicesPanel() {
@@ -12,7 +11,7 @@ export function DevicesPanel() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
-  const vaultKey = useVaultStore((s) => s.vaultKey);
+  const [approving, setApproving] = useState<DeviceInfo | null>(null);
 
   const loadDevices = useCallback(async () => {
     setLoading(true);
@@ -35,32 +34,6 @@ export function DevicesPanel() {
       .finally(() => { if (!ignore) setLoading(false); });
     return () => { ignore = true; };
   }, []);
-
-  const handleApprove = async (device: DeviceInfo) => {
-    setActionError(null);
-    setActionInProgress(device.deviceId);
-    try {
-      if (!vaultKey) throw new Error("Vault is locked");
-      if (!device.devicePublicKey) throw new Error("Device has no public key");
-
-      // Import the pending device's ECDH public key
-      const recipientPubKey = await importEcdhPublicKey(fromBase64(device.devicePublicKey));
-
-      // ECDH: generate ephemeral key, derive shared secret, encrypt VaultKey
-      const { ciphertext, nonce } = await packEcdhDeviceEnvelope(vaultKey, recipientPubKey);
-
-      await approveDevice(device.deviceId, device.approvalRequestId!, {
-        ciphertext,
-        nonce,
-        version: 1,
-      });
-      await loadDevices();
-    } catch {
-      setActionError("Failed to approve device.");
-    } finally {
-      setActionInProgress(null);
-    }
-  };
 
   const handleReject = async (deviceId: string) => {
     setActionError(null);
@@ -94,6 +67,10 @@ export function DevicesPanel() {
 
   return (
     <div>
+      {approving && (
+        <ApproveDeviceDialog device={approving} onClose={() => setApproving(null)}
+          onApproved={() => { setApproving(null); void loadDevices(); }} />
+      )}
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-sm font-semibold">Your Devices</h2>
         <button
@@ -141,8 +118,8 @@ export function DevicesPanel() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <Button size="sm" onClick={() => void handleApprove(device)} disabled={actionInProgress !== null}>
-                        {actionInProgress === device.deviceId ? "Approving..." : "Approve"}
+                      <Button size="sm" onClick={() => { setActionError(null); setApproving(device); }} disabled={actionInProgress !== null}>
+                        Approve
                       </Button>
                       <Button variant="destructive" size="sm" onClick={() => void handleReject(device.deviceId)} disabled={actionInProgress !== null}>
                         Reject

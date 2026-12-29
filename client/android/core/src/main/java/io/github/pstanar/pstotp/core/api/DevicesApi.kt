@@ -10,6 +10,7 @@ class DevicesApi(private val client: ApiClient) {
     suspend fun fetchDevices(): DeviceListResponse =
         client.get("/devices") { DeviceListResponse.fromJson(it) }
 
+    /** Only for a device whose code the user entered: see DeviceApproval. */
     suspend fun approveDevice(
         deviceId: String,
         approvalRequestId: String,
@@ -17,7 +18,7 @@ class DevicesApi(private val client: ApiClient) {
     ) {
         val body = JSONObject().apply {
             put("approvalRequestId", approvalRequestId)
-            put("approvalAuth", JSONObject().put("type", "device"))
+            put("approvalAuth", JSONObject().put("type", "code"))
             put("deviceEnvelope", deviceEnvelope.toJson())
         }
         client.post("/devices/$deviceId/approve", body) { }

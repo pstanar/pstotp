@@ -74,6 +74,7 @@ data class DeviceInfoDto(
     val approvalRequestId: String?,
     val approvedAt: String?,
     val revokedAt: String?,
+    val requestedAt: String? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = DeviceInfoDto(
@@ -85,6 +86,7 @@ data class DeviceInfoDto(
             approvalRequestId = json.optStringOrNull("approvalRequestId"),
             approvedAt = json.optStringOrNull("approvedAt"),
             revokedAt = json.optStringOrNull("revokedAt"),
+            requestedAt = json.optStringOrNull("requestedAt"),
         )
     }
 }

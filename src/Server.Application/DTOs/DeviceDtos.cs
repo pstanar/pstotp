@@ -15,9 +15,10 @@ public sealed record DeviceInfoDto(
 
 public sealed record ApproveDeviceRequest(
     Guid ApprovalRequestId,
-    ApprovalAuth ApprovalAuth,
+    ApprovalAuth? ApprovalAuth,
     EnvelopeDto DeviceEnvelope);
 
+/// <param name="Type">"code": the user entered the code that the device shows.</param>
 public sealed record ApprovalAuth(string Type);
 
 public sealed record ApproveDeviceResponse(Guid DeviceId, string Status);

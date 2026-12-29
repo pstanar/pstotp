@@ -31,6 +31,7 @@ import {
   toBase64,
   unpackEcdhDeviceEnvelope,
 } from "@/lib/crypto";
+import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
 import type { RegisterRequest } from "@/types/api-types";
 
@@ -38,7 +39,7 @@ const PASSWORD = "Registration-Passw0rd-2026";
 
 it("registration sends a verifier and envelopes that belong to the typed password", { timeout: 30_000 }, async () => {
   mocks.keyPair.current = await generateEcdhKeyPair();
-  mocks.register.mockResolvedValue({ userId: "u", deviceId: "d" });
+  mocks.register.mockResolvedValue({ userId: "u", deviceId: "d", email: "other@example.com" });
 
   render(<RegisterForm onSwitchToLogin={() => {}} />);
   await userEvent.type(screen.getByLabelText("Email"), "a@example.com");
@@ -48,6 +49,8 @@ it("registration sends a verifier and envelopes that belong to the typed passwor
   await userEvent.click(screen.getByRole("button", { name: "Verify & Create Account" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "Recovery Codes" })).toBeInTheDocument(), { timeout: 25_000 });
 
+  // Approval codes depend on it, so it must be the typed one
+  expect(useAuthStore.getState().email).toBe("a@example.com");
   const request = mocks.register.mock.calls[0][0] as RegisterRequest;
   const vaultKey = useVaultStore.getState().vaultKey;
   const { kdf, verifier } = request.passwordVerifier;

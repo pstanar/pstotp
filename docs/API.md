@@ -92,11 +92,30 @@ HMAC against its stored verifier and compares.
   recovery would fail until the user regenerates the recovery codes or
   changes the password; tell them.
 - **Device pending approval** → no `envelopes`. Response includes
-  `approvalRequestId` and the client should surface a "waiting for
-  approval" UI and sign in again later. An already-approved device on
-  the same account must approve via
-  `POST /api/devices/{deviceId}/approve`. Until then every endpoint
-  that needs a sign-in answers 403.
+  `approvalRequestId`. The client shows this device's approval code (see
+  below) and signs in again later. Until an approved device of the same
+  account approves it, every endpoint that needs a sign-in answers 403.
+
+### Approving a device
+
+`POST /api/devices/{deviceId}/approve` takes the `approvalRequestId`, the vault key sealed to the new device's public
+key (`deviceEnvelope`), and `approvalAuth: { "type": "code" }`. The type states that the user entered the code that the
+new device shows, and that it matched. The server can't check this: the code protects against a server that sends
+another key than the new device's. Any other type is answered with 400 "Update the app to approve devices."
+
+Both devices compute the code themselves:
+
+1. `salt` = the first 16 bytes of SHA-256(`"device-approval-code-v1"` || 0x00 || email), with the email trimmed, in
+   lower case, as UTF-8.
+2. `hash` = Argon2id(password = the new device's public key in standard base64, `salt`, 64 MB, 3 iterations,
+   parallelism 4, 32 bytes).
+3. The code is the first 40 bits of `hash` in Crockford's base32: 8 characters, shown as `7K3F-Q2MX`. When reading what
+   the user entered, ignore case, spaces and dashes, and read O as 0, and I and L as 1.
+
+The email must be the one the user typed on that device, never one from the server. The approving device computes the
+code from the key in `GET /api/devices` and must seal the vault key to that same key. It refuses a device whose name
+contains the code: whoever makes the request chooses the name. Test vectors are in
+`client/web/src/tests/vectors/device-identity-vectors.json`.
 
 ### Proof of the device key
 

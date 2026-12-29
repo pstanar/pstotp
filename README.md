@@ -50,7 +50,8 @@ formats**, **real multi-device sync without trusting a SaaS**, and a working
   digits, period) are AES-256-GCM encrypted client-side with a user-derived
   vault key. The server stores ciphertext and wrapped keys — nothing else.
 - **Multi-device sync** with per-device ECDH P-256 key wrapping and explicit
-  device approval from an already-approved device.
+  device approval from an already-approved device, with a code that the new
+  device shows.
 - **Unlock options.** Password (Argon2id-derived verifier, raw password never
   leaves the client), biometric (Android Keystore-bound), or WebAuthn passkey.
 - **Recovery.** Recovery codes, with a configurable hold period before

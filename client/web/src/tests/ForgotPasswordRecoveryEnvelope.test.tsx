@@ -40,6 +40,7 @@ import {
   generateVaultKey,
   packEcdhDeviceEnvelope,
 } from "@/lib/crypto";
+import { useAuthStore } from "@/stores/useAuthStore";
 import type { Envelope, PasswordVerifierDto } from "@/types/api-types";
 
 const NEW_PASSWORD = "New-Passw0rd-2026";
@@ -51,7 +52,7 @@ it("a password reset sends a recovery envelope that opens with the new password"
     verified: true,
     deviceEnvelope: { ...(await packEcdhDeviceEnvelope(vaultKey, mocks.keyPair.current.publicKey)), version: 1 },
   });
-  mocks.completePasswordReset.mockResolvedValue({ userId: "u", device: { deviceId: "d", status: "approved" } });
+  mocks.completePasswordReset.mockResolvedValue({ userId: "u", email: "other@example.com", device: { deviceId: "d", status: "approved" } });
 
   render(<ForgotPasswordPage />);
   await userEvent.type(screen.getByLabelText("Email"), "a@example.com");
@@ -63,6 +64,8 @@ it("a password reset sends a recovery envelope that opens with the new password"
   await userEvent.keyboard("{Enter}");
   await waitFor(() => expect(mocks.navigate).toHaveBeenCalled(), { timeout: 20_000 });
 
+  // Approval codes depend on it, so it must be the typed one
+  expect(useAuthStore.getState().email).toBe("a@example.com");
   const [, verifier, , recovery] = mocks.completePasswordReset.mock.calls[0] as [string, PasswordVerifierDto, Envelope, Envelope?];
   expect(recovery).toBeDefined();
   const authKey = await derivePasswordAuthKey(NEW_PASSWORD, fromBase64(verifier.kdf.salt), verifier.kdf);

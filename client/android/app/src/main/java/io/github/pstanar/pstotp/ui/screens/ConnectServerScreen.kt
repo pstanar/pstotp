@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.serverUrlFrom
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
+import io.github.pstanar.pstotp.ui.components.ApprovalCodeCard
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.ConnectionState
@@ -78,6 +82,7 @@ fun ConnectServerScreen(
 
     val connectionState by authViewModel.connectionState.collectAsStateWithLifecycle()
     val error by authViewModel.error.collectAsStateWithLifecycle()
+    val pendingApproval by authViewModel.pendingApproval.collectAsStateWithLifecycle()
     val connecting = connectionState == ConnectionState.Connecting
 
     // Passkey "need password" state
@@ -87,6 +92,12 @@ fun ConnectServerScreen(
     // Passkey ceremony in progress
     var passkeyLoading by remember { mutableStateOf(false) }
     var passkeyError by remember { mutableStateOf<String?>(null) }
+
+    fun leave() {
+        authViewModel.leaveSignIn()
+        onBack()
+    }
+    BackHandler(onBack = ::leave)
 
     fun signInWithPasskey() {
         passkeyLoading = true
@@ -127,7 +138,7 @@ fun ConnectServerScreen(
             TopAppBar(
                 title = { Text("Connect to Server") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = ::leave) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -137,6 +148,7 @@ fun ConnectServerScreen(
         Column(
             modifier = Modifier
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -219,6 +231,8 @@ fun ConnectServerScreen(
                 }
             } else {
                 // Normal login form
+                pendingApproval?.let { ApprovalCodeCard(it) }
+
                 Text(
                     "Connect to a PsTotp server for multi-device sync.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -335,15 +349,6 @@ fun ConnectServerScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(if (resumableRecovery) "Resume account recovery" else "Lost access? Recover account")
-                }
-
-                if (connectionState == ConnectionState.PendingApproval) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "This device is pending approval. Open PsTotp on an already-approved device and approve this device in Settings > Devices.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }
