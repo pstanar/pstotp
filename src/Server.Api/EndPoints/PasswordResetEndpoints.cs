@@ -171,6 +171,12 @@ public static class PasswordResetEndpoints
         if (user is null)
             return Results.BadRequest(new { Error = "Account not found" });
 
+        // The reset signs in the device it was started on, which must still be approved.
+        var device = await db.Devices.FirstOrDefaultAsync(d =>
+            d.Id == session.DeviceId && d.UserId == user.Id && d.Status == DeviceStatus.Approved);
+        if (device is null)
+            return Results.BadRequest(new { Error = "This browser is not an approved device of the account." });
+
         await using var transaction = await db.Database.BeginTransactionAsync();
 
         user.PasswordVerifier = Convert.FromBase64String(request.NewVerifier.Verifier);
@@ -182,17 +188,6 @@ public static class PasswordResetEndpoints
         session.IsCompleted = true;
 
         await tokenService.RevokeAllUserTokensAsync(user.Id);
-
-        Device? device = null;
-        if (session.DeviceId.HasValue)
-            device = await db.Devices.FirstOrDefaultAsync(d =>
-                d.Id == session.DeviceId.Value && d.Status == DeviceStatus.Approved);
-
-        device ??= await db.Devices.FirstOrDefaultAsync(d =>
-            d.UserId == user.Id && d.Status == DeviceStatus.Approved);
-
-        if (device is null)
-            return Results.BadRequest(new { Error = "No approved device found" });
 
         var accessToken = tokenService.GenerateAccessToken(user.Id, user.Email, device.Id);
         var (refreshToken, _) = await tokenService.GenerateRefreshTokenAsync(user.Id, device.Id);
