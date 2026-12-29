@@ -13,29 +13,34 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveDeviceKeyPair(
-  deviceId: string,
-  keyPair: CryptoKeyPair,
-): Promise<void> {
+/** Other values share the store with the key pairs, so that they need no new database version. */
+export async function putValue(key: string, value: unknown): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(keyPair, deviceId);
+    tx.objectStore(STORE_NAME).put(value, key);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    // An error ends in an abort, and a failed commit, as when the storage is full, only in an abort.
+    tx.onabort = () => reject(tx.error);
   });
 }
 
-export async function loadDeviceKeyPair(
-  deviceId: string,
-): Promise<CryptoKeyPair | null> {
+export async function getValue(key: string): Promise<unknown> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readonly");
-    const request = tx.objectStore(STORE_NAME).get(deviceId);
+    const request = tx.objectStore(STORE_NAME).get(key);
     request.onsuccess = () => resolve(request.result ?? null);
     request.onerror = () => reject(request.error);
   });
+}
+
+export function saveDeviceKeyPair(deviceId: string, keyPair: CryptoKeyPair): Promise<void> {
+  return putValue(deviceId, keyPair);
+}
+
+export async function loadDeviceKeyPair(deviceId: string): Promise<CryptoKeyPair | null> {
+  return (await getValue(deviceId)) as CryptoKeyPair | null;
 }
 
 export async function deleteDeviceKeyPair(
@@ -46,7 +51,7 @@ export async function deleteDeviceKeyPair(
     const tx = db.transaction(STORE_NAME, "readwrite");
     tx.objectStore(STORE_NAME).delete(deviceId);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
 }
 

@@ -11,8 +11,7 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/features/auth/utils/device-info", () => ({
   getDeviceInfoWithKeyPair: async () => ({ device: {}, keyPair: mocks.keyPair.current }),
 }));
-// jsdom has no IndexedDB
-vi.mock("@/lib/device-key-store", () => ({ saveDeviceKeyPair: async () => {} }));
+vi.mock("@/lib/device-key-store", async () => (await import("./fake-key-store")).fakeKeyStore(mocks.keyPair));
 vi.mock("@/features/auth/api/auth-api", () => ({
   registerBegin: async () => ({ registrationSessionId: "session" }),
   verifyEmail: async () => {},

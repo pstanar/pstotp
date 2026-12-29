@@ -21,11 +21,7 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/features/auth/utils/device-info", () => ({
   getDeviceInfoWithKeyPair: async () => ({ device: {}, keyPair: mocks.keyPair.current }),
 }));
-// jsdom has no IndexedDB
-vi.mock("@/lib/device-key-store", () => ({
-  saveDeviceKeyPair: async () => {},
-  loadDeviceKeyPair: async () => mocks.keyPair.current,
-}));
+vi.mock("@/lib/device-key-store", async () => (await import("./fake-key-store")).fakeKeyStore(mocks.keyPair));
 vi.mock("@/features/vault/api/vault-api", () => ({ fetchVault: mocks.fetchVault }));
 vi.mock("@/features/devices/api/devices-api", () => ({ updateSelfEnvelope: mocks.updateSelfEnvelope }));
 vi.mock("@/features/auth/api/auth-api", () => ({
@@ -49,6 +45,7 @@ import { LoginForm } from "@/features/auth/components/login-form";
 import { PasswordResetGate } from "@/features/auth/components/password-reset-gate";
 import { RecoveryPage } from "@/features/recovery/components/recovery-page";
 import { apiClient } from "@/lib/api-client";
+import { rememberVaultKey } from "@/lib/known-vault-key";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useVaultStore } from "@/stores/useVaultStore";
 import {
@@ -115,11 +112,14 @@ describe("signing in while a password reset is forced", () => {
   });
 
   it("does the same after a passkey login", async () => {
+    const vaultKey = generateVaultKey();
+    await rememberVaultKey("a@example.com", vaultKey);
     mocks.completeAssertion.mockResolvedValue({
       userId: "u", device: DEVICE, forcePasswordReset: true,
-      envelopes: { device: await deviceEnvelope(generateVaultKey()) },
+      envelopes: { device: await deviceEnvelope(vaultKey) },
     });
     render(<LoginForm onSwitchToRegister={() => {}} />);
+    await userEvent.type(screen.getByLabelText("Email"), "a@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: "/" }));

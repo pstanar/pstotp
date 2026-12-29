@@ -278,6 +278,27 @@ again with the new address on the approving device, then on the new one. Enter o
 device itself. If the code is right and still refused, reject the request and sign in again on the new device. If that
 doesn't help either, don't approve it: the server may be sending another key than the device's.
 
+### A passkey sign-in in the browser also asks for the password
+
+**Cause.** The browser only uses a vault key from the server if it is the one your password opened there before. It asks
+for the password when it can't tell: at the first passkey sign-in after an update from 0.9.3 or older, or in a browser that
+was just approved and where you haven't signed in with the password yet.
+
+**Fix.** Enter the password once. If a browser asks at every passkey sign-in, the server keeps sending another key or none,
+or the browser couldn't renew the server's copy. Your password still opens the right key, but ask whoever runs the server
+to find out why: it can be the sign of a compromised server.
+
+### "The server sent a key that isn't the one this browser used before."
+
+**Cause.** During **Forgot password**, the server's copy of the vault key for this browser holds another key than the one
+your password opened here. That can be the sign of a compromised server. It also happens if the account was deleted and
+registered again with the same email.
+
+**Fix.** Don't reset the password from this browser until you know why. If you know the account's current password, sign in
+with it once: the browser then remembers the right key, and the message goes away if the account was registered again.
+Otherwise ask whoever runs the server. If you have another device that is signed in, use it, and check the device list
+there.
+
 ### "The name of this device contains its code"
 
 **Cause.** Someone gave the new device that name so that you would copy the code from it.

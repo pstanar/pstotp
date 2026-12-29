@@ -19,6 +19,7 @@ import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webau
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
 import { computeDeviceProof } from "@/lib/device-proof";
+import { checkVaultKey, rememberVaultKey } from "@/lib/known-vault-key";
 import { PendingApproval } from "@/features/auth/components/pending-approval";
 import {
   openVaultUnlessResetForced,
@@ -102,6 +103,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
 
       // While a reset is forced the server refuses the vault; PasswordResetGate fetches it after the change.
       if (vaultKey) {
+        await rememberVaultKey(email, vaultKey);
         setVaultKey(vaultKey);
         await openVaultUnlessResetForced(vaultKey, keyPair.publicKey);
       }
@@ -157,6 +159,11 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       if (result.envelopes?.device) {
         vaultKey = await tryDecryptDeviceEnvelope(result.device.deviceId, result.envelopes.device);
       }
+      // Another key, or one that can't be checked: the password has to prove it.
+      if (vaultKey && (await checkVaultKey(email, vaultKey)) !== "known") {
+        vaultKey.fill(0);
+        vaultKey = null;
+      }
 
       if (vaultKey) {
         setVaultKey(vaultKey);
@@ -199,6 +206,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
       const authKey = await derivePasswordAuthKey(password, salt, challenge.challenge.kdf);
       const envelopeKey = await derivePasswordEnvelopeKey(authKey);
       const vaultKey = await decryptPasswordEnvelope(envelopeKey, passkeyEnvelopes.password);
+      await rememberVaultKey(email, vaultKey);
 
       setVaultKey(vaultKey);
       await openVaultUnlessResetForced(vaultKey, keyPair.publicKey);
