@@ -19,12 +19,13 @@ import { beginAssertion, completeAssertion } from "@/features/webauthn/api/webau
 import { getDeviceInfoWithKeyPair } from "@/features/auth/utils/device-info";
 import { saveDeviceKeyPair } from "@/lib/device-key-store";
 import { computeDeviceProof } from "@/lib/device-proof";
+import { PendingApproval } from "@/features/auth/components/pending-approval";
 import {
   openVaultUnlessResetForced,
   tryDecryptDeviceEnvelope,
   decryptPasswordEnvelope,
 } from "@/features/auth/utils/vault-unlock";
-import type { Envelope } from "@/types/api-types";
+import type { DeviceDto, Envelope } from "@/types/api-types";
 
 interface LoginFormProps {
   onSwitchToRegister: () => void;
@@ -37,6 +38,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>("idle");
+  const [pending, setPending] = useState<{ email: string; device: DeviceDto } | null>(null);
   const [passkeyEnvelopes, setPasskeyEnvelopes] = useState<{ password?: Envelope } | null>(null);
   const loginStore = useAuthStore((s) => s.login);
   const setVaultKey = useVaultStore((s) => s.setVaultKey);
@@ -55,6 +57,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPending(null);
 
     try {
       setStatus("authenticating");
@@ -105,7 +108,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
 
       setStatus("idle");
       if (result.device.status === "pending") {
-        setError("This device is pending approval from an existing device.");
+        setPending({ email, device });
       } else {
         void navigate({ to: "/" });
       }
@@ -123,6 +126,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
 
   const handlePasskeyLogin = async () => {
     setError(null);
+    setPending(null);
     try {
       setStatus("webauthn");
       const { device, keyPair } = await getDeviceInfoWithKeyPair();
@@ -161,7 +165,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
         void navigate({ to: "/" });
       } else if (result.device.status === "pending") {
         setStatus("idle");
-        setError("This device is pending approval from an existing device.");
+        setPending({ email, device });
       } else if (result.envelopes?.password) {
         setPasskeyEnvelopes(result.envelopes);
         setStatus("need-password");
@@ -236,6 +240,7 @@ export function LoginForm({ onSwitchToRegister }: LoginFormProps) {
 
   return (
     <>
+      {pending && <PendingApproval email={pending.email} device={pending.device} />}
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input id="email" type="email" required label="Email" value={email}
           onChange={(e) => setEmail(e.target.value)} disabled={loading}

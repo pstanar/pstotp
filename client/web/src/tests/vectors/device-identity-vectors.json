@@ -36,5 +36,35 @@
       "devicePublic": "BLBW94H0IrcAD2G5f6MRlCMtwP44KqFzmQtGbFIo/muzRWL9tmfAsr55JZSwhJ2+6IXaiEyNYM90mVEH2UZrxWs=",
       "proof": "uvkuoqPqpLXc20X9eE+v/4CAHbDy0V1Ylz2RAcmF1Tw="
     }
+  ],
+  "approvalCodes": [
+    {
+      "email": "alice@example.com",
+      "devicePublicKey": "BO6wtRkohf+0lom2J5OhEGhGnRCGzPVbg58y69+4vle/rfVjRFXdlVy1UKAEMefgtSBYpaqQsHtuKOGeYdy6+j8=",
+      "salt": "MPYTJYMHrJBlf163rCVOJQ==",
+      "hash": "tc+gM2Pe/326Cg3q2U18GWXLamrsgrf1PgsagnlDvWU=",
+      "code": "PQ7T0CV3"
+    },
+    {
+      "email": "alice@example.com",
+      "devicePublicKey": "BO04Y+bssvtSa268ynKk/TMyshBRKWPJCYF2HJPdWq5KcEDMwCEyx8pnyoeIgz/zD0bcvOJQcUdkgaS4JmIjkBk=",
+      "salt": "MPYTJYMHrJBlf163rCVOJQ==",
+      "hash": "ZX0UaNVvw93OwSmk+IWuohWxB/oj8J81KM1JvufdjxY=",
+      "code": "CNYH8T6N"
+    },
+    {
+      "email": "jörg+totp@müller.example",
+      "devicePublicKey": "BO6wtRkohf+0lom2J5OhEGhGnRCGzPVbg58y69+4vle/rfVjRFXdlVy1UKAEMefgtSBYpaqQsHtuKOGeYdy6+j8=",
+      "salt": "R3byezyDQcT08SWbsNKuYg==",
+      "hash": "wHfIpwI9ZYIryeDR0T7Lo5WzBjNmsYOcubYjGxlTa0I=",
+      "code": "R1VWH9R2"
+    },
+    {
+      "email": " JÖRG+Totp@MÜLLER.Example ",
+      "devicePublicKey": "BO6wtRkohf+0lom2J5OhEGhGnRCGzPVbg58y69+4vle/rfVjRFXdlVy1UKAEMefgtSBYpaqQsHtuKOGeYdy6+j8=",
+      "salt": "R3byezyDQcT08SWbsNKuYg==",
+      "hash": "wHfIpwI9ZYIryeDR0T7Lo5WzBjNmsYOcubYjGxlTa0I=",
+      "code": "R1VWH9R2"
+    }
   ]
 }

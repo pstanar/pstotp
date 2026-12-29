@@ -276,6 +276,22 @@ public abstract class IntegrationTestBase
     /// <summary>A unique, valid email address for a throwaway test account.</summary>
     protected static string NewEmail() => $"test-{Guid.NewGuid():N}@example.com";
 
+    /// <summary>Approves a device from <paramref name="approver"/>'s one, with an envelope that is well-formed but opens nothing.</summary>
+    protected static Task<HttpResponseMessage> ApproveDeviceAsync(HttpClient approver, object deviceId, object? envelope = null, string? type = "code") =>
+        approver.PostAsJsonAsync($"/api/devices/{deviceId}/approve", new
+        {
+            approvalRequestId = deviceId,
+            approvalAuth = type is null ? null : new { type },
+            deviceEnvelope = envelope ?? NewEnvelope(),
+        });
+
+    protected static object NewEnvelope() => new
+    {
+        ciphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
+        nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)),
+        version = 1,
+    };
+
     /// <summary>
     /// Registers admin@example.com and returns a client authenticated as an admin. The test class must list that
     /// address under <c>Admins:0</c> in <see cref="GetAdditionalConfig"/>.

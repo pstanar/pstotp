@@ -39,13 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.DevicesApi
-import io.github.pstanar.pstotp.core.crypto.Ecdh
 import io.github.pstanar.pstotp.core.model.DeviceRules
 import io.github.pstanar.pstotp.core.model.api.DeviceInfoDto
-import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.ui.VaultViewModel
-import java.util.Base64
+import io.github.pstanar.pstotp.ui.components.ApproveDeviceDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,18 +58,34 @@ fun DevicesScreen(
     var actionInProgress by remember { mutableStateOf(false) }
     var thisDeviceId by remember { mutableStateOf<String?>(null) }
     var confirmRevoke by remember { mutableStateOf<DeviceInfoDto?>(null) }
+    var approving by remember { mutableStateOf<DeviceInfoDto?>(null) }
     val scope = rememberCoroutineScope()
     val devicesApi = authViewModel.devicesApi
 
-    LaunchedEffect(Unit) {
-        thisDeviceId = authViewModel.authService.getDeviceId()
+    suspend fun loadDevices() {
         try {
             devices = sortDevices(devicesApi.fetchDevices().devices)
         } catch (e: Exception) {
             error = e.message ?: "Failed to load devices"
-        } finally {
-            loading = false
         }
+    }
+
+    LaunchedEffect(Unit) {
+        thisDeviceId = authViewModel.authService.getDeviceId()
+        loadDevices()
+        loading = false
+    }
+
+    approving?.let { target ->
+        ApproveDeviceDialog(
+            device = target,
+            approve = { code -> authViewModel.approveDevice(target, code, vaultViewModel::getVaultKey) },
+            onApproved = {
+                approving = null
+                scope.launch { loadDevices() }
+            },
+            onDismiss = { approving = null },
+        )
     }
 
     confirmRevoke?.let { target ->
@@ -134,32 +148,7 @@ fun DevicesScreen(
                         canRevoke = DeviceRules.canRevoke(device.status, device.deviceId, thisDeviceId),
                         onRevoke = { confirmRevoke = device },
                         actionInProgress = actionInProgress,
-                        onApprove = {
-                            scope.launch {
-                                actionInProgress = true
-                                try {
-                                    val pubKeyBytes = Base64.getDecoder().decode(device.devicePublicKey)
-                                    val recipientPub = Ecdh.importPublicKey(pubKeyBytes)
-                                    val vaultKey = vaultViewModel.getVaultKey() ?: return@launch
-                                    val envelope = try {
-                                        Ecdh.packDeviceEnvelope(vaultKey, recipientPub)
-                                    } finally {
-                                        vaultKey.fill(0)
-                                    }
-                                    devicesApi.approveDevice(
-                                        device.deviceId,
-                                        device.approvalRequestId ?: device.deviceId,
-                                        Envelope(envelope.ciphertext, envelope.nonce),
-                                    )
-                                    // Refresh list
-                                    devices = sortDevices(devicesApi.fetchDevices().devices)
-                                } catch (e: Exception) {
-                                    error = "Approve failed: ${e.message}"
-                                } finally {
-                                    actionInProgress = false
-                                }
-                            }
-                        },
+                        onApprove = { approving = device },
                         onReject = {
                             scope.launch {
                                 actionInProgress = true

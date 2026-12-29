@@ -84,15 +84,7 @@ public class AuditLogWrittenTests : IntegrationTestBase
         var loginResult = await LoginTestUserAsync(email, "New Device");
         var pendingDeviceId = loginResult.Device.DeviceId;
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        await approverClient.PostAsJsonAsync($"/api/devices/{pendingDeviceId}/approve", new
-        {
-            approvalRequestId = pendingDeviceId,
-            approvalAuth = new { type = "device" },
-            deviceEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        await ApproveDeviceAsync(approverClient, pendingDeviceId);
 
         var (scope, db) = GetDbContext();
         using (scope)
@@ -114,15 +106,7 @@ public class AuditLogWrittenTests : IntegrationTestBase
         var loginResult = await LoginTestUserAsync(email, "New Device");
         var pendingDeviceId = loginResult.Device.DeviceId;
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        await approverClient.PostAsJsonAsync($"/api/devices/{pendingDeviceId}/approve", new
-        {
-            approvalRequestId = pendingDeviceId,
-            approvalAuth = new { type = "device" },
-            deviceEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        await ApproveDeviceAsync(approverClient, pendingDeviceId);
 
         // Revoke the second device
         await approverClient.PostAsync($"/api/devices/{pendingDeviceId}/revoke", null, TestContext.CancellationToken);

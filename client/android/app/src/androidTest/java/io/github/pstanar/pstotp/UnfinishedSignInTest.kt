@@ -10,6 +10,7 @@ import io.github.pstanar.pstotp.FakeAuthServer.passwordEnvelope
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.VaultApi
+import io.github.pstanar.pstotp.core.crypto.ApprovalCode
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.crypto.SecureStore
 import io.github.pstanar.pstotp.core.db.AppDatabase
@@ -106,6 +107,7 @@ class UnfinishedSignInTest {
         val result = passkeyLogin()
 
         assertTrue("expected PendingApproval, got $result", result is PasskeyLoginResult.PendingApproval)
+        assertEquals(codeOfThisDevice(), (result as PasskeyLoginResult.PendingApproval).code)
         assertEarlierSession()
     }
 
@@ -207,6 +209,7 @@ class UnfinishedSignInTest {
         val result = session.begin().use { auth.login(url, EMAIL, PASSWORD, it) }
 
         assertTrue("expected PendingApproval, got $result", result is LoginResult.PendingApproval)
+        assertEquals(codeOfThisDevice(), (result as LoginResult.PendingApproval).code)
         assertEarlierSession()
     }
 
@@ -242,6 +245,10 @@ class UnfinishedSignInTest {
 
         assertTrue("expected no sync, got $synced", synced is SyncResult.NotConnected)
     }
+
+    /** For the email typed here and the key stored here, whatever the server says. */
+    private suspend fun codeOfThisDevice() =
+        ApprovalCode.compute(EMAIL, SecureStore.get(context, SecureStore.ECDH_PUBLIC_KEY)!!)
 
     private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it, null) }
 

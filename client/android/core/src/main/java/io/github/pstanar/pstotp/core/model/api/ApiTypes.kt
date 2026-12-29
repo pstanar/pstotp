@@ -93,7 +93,7 @@ data class DeviceDto(
     }
 
     companion object {
-        private const val DEVICE_NAME = "PsTotp on Android"
+        const val DEVICE_NAME = "PsTotp on Android"
         private const val PLATFORM = "android"
         private const val CLIENT_TYPE = "android"
 

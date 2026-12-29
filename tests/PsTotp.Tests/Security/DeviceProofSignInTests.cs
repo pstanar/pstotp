@@ -125,9 +125,7 @@ public class DeviceProofSignInTests : IntegrationTestBase
         var older = CreateClientWithRawClaims(registered.UserId, deviceId, email, tokenVersion: null);
         var current = CreateClientWithRawClaims(registered.UserId, deviceId, email);
 
-        var approved = await owner.PostAsJsonAsync($"/api/devices/{deviceId}/approve",
-            new { approvalRequestId = deviceId, deviceEnvelope = new { ciphertext = Convert.ToBase64String(new byte[48]), nonce = Convert.ToBase64String(new byte[12]), version = 1 } },
-            TestContext.CancellationToken);
+        var approved = await ApproveDeviceAsync(owner, deviceId);
 
         Assert.AreEqual(HttpStatusCode.OK, approved.StatusCode);
         Assert.AreEqual(HttpStatusCode.OK, (await current.GetAsync("/api/vault", TestContext.CancellationToken)).StatusCode);

@@ -36,7 +36,6 @@ data class LoginCompleteResponse(
     val refreshToken: String?,
     val device: LoginDeviceInfo,
     val envelopes: LoginEnvelopes?,
-    val approvalRequestId: String?,
     val role: String?,
     val forcePasswordReset: Boolean,
 ) {
@@ -47,7 +46,6 @@ data class LoginCompleteResponse(
             refreshToken = json.optStringOrNull("refreshToken"),
             device = LoginDeviceInfo.fromJson(json.getJSONObject("device")),
             envelopes = json.optJSONObject("envelopes")?.let { LoginEnvelopes.fromJson(it) },
-            approvalRequestId = json.optStringOrNull("approvalRequestId"),
             role = json.optStringOrNull("role"),
             forcePasswordReset = json.optBoolean("forcePasswordReset", false),
         )

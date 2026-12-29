@@ -22,14 +22,7 @@ public class DeviceSecurityTests : IntegrationTestBase
         var pendingDeviceId = loginResult.Device.DeviceId;
 
         // Approve the new device
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-        await approverClient.PostAsJsonAsync($"/api/devices/{pendingDeviceId}/approve", new
-        {
-            approvalRequestId = pendingDeviceId,
-            approvalAuth = new { type = "device" },
-            deviceEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        });
+        await ApproveDeviceAsync(approverClient, pendingDeviceId);
 
         // Login again with the same public key → should match approved device
         var login2 = await LoginTestUserAsync(email, "New Device", newDeviceKey);

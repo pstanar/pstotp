@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Tests.Infrastructure;
@@ -23,15 +22,7 @@ public class ApproveDeviceTests : IntegrationTestBase
         var pendingDeviceId = loginResult.Device.DeviceId;
 
         // Approve from the original (approved) device
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        var response = await approverClient.PostAsJsonAsync($"/api/devices/{pendingDeviceId}/approve", new
-        {
-            approvalRequestId = pendingDeviceId,
-            approvalAuth = new { type = "device" },
-            deviceEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        var response = await ApproveDeviceAsync(approverClient, pendingDeviceId);
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
 
@@ -47,6 +38,24 @@ public class ApproveDeviceTests : IntegrationTestBase
                 e.DeviceId == Guid.Parse(pendingDeviceId) && e.EnvelopeType == EnvelopeType.Device, TestContext.CancellationToken);
             Assert.IsNotNull(envelope);
         }
+    }
+
+    /// <summary>Clients that don't ask for the device's code send another type.</summary>
+    [TestMethod]
+    [DataRow("device")]
+    [DataRow("CODE")]
+    [DataRow("")]
+    [DataRow(null)]
+    public async Task Approving_Without_The_Code_Is_Refused(string? type)
+    {
+        var email = NewEmail();
+        var (_, approver) = await RegisterTestUserAsync(email);
+        var deviceId = (await LoginTestUserAsync(email, "New Device")).Device.DeviceId;
+
+        var response = await ApproveDeviceAsync(approver, deviceId, type: type);
+
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest, "Update the app to approve devices.");
+        Assert.AreEqual("pending", (await LoginTestUserAsync(email, "New Device")).Device.Status);
     }
 
     [TestMethod]
@@ -76,15 +85,7 @@ public class ApproveDeviceTests : IntegrationTestBase
         var pendingClient = CreateAuthenticatedClient(
             userId, email, Guid.Parse(login1.Device.DeviceId));
 
-        var dummyNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12));
-        var dummyCiphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
-
-        var response = await pendingClient.PostAsJsonAsync($"/api/devices/{login2.Device.DeviceId}/approve", new
-        {
-            approvalRequestId = login2.Device.DeviceId,
-            approvalAuth = new { type = "device" },
-            deviceEnvelope = new { ciphertext = dummyCiphertext, nonce = dummyNonce, version = 1 },
-        }, cancellationToken: TestContext.CancellationToken);
+        var response = await ApproveDeviceAsync(pendingClient, login2.Device.DeviceId);
 
         // Should be 403 Forbidden (caller device is not approved)
         Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);

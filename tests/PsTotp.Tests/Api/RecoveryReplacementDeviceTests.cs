@@ -303,19 +303,11 @@ public class RecoveryReplacementDeviceTests : IntegrationTestBase
             null, TestContext.CancellationToken);
     }
 
-    private async Task ApproveAsync(Recovery recovery)
+    private static async Task ApproveAsync(Recovery recovery)
     {
-        var response = await recovery.Owner.PostAsJsonAsync($"/api/devices/{recovery.DeviceId}/approve",
-            new { approvalRequestId = recovery.DeviceId, deviceEnvelope = NewEnvelope() }, TestContext.CancellationToken);
+        var response = await ApproveDeviceAsync(recovery.Owner, recovery.DeviceId);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
     }
-
-    private static object NewEnvelope() => new
-    {
-        ciphertext = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
-        nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)),
-        version = 1,
-    };
 
     private async Task ExpireAsync(Recovery recovery)
     {

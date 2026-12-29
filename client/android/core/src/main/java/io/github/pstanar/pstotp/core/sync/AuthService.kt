@@ -2,6 +2,7 @@ package io.github.pstanar.pstotp.core.sync
 
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.ApiClient
+import io.github.pstanar.pstotp.core.crypto.ApprovalCode
 import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.ClientProof
 import io.github.pstanar.pstotp.core.crypto.DeviceProofs
@@ -260,7 +261,7 @@ class AuthService(
         // Step 5: Handle device status. A pending sign-in stores nothing: with the new account's session and
         // this device's own vault key, the next sync or new recovery codes would damage the account.
         if (result.device.status == "pending") {
-            return LoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
+            return LoginResult.PendingApproval(ApprovalCode.compute(email, device.devicePublicKey))
         }
 
         // Step 6: Decrypt the vault key
@@ -323,7 +324,7 @@ class AuthService(
 
         // Device pending — needs approval from an existing device
         if (result.device.status == "pending") {
-            return PasskeyLoginResult.PendingApproval(result.approvalRequestId ?: result.device.deviceId)
+            return PasskeyLoginResult.PendingApproval(ApprovalCode.compute(email, device.devicePublicKey))
         }
 
         // Try device envelope (ECDH — no password needed)
@@ -865,7 +866,8 @@ class AuthService(
 sealed class LoginResult {
     /** The account's vault key and session are in use. */
     data object Approved : LoginResult()
-    data class PendingApproval(val approvalRequestId: String) : LoginResult()
+    /** @param code the user enters it on the device that approves this one. */
+    data class PendingApproval(val code: String) : LoginResult()
     data class Error(val message: String) : LoginResult()
 }
 
@@ -878,7 +880,8 @@ sealed class PasskeyLoginResult {
     /** The account's vault key and session are in use. */
     data object Adopted : PasskeyLoginResult()
     data class NeedPassword(val signIn: LoginCompleteResponse) : PasskeyLoginResult()
-    data class PendingApproval(val approvalRequestId: String) : PasskeyLoginResult()
+    /** @param code as in [LoginResult.PendingApproval]. */
+    data class PendingApproval(val code: String) : PasskeyLoginResult()
 
     /** @param signInOver its session was ended on the server, so trying again needs a new passkey sign-in. */
     data class Error(val message: String, val signInOver: Boolean = false) : PasskeyLoginResult()

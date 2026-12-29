@@ -13,6 +13,7 @@ public static class AuthConstants
     public const string ErrorPasswordResetRequired = "Password reset required";
     public const string ErrorDeviceNotProven = "This device could not prove its identity.";
     public const string ErrorUpdateToSignIn = "Update the app to sign in to this server.";
+    public const string ErrorUpdateToApprove = "Update the app to approve devices.";
     public const string ErrorOriginNotAllowed = "Origin not allowed";
 
     public const string DefaultListenUrl = "http://0.0.0.0:5000";

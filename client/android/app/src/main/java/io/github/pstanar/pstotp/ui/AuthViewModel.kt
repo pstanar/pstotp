@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.pstanar.pstotp.core.crypto.ApprovalCode
 import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.DevicesApi
 import io.github.pstanar.pstotp.core.api.VaultApi
@@ -25,9 +26,11 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.repository.VaultRepository
 import io.github.pstanar.pstotp.core.api.WebAuthnApi
 import io.github.pstanar.pstotp.core.model.api.DeviceChallenge
+import io.github.pstanar.pstotp.core.model.api.DeviceInfoDto
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.session.VaultSession
 import io.github.pstanar.pstotp.core.sync.AuthService
+import io.github.pstanar.pstotp.core.sync.DeviceApproval
 import io.github.pstanar.pstotp.core.sync.LoginResult
 import io.github.pstanar.pstotp.core.sync.PasskeyLoginResult
 import io.github.pstanar.pstotp.core.sync.SyncResult
@@ -47,6 +50,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val session = VaultSession.shared
     val authService = AuthService(application, db, apiClient, authApi, session)
     val devicesApi = DevicesApi(apiClient)
+    private val deviceApproval = DeviceApproval(devicesApi::approveDevice)
     val iconLibraryApi = io.github.pstanar.pstotp.core.api.IconLibraryApi(apiClient)
     val syncService = SyncService(db, apiClient, vaultApi, session)
 
@@ -88,6 +92,14 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    private val _pendingApproval = MutableStateFlow<PendingApproval?>(null)
+
+    /** What to show while this device waits for approval. */
+    val pendingApproval: StateFlow<PendingApproval?> = _pendingApproval.asStateFlow()
+
+    /** The user went back while a sign-in was running, so its code is of no use any more. */
+    private var signInLeft = false
+
     init {
         viewModelScope.launch {
             if (authService.isConnected()) {
@@ -128,10 +140,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 when (val result = authService.login(serverUrl, email, password, ticket)) {
                     is LoginResult.Approved -> finishConnecting(serverUrl, email, onAdopted, onSuccess)
-                    is LoginResult.PendingApproval -> {
-                        _connectionState.value = ConnectionState.PendingApproval
-                        _error.value = "Device is pending approval from an existing device"
-                    }
+                    is LoginResult.PendingApproval -> waitForApproval(before, email, result.code)
                     is LoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {
@@ -148,8 +157,30 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val before = _connectionState.value
         _connectionState.value = ConnectionState.Connecting
         _error.value = null
+        _pendingApproval.value = null
+        signInLeft = false
         return before
     }
+
+    /** A sign-in that isn't finished has stored nothing, so an earlier session still counts. */
+    private fun nothingStored(before: ConnectionState) {
+        _connectionState.value = if (before == ConnectionState.Connected) before else ConnectionState.Disconnected
+    }
+
+    private fun waitForApproval(before: ConnectionState, email: String, code: String) {
+        nothingStored(before)
+        if (!signInLeft) _pendingApproval.value = PendingApproval(email, ApprovalCode.format(code))
+    }
+
+    /** Call when the user goes back from signing in. Not when the vault locks: the code is still needed then. */
+    fun leaveSignIn() {
+        signInLeft = true
+        _pendingApproval.value = null
+    }
+
+    /** @param vaultKey as for [DeviceApproval.approve]. */
+    suspend fun approveDevice(device: DeviceInfoDto, typedCode: String, vaultKey: () -> ByteArray?): DeviceApproval.Result =
+        deviceApproval.approve(device, email.value, typedCode, vaultKey)
 
     /** A sign-in that fails leaves an earlier session as it was, so the app is still connected if it was before. */
     private fun signInFailed(before: ConnectionState, message: String) {
@@ -180,6 +211,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _connectionState.value = ConnectionState.Connected
         _serverUrl.value = serverUrl
         _email.value = email
+        _pendingApproval.value = null
     }
 
     private val _disconnecting = MutableStateFlow(false)
@@ -236,15 +268,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 when (result) {
                     is PasskeyLoginResult.Adopted -> finishConnecting(serverUrl, email, onAdopted, onSuccess)
                     is PasskeyLoginResult.NeedPassword -> {
-                        // Nothing is stored yet, so an earlier session still counts.
-                        _connectionState.value =
-                            if (before == ConnectionState.Connected) before else ConnectionState.Disconnected
+                        nothingStored(before)
                         onNeedPassword(result.signIn)
                     }
-                    is PasskeyLoginResult.PendingApproval -> {
-                        _connectionState.value = ConnectionState.PendingApproval
-                        _error.value = "Device is pending approval from an existing device"
-                    }
+                    is PasskeyLoginResult.PendingApproval -> waitForApproval(before, email, result.code)
                     is PasskeyLoginResult.Error -> signInFailed(before, result.message)
                 }
             } catch (e: Exception) {
@@ -485,7 +512,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 /** @param error why the last one failed. */
 data class CodesRegeneration(val running: Boolean = false, val error: String? = null)
 
-enum class ConnectionState { Disconnected, Connecting, Connected, PendingApproval, Error }
+enum class ConnectionState { Disconnected, Connecting, Connected, Error }
+
+/** @param code as it is shown. It is only right for this email. */
+data class PendingApproval(val email: String, val code: String)
 
 sealed class SyncState {
     data object Idle : SyncState()

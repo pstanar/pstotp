@@ -95,9 +95,7 @@ public class MalformedBase64Tests : IntegrationTestBase
         var (_, client) = await RegisterTestUserAsync(email);
         var pending = (await LoginTestUserAsync(email, "New Device")).Device.DeviceId;
 
-        var response = await client.PostAsJsonAsync($"/api/devices/{pending}/approve",
-            new { approvalRequestId = pending, approvalAuth = new { type = "device" }, deviceEnvelope = BadEnvelope },
-            TestContext.CancellationToken);
+        var response = await ApproveDeviceAsync(client, pending, BadEnvelope);
 
         Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
     }

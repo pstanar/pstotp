@@ -9,6 +9,7 @@ export function fetchDevices(): Promise<DeviceListResponse> {
   return apiClient.get<DeviceListResponse>("/devices");
 }
 
+/** Only after the user entered the code that the device shows, see ApproveDeviceDialog. */
 export function approveDevice(
   deviceId: string,
   approvalRequestId: string,
@@ -16,7 +17,7 @@ export function approveDevice(
 ): Promise<void> {
   return apiClient.post<void>(`/devices/${deviceId}/approve`, {
     approvalRequestId,
-    approvalAuth: { type: "device" },
+    approvalAuth: { type: "code" },
     deviceEnvelope,
   });
 }

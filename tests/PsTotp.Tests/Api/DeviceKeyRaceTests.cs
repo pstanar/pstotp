@@ -35,8 +35,7 @@ public class DeviceKeyRaceTests : IntegrationTestBase
         var deviceId = Guid.Parse((await LoginTestUserAsync(email, "Phone", NewDeviceKey())).Device.DeviceId);
         _transactions.BeforeStart = () => ChangeAsync(async db => (await db.Devices.SingleAsync(d => d.Id == deviceId)).Revoke());
 
-        var response = await owner.PostAsJsonAsync($"/api/devices/{deviceId}/approve",
-            new { deviceEnvelope = new { ciphertext = Convert.ToBase64String(new byte[48]), nonce = Convert.ToBase64String(new byte[12]), version = 1 } }, TestContext.CancellationToken);
+        var response = await ApproveDeviceAsync(owner, deviceId);
 
         Assert.IsNull(_transactions.BeforeStart, "test precondition: the approval runs in a transaction");
         Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
