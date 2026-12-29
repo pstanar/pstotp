@@ -104,6 +104,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   an account's ID once per user instead of once in total. This comes with a migration (`VaultEntryKeyPerAccount`).
 - Android: changing the password did not rotate the recovery envelope, so recovery with the new password could not
   open it. It now does.
+- **Android: a server address without `/api` failed with an unreadable error.** The app now adds `/api` itself, and
+  `https://` when no scheme is typed. A reply that should be data but is a web page now says to check the address.
 - **Android 17: the app could not reach a server on the local network**; every request timed out. Android now requires
   the "Nearby devices" permission for that. The app asks for it when the server's address is a local one, never for a
   server on the internet, and says so when a connection fails without it.

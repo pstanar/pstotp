@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import io.github.pstanar.pstotp.core.api.serverUrlFrom
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
@@ -62,6 +63,7 @@ fun ConnectServerScreen(
     val networkGate = LocalServerAccessGate.current
 
     var serverUrl by remember { mutableStateOf("") }
+    val apiUrl = serverUrlFrom(serverUrl)
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -91,12 +93,12 @@ fun ConnectServerScreen(
         authViewModel.clearError()
         scope.launch {
             try {
-                val begin = authViewModel.authService.beginPasskeyLogin(serverUrl.trim(), email.trim())
+                val begin = authViewModel.authService.beginPasskeyLogin(apiUrl, email.trim())
                 val helper = CredentialManagerHelper(context as Activity)
                 val assertionJson = helper.getPasskey(begin.publicKeyOptionsJson)
                 passkeyLoading = false
                 authViewModel.passkeyLogin(
-                    serverUrl = serverUrl.trim(),
+                    serverUrl = apiUrl,
                     email = email.trim(),
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
@@ -173,7 +175,7 @@ fun ConnectServerScreen(
                             return@Button
                         }
                         authViewModel.passkeyUnlockWithPassword(
-                            serverUrl = serverUrl.trim(),
+                            serverUrl = apiUrl,
                             email = email.trim(),
                             password = password,
                             signIn = passkeySignIn!!,
@@ -228,7 +230,7 @@ fun ConnectServerScreen(
                     value = serverUrl,
                     onValueChange = { serverUrl = it; authViewModel.clearError(); passkeyError = null },
                     label = { Text("Server URL") },
-                    placeholder = { Text("https://totp.example.com/api") },
+                    placeholder = { Text("https://totp.example.com") },
                     singleLine = true,
                     enabled = !connecting && !passkeyLoading,
                     keyboardOptions = KeyboardOptions(
@@ -272,9 +274,9 @@ fun ConnectServerScreen(
 
                 Button(
                     onClick = {
-                        networkGate.run(serverUrl) {
+                        networkGate.run(apiUrl) {
                             authViewModel.connect(
-                                serverUrl = serverUrl.trim(),
+                                serverUrl = apiUrl,
                                 email = email.trim(),
                                 password = password,
                                 onAdopted = vaultViewModel::reloadAfterKeyChange,
@@ -285,7 +287,7 @@ fun ConnectServerScreen(
                             )
                         }
                     },
-                    enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank() && email.isNotBlank() && password.isNotEmpty(),
+                    enabled = !connecting && !passkeyLoading && apiUrl.isNotEmpty() && email.isNotBlank() && password.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (connecting) {
@@ -303,9 +305,9 @@ fun ConnectServerScreen(
 
                 OutlinedButton(
                     onClick = {
-                        networkGate.run(serverUrl) { signInWithPasskey() }
+                        networkGate.run(apiUrl) { signInWithPasskey() }
                     },
-                    enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank() && email.isNotBlank(),
+                    enabled = !connecting && !passkeyLoading && apiUrl.isNotEmpty() && email.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (passkeyLoading) {
@@ -319,16 +321,16 @@ fun ConnectServerScreen(
                 }
 
                 TextButton(
-                    onClick = { networkGate.run(serverUrl) { onRegister(serverUrl.trim()) } },
-                    enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank(),
+                    onClick = { networkGate.run(apiUrl) { onRegister(apiUrl) } },
+                    enabled = !connecting && !passkeyLoading && apiUrl.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Don't have an account? Create one")
                 }
 
                 TextButton(
-                    onClick = { networkGate.run(serverUrl) { onRecover(serverUrl.trim()) } },
-                    enabled = !connecting && !passkeyLoading && serverUrl.isNotBlank(),
+                    onClick = { networkGate.run(apiUrl) { onRecover(apiUrl) } },
+                    enabled = !connecting && !passkeyLoading && apiUrl.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(if (resumableRecovery) "Resume account recovery" else "Lost access? Recover account")

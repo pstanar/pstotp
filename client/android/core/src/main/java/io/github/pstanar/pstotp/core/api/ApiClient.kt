@@ -242,8 +242,14 @@ class ApiClient private constructor(baseUrl: String, private val client: OkHttpC
         if (responseBody.isNullOrBlank()) {
             parser(JSONObject())
         } else {
-            parser(JSONObject(responseBody))
+            parser(jsonAnswer(responseBody))
         }
+    }
+
+    private fun jsonAnswer(body: String): JSONObject = try {
+        JSONObject(body)
+    } catch (e: JSONException) {
+        throw NetworkException("This doesn't look like a PsTotp server. Check the server URL.", e)
     }
 
     private fun currentVersion(body: String): Int? = try {
