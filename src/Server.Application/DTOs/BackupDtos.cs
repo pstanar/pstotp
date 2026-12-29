@@ -7,7 +7,7 @@ public sealed record BackupFileHeader(
     string Format,
     DateTime ExportedAt,
     string Salt,
-    string Payload);
+    byte[] Payload);
 
 public sealed record BackupData(
     List<BackupUser> Users,

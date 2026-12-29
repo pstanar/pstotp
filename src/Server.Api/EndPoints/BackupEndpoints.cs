@@ -14,12 +14,15 @@ namespace PsTotp.Server.Api.EndPoints;
 
 public static class BackupEndpoints
 {
-    /// <summary>
-    /// The largest restore upload. The export can't write a payload over 166,666,666 characters (the JSON writer's limit
-    /// for one string), about 180 MB in the file because each "+" takes six bytes. So this accepts every backup there can
-    /// be; the default is 30 MB.
-    /// </summary>
-    public const long MaxRestoreBytes = 200_000_000;
+    /// <summary>The largest restore upload; the default is 30 MB. The export refuses to write a larger backup.</summary>
+    public const long MaxRestoreBytes = 500_000_000;
+
+    /// <summary>Room in an upload for what surrounds the payload: the other header fields and the form itself.</summary>
+    private const int UploadOverheadBytes = 1_000;
+
+    private const int PayloadChunkBytes = 3 * 1024 * 1024;
+
+    private const string BackupFormat = "pstotp-admin-backup";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -58,22 +61,43 @@ public static class BackupEndpoints
         var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(request.Password), salt, KdfConfig.Default);
         var encrypted = AesGcmHelper.Encrypt(key, json);
 
-        var header = new BackupFileHeader(
-            Version: 1,
-            Format: "pstotp-admin-backup",
-            ExportedAt: DateTime.UtcNow,
-            Salt: Convert.ToBase64String(salt),
-            Payload: Convert.ToBase64String(encrypted)
-        );
+        if (!FitsRestore(encrypted.Length))
+            return Results.BadRequest(new { Error = "The data is too large for a backup that could be restored. Back up the database itself instead." });
 
         audit.LogEvent(AuditEvents.BackupExported, adminId,
             eventData: new { UserCount = data.Users.Count, EntryCount = data.VaultEntries.Count },
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
         await db.SaveChangesAsync();
 
-        var fileBytes = JsonSerializer.SerializeToUtf8Bytes(header, JsonOpts);
-        var fileName = $"pstotp-backup-{DateTime.UtcNow:yyyy-MM-dd}.json";
-        return Results.Bytes(fileBytes, "application/json", fileName);
+        var exportedAt = DateTime.UtcNow;
+        return Results.Stream(stream => WriteBackupAsync(stream, exportedAt, salt, encrypted),
+            "application/json", $"pstotp-backup-{exportedAt:yyyy-MM-dd}.json");
+    }
+
+    /// <summary>Whether a backup with a payload of this many bytes can be uploaded again.</summary>
+    public static bool FitsRestore(long payloadBytes) =>
+        (payloadBytes + 2) / 3 * 4 <= MaxRestoreBytes - UploadOverheadBytes;
+
+    /// <summary>
+    /// Writes a <see cref="BackupFileHeader"/>, the payload in pieces: the JSON writer refuses one value over
+    /// about 125 MB.
+    /// </summary>
+    private static async Task WriteBackupAsync(Stream stream, DateTime exportedAt, byte[] salt, byte[] payload)
+    {
+        await using var writer = new Utf8JsonWriter(stream);
+        writer.WriteStartObject();
+        writer.WriteNumber("version", 1);
+        writer.WriteString("format", BackupFormat);
+        writer.WriteString("exportedAt", exportedAt);
+        writer.WriteBase64String("salt", salt);
+        writer.WritePropertyName("payload");
+        for (var offset = 0; offset < payload.Length; offset += PayloadChunkBytes)
+        {
+            var length = Math.Min(PayloadChunkBytes, payload.Length - offset);
+            writer.WriteBase64StringSegment(payload.AsSpan(offset, length), offset + length == payload.Length);
+            await writer.FlushAsync();
+        }
+        writer.WriteEndObject();
     }
 
     /// <summary>
@@ -164,7 +188,7 @@ public static class BackupEndpoints
             return Results.BadRequest(new { Error = "Invalid backup file format" });
         }
 
-        if (header.Format != "pstotp-admin-backup")
+        if (header.Format != BackupFormat)
             return Results.BadRequest(new { Error = $"Unknown backup format: {header.Format}" });
 
         // Decrypt
@@ -173,8 +197,7 @@ public static class BackupEndpoints
         {
             var salt = Convert.FromBase64String(header.Salt);
             var key = Argon2Kdf.DeriveKey(Encoding.UTF8.GetBytes(password), salt, KdfConfig.Default);
-            var payload = Convert.FromBase64String(header.Payload);
-            json = AesGcmHelper.Decrypt(key, payload);
+            json = AesGcmHelper.Decrypt(key, header.Payload);
         }
         catch
         {

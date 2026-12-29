@@ -1035,13 +1035,15 @@ export, users should remove their passkeys on the old server, **your own
 admin account included**, and add new ones after the move. Otherwise a user
 without another approved device can't get back in.
 
-**Size.** The server accepts restore files up to 200 MB, which is more than
-an export can produce. A reverse proxy may stop them much earlier: nginx
+**Size.** A backup file can be up to 500 MB, about 375 MB of data. Beyond that
+the export is refused; back up the database itself instead (below). Export and
+restore hold all the data in memory, several times over, so a file near the
+limit can need several GB. A reverse proxy may stop the upload much earlier: nginx
 allows 1 MB unless told otherwise, and answers 413. Raise it for the
 restore, in the `location` that proxies to PsTotp:
 
 ```nginx
-client_max_body_size 200m;
+client_max_body_size 500m;
 ```
 
 nginx also gives up after 60 seconds without an answer (504), while the server
