@@ -158,6 +158,21 @@ public class EmailNormalizationTests : IntegrationTestBase
         Assert.AreEqual(untouched, await GetStoredEmailAsync(third.UserId));
     }
 
+    /// <summary>Unlike a pair that differs by case, every database can hold this one.</summary>
+    [TestMethod]
+    public async Task Upgrade_Names_Duplicates_That_Differ_By_A_Space()
+    {
+        var email = NewEmail();
+        var (first, _) = await RegisterTestUserAsync(email);
+        var (second, _) = await RegisterTestUserAsync(NewEmail());
+        await StoreEmailAsync(second.UserId, " " + email);
+
+        var error = await Assert.ThrowsExactlyAsync<DuplicateEmailException>(UpgradeAsync);
+
+        StringAssert.Contains(error.Message, first.UserId);
+        StringAssert.Contains(error.Message, second.UserId);
+    }
+
     [TestMethod]
     public async Task Renaming_One_Duplicate_Lets_The_Upgrade_Finish()
     {

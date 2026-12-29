@@ -49,6 +49,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => new { e.UserId, e.Status });
+            // Every provider allows several nulls here, so revoked devices don't get in the way.
+            entity.HasIndex(e => new { e.UserId, e.ActiveKeyHash }).IsUnique();
+            entity.Property(e => e.ActiveKeyHash).HasMaxLength(64);
             entity.Property(e => e.Status).HasConversion<string>();
             entity.HasOne(e => e.User).WithMany(u => u.Devices).HasForeignKey(e => e.UserId);
         });

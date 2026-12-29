@@ -19,5 +19,6 @@ public static class RecoveryDevices
                                 e.DeviceId == d.Id && e.EnvelopeType == EnvelopeType.Device && e.RevokedAt == null))))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(d => d.Status, DeviceStatus.Revoked)
-                .SetProperty(d => d.RevokedAt, DateTime.UtcNow), ct);
+                .SetProperty(d => d.RevokedAt, DateTime.UtcNow)
+                .SetProperty(d => d.ActiveKeyHash, (string?)null), ct);
 }

@@ -113,7 +113,7 @@ public static partial class App
             var applyOnStartup = app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", false);
             if ((app.Environment.IsDevelopment() || isSqlite || applyOnStartup)
                 && app.Environment.EnvironmentName != "Testing")
-                DatabaseUpgrade.RunAsync(db).GetAwaiter().GetResult();
+                UpgradeLog.DuplicateDevices(DatabaseUpgrade.RunAsync(db).GetAwaiter().GetResult());
         }
 
         if (!app.Environment.IsDevelopment() && app.Environment.EnvironmentName != "Testing")

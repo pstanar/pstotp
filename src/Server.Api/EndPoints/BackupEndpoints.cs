@@ -355,7 +355,10 @@ public static class BackupEndpoints
             ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
 
         await db.SaveChangesAsync();
+        // The format has no key hashes, and a backup from before them may hold duplicates.
+        var duplicateDevices = await DeviceKeyUpgrade.RunAsync(db);
         await transaction.CommitAsync();
+        UpgradeLog.DuplicateDevices(duplicateDevices);
 
         return Results.Ok(new { RestoredUsers = data.Users.Count, RestoredEntries = data.VaultEntries.Count });
     }

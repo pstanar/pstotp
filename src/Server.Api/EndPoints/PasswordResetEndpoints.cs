@@ -62,13 +62,9 @@ public static class PasswordResetEndpoints
 
         // Match device if provided (for device envelope on verify)
         var user = await db.Users.FindByEmailAsync(request.Email);
-        if (user != null && request.Device != null && !string.IsNullOrEmpty(request.Device.DevicePublicKey))
-        {
-            var device = await db.Devices.FirstOrDefaultAsync(d =>
-                d.UserId == user.Id && d.DevicePublicKey == request.Device.DevicePublicKey
-                && d.Status == DeviceStatus.Approved);
-            session.DeviceId = device?.Id;
-        }
+        if (user != null && await LoginHelper.FindActiveDeviceAsync(db, user.Id, request.Device?.DevicePublicKey)
+            is { Status: DeviceStatus.Approved } device)
+            session.DeviceId = device.Id;
 
         db.PasswordResetSessions.Add(session);
 
