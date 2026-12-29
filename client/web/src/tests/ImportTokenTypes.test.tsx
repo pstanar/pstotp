@@ -123,3 +123,22 @@ describe("a file with several links", () => {
     expect(screen.getByText("Link 2: Not an otpauth link")).toBeInTheDocument();
   });
 });
+
+describe("numbers in other apps' files", () => {
+  const aegis = (info: object) => ({
+    header: {}, db: { entries: [{ type: "totp", issuer: "Mail", name: "bob", info: { secret: SECRET, ...info } }] },
+  });
+  const twoFas = (otp: object) => ({ schemaVersion: 4, services: [{ name: "Mail", secret: SECRET, otp }] });
+
+  it("refuses one that is no number, instead of using the default", () => {
+    expect(partitionImport(tryParseAegis(aegis({ digits: "abc" }))!).skipped[0].reason)
+      .toBe("Digits must be between 4 and 10");
+    expect(partitionImport(tryParse2Fas(twoFas({ period: "30s" }))!).skipped[0].reason)
+      .toBe("Period must be between 1 and 86400 seconds");
+  });
+
+  it("reads one written as text", () => {
+    expect(partitionImport(tryParseAegis(aegis({ digits: "8", period: "60" }))!).valid[0])
+      .toMatchObject({ digits: 8, period: 60 });
+  });
+});

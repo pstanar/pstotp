@@ -125,7 +125,8 @@ class VaultKeyUseTest {
             vault.lock()
         }
 
-        assertEquals(listOf(ACCOUNT), VaultExport.importEncrypted(file!!, PASSWORD))
+        val imported = VaultExport.importEncrypted(file!!, PASSWORD) as VaultExport.ImportResult.Success
+        assertEquals(listOf(ACCOUNT), imported.entries)
     }
 
     /** Otherwise the user would believe there is a backup. */
@@ -616,6 +617,18 @@ class VaultKeyUseTest {
         onMain(block)
         finish.complete(Unit)
         change.await()
+    }
+
+    @Test
+    fun anImportLeavesOutAccountsItCannotUseAndListsThem() {
+        val links = "otpauth://totp/Bank:me?secret=JBSWY3DPEHPK3PXP\notpauth://hotp/Old:me?secret=JBSWY3DPEHPK3PXP"
+
+        onMain { vault.prepareImport(links) }
+        until("the import is ready") { vault.importCandidates.value?.size == 1 }
+
+        assertEquals(listOf("Link 2"), vault.importSkipped.value.map { it.name })
+        onMain { vault.lock() }
+        assertEquals(emptyList<String>(), vault.importSkipped.value.map { it.name })
     }
 
     private fun prepareImport(count: Int) {

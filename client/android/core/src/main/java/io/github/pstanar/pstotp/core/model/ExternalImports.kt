@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.model
 
 import io.github.pstanar.pstotp.core.crypto.Base32
+import io.github.pstanar.pstotp.core.model.EntryValidation.text
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -16,7 +17,8 @@ import java.util.Base64
  *
  * Each `tryParseX` returns null when the content doesn't look like the
  * given format, so auto-detect can just probe them in turn without
- * throwing.
+ * throwing. Accounts that are not TOTP would give wrong codes, so they are
+ * left out and added to `skipped`.
  */
 internal object ExternalImports {
 
@@ -38,6 +40,14 @@ internal object ExternalImports {
         return "data:$mimeType;base64,$icon"
     }
 
+    /** The `algorithm` numbers of a Google Authenticator export; 0 means unset. */
+    private val MIGRATION_ALGORITHMS = listOf("SHA1", "SHA1", "SHA256", "SHA512", "MD5")
+    private const val MIGRATION_HOTP = 1
+    private const val MIGRATION_TOTP = 2
+
+    private fun unsupportedType(issuer: String, accountName: String, type: String) =
+        SkippedEntry(EntryValidation.skippedName(issuer, accountName), "$type accounts are not supported")
+
     // --- Google Authenticator ---------------------------------------------
 
     /**
@@ -45,7 +55,10 @@ internal object ExternalImports {
      * Google Authenticator emits). One URI typically contains multiple
      * accounts packed into a base64 protobuf payload.
      */
-    fun tryParseGoogleAuthMigration(content: String): List<VaultEntryPlaintext>? {
+    fun tryParseGoogleAuthMigration(
+        content: String,
+        skipped: MutableList<SkippedEntry> = mutableListOf(),
+    ): List<VaultEntryPlaintext>? {
         val line = content.trim()
         if (!line.startsWith("otpauth-migration://")) return null
 
@@ -61,17 +74,20 @@ internal object ExternalImports {
         // The overload that takes a Charset needs Android 13.
         val b64 = URLDecoder.decode(dataParam.replace("+", "%2B"), "UTF-8")
         val payload = Base64.getDecoder().decode(b64)
-        return parseMigrationPayload(payload)
+        return parseMigrationPayload(payload, skipped)
     }
 
-    private fun parseMigrationPayload(bytes: ByteArray): List<VaultEntryPlaintext> {
+    private fun parseMigrationPayload(
+        bytes: ByteArray,
+        skipped: MutableList<SkippedEntry>,
+    ): List<VaultEntryPlaintext> {
         val r = ProtoReader(bytes)
         val out = mutableListOf<VaultEntryPlaintext>()
         while (!r.eof()) {
             val (field, wire) = r.readTag()
             if (field == 1 && wire == WireType.LEN) {
                 val inner = r.readLengthDelimited()
-                parseOtpParameters(inner)?.let(out::add)
+                parseOtpParameters(inner, skipped)?.let(out::add)
             } else {
                 r.skipField(wire)
             }
@@ -79,14 +95,14 @@ internal object ExternalImports {
         return out
     }
 
-    private fun parseOtpParameters(bytes: ByteArray): VaultEntryPlaintext? {
+    private fun parseOtpParameters(bytes: ByteArray, skipped: MutableList<SkippedEntry>): VaultEntryPlaintext? {
         val r = ProtoReader(bytes)
         var secret = ByteArray(0)
         var name = ""
         var issuer = ""
         var algo = 1
         var digits = 1
-        var type = 2
+        var type = MIGRATION_TOTP
         while (!r.eof()) {
             val (field, wire) = r.readTag()
             when (field) {
@@ -99,14 +115,15 @@ internal object ExternalImports {
                 else -> r.skipField(wire)
             }
         }
-        if (type != 2) return null // HOTP — we only import TOTP
-        val algorithmName = when (algo) {
-            2 -> "SHA256"
-            3 -> "SHA512"
-            else -> "SHA1"
-        }
-        val digitCount = if (digits == 2) 8 else 6
         val (resolvedIssuer, resolvedAccount) = resolveIssuerAndAccount(issuer, name)
+        if (type != MIGRATION_TOTP) {
+            val typeName = if (type == MIGRATION_HOTP) "HOTP" else "Non-TOTP"
+            skipped.add(unsupportedType(resolvedIssuer, resolvedAccount, typeName))
+            return null
+        }
+        // An algorithm with no name here is left for validation to reject.
+        val algorithmName = MIGRATION_ALGORITHMS.getOrNull(algo) ?: "number $algo"
+        val digitCount = if (digits == 2) 8 else 6
         return VaultEntryPlaintext(
             issuer = resolvedIssuer.ifBlank { "Unknown" },
             accountName = resolvedAccount.ifBlank { resolvedIssuer.ifBlank { "Account" } },
@@ -147,55 +164,74 @@ internal object ExternalImports {
      *   { "version":1, "header":{"slots":null,...}, "db":{"entries":[...]}}
      * Returns null if the shape doesn't match.
      */
-    fun tryParseAegis(json: JSONObject): List<VaultEntryPlaintext>? {
+    fun tryParseAegis(
+        json: JSONObject,
+        skipped: MutableList<SkippedEntry> = mutableListOf(),
+    ): List<VaultEntryPlaintext>? {
         val db = json.optJSONObject("db") ?: return null
         val entries = db.optJSONArray("entries") ?: return null
         // Only claim the format if the top-level "header" is present too —
         // otherwise a different exporter happens to have db.entries.
         if (!json.has("header")) return null
         val out = mutableListOf<VaultEntryPlaintext>()
+        val before = skipped.size
         for (i in 0 until entries.length()) {
             val e = entries.optJSONObject(i) ?: continue
-            if (e.optString("type") != "totp") continue
-            val info = e.optJSONObject("info") ?: continue
-            val secret = info.optString("secret").takeIf { it.isNotBlank() } ?: continue
+            val type = e.opt("type") as? String
+            if (type != "totp") {
+                if (type != null) {
+                    skipped.add(unsupportedType(e.text("issuer"), e.text("name"), type.uppercase()))
+                }
+                continue
+            }
+            val info = e.optJSONObject("info") ?: JSONObject()
             out.add(
                 VaultEntryPlaintext(
-                    issuer = e.optString("issuer").ifBlank { "Unknown" },
-                    accountName = e.optString("name").ifBlank { "Account" },
-                    secret = secret.uppercase(),
-                    algorithm = info.optString("algo", "SHA1").uppercase(),
-                    digits = info.optInt("digits", 6),
-                    period = info.optInt("period", 30),
+                    issuer = e.text("issuer").ifEmpty { "Unknown" },
+                    accountName = e.text("name").ifEmpty { "Account" },
+                    // Without a secret the account is still returned, so that validation reports it.
+                    secret = info.text("secret").uppercase(),
+                    algorithm = info.text("algo").ifEmpty { "SHA1" }.uppercase(),
+                    digits = EntryValidation.wholeNumber(info, "digits", 6),
+                    period = EntryValidation.wholeNumber(info, "period", 30),
                     icon = embeddedIconDataUrl(e.optStringField("icon"), e.optStringField("icon_mime")),
                 ),
             )
         }
-        return out.takeIf { it.isNotEmpty() }
+        return out.takeIf { it.isNotEmpty() || skipped.size > before }
     }
 
     // --- 2FAS ------------------------------------------------------------
 
-    fun tryParse2Fas(json: JSONObject): List<VaultEntryPlaintext>? {
+    fun tryParse2Fas(
+        json: JSONObject,
+        skipped: MutableList<SkippedEntry> = mutableListOf(),
+    ): List<VaultEntryPlaintext>? {
         val services = json.optJSONArray("services") ?: return null
         // `schemaVersion` is the 2FAS-specific anchor — avoids claiming any
         // JSON that happens to have a `services` array.
         if (!json.has("schemaVersion")) return null
         val out = mutableListOf<VaultEntryPlaintext>()
+        val before = skipped.size
         for (i in 0 until services.length()) {
             val svc = services.optJSONObject(i) ?: continue
-            val secret = svc.optString("secret").takeIf { it.isNotBlank() } ?: continue
             val otp = svc.optJSONObject("otp") ?: JSONObject()
-            val issuer = otp.optString("issuer").ifBlank { svc.optString("name") }.ifBlank { "Unknown" }
-            val account = otp.optString("account").ifBlank { svc.optString("name") }.ifBlank { issuer }
+            val issuer = otp.text("issuer").ifEmpty { svc.text("name") }.ifEmpty { "Unknown" }
+            // Older exports have no tokenType; those are all TOTP.
+            val tokenType = otp.text("tokenType").ifEmpty { "TOTP" }.uppercase()
+            if (tokenType != "TOTP") {
+                skipped.add(unsupportedType(issuer, otp.text("account"), tokenType))
+                continue
+            }
             out.add(
                 VaultEntryPlaintext(
                     issuer = issuer,
-                    accountName = account,
-                    secret = secret.uppercase(),
-                    algorithm = otp.optString("algorithm", "SHA1").uppercase(),
-                    digits = otp.optInt("digits", 6),
-                    period = otp.optInt("period", 30),
+                    accountName = otp.text("account").ifEmpty { svc.text("name") }.ifEmpty { issuer },
+                    // Without a secret the account is still returned, so that validation reports it.
+                    secret = svc.text("secret").uppercase(),
+                    algorithm = otp.text("algorithm").ifEmpty { "SHA1" }.uppercase(),
+                    digits = EntryValidation.wholeNumber(otp, "digits", 6),
+                    period = EntryValidation.wholeNumber(otp, "period", 30),
                     // 2FAS icons are usually brand-id references (objects we
                     // can't resolve to bytes); only a rare embedded custom
                     // image string yields a data URL here.
@@ -203,7 +239,7 @@ internal object ExternalImports {
                 ),
             )
         }
-        return out.takeIf { it.isNotEmpty() }
+        return out.takeIf { it.isNotEmpty() || skipped.size > before }
     }
 
     // --- Minimal protobuf reader -----------------------------------------

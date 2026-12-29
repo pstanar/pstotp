@@ -12,6 +12,13 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // The account rules are shared with the web client, and tested with the same vectors.
+    sourceSets {
+        getByName("test") {
+            resources.directories.add("../../web/src/tests/vectors")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -72,8 +72,8 @@ class EntryValidationTest {
     @Test
     fun `a period of zero or less is rejected`() {
         // period 0 divides by zero when the code is generated.
-        assertEquals("Period must be a positive number", rejection(entry(period = 0)))
-        assertEquals("Period must be a positive number", rejection(entry(period = -30)))
+        assertEquals("Period must be between 1 and 86400 seconds", rejection(entry(period = 0)))
+        assertEquals("Period must be between 1 and 86400 seconds", rejection(entry(period = -30)))
     }
 
     @Test
@@ -109,25 +109,17 @@ class EntryValidationTest {
         assertThrows(IllegalArgumentException::class.java) { EntryValidation.parseWholeNumber("99999999999", 30, "Period") }
     }
 
-    // --- validatedImport ---
+    // --- partition ---
 
     @Test
-    fun `an import with one bad account fails as a whole and names it`() {
-        val good = entry()
+    fun `an import is split into the usable accounts, normalised, and the ones left out`() {
+        val good = entry(secret = "jbswy3dpehpk3pxp")
         val bad = entry(secret = "nope!").copy(issuer = "GitHub", accountName = "bob")
+        val earlier = SkippedEntry("Link 1", "Not an otpauth link")
 
-        val error = assertThrows(IllegalArgumentException::class.java) {
-            EntryValidation.validatedImport(listOf(good, bad))
-        }
+        val result = EntryValidation.partition(listOf(good, bad), listOf(earlier))
 
-        assertEquals("GitHub / bob: Secret key is not valid Base32", error.message)
-    }
-
-    @Test
-    fun `an import of good accounts is returned normalised`() {
-        val result = EntryValidation.validatedImport(listOf(entry(secret = "jbswy3dpehpk3pxp"), entry(period = 60)))
-
-        assertEquals(listOf("JBSWY3DPEHPK3PXP", "JBSWY3DPEHPK3PXP"), result.map { it.secret })
-        assertEquals(listOf(30, 60), result.map { it.period })
+        assertEquals(listOf("JBSWY3DPEHPK3PXP"), result.valid.map { it.secret })
+        assertEquals(listOf(earlier, SkippedEntry("GitHub / bob", "Secret key is not valid Base32")), result.skipped)
     }
 }

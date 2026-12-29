@@ -24,6 +24,7 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.model.EntryOrdering
 import io.github.pstanar.pstotp.core.model.ImportAction
 import io.github.pstanar.pstotp.core.model.ImportCandidate
+import io.github.pstanar.pstotp.core.model.SkippedEntry
 import io.github.pstanar.pstotp.core.model.LayoutMode
 import io.github.pstanar.pstotp.core.model.LibraryIcon
 import io.github.pstanar.pstotp.core.model.LockTimeout
@@ -505,6 +506,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _libraryIcons.value = emptyList()
         _recoveryCodesToSave.value = emptyList()
         _importCandidates.value = null
+        _importSkipped.value = emptyList()
         iconLibraryHydrated = false
     }
 
@@ -769,6 +771,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _importCandidates = MutableStateFlow<List<ImportCandidate>?>(null)
     val importCandidates: StateFlow<List<ImportCandidate>?> = _importCandidates.asStateFlow()
 
+    /** The accounts the pending import leaves out. */
+    private val _importSkipped = MutableStateFlow<List<SkippedEntry>>(emptyList())
+    val importSkipped: StateFlow<List<SkippedEntry>> = _importSkipped.asStateFlow()
+
     /** (done, total) when downloading URL icons during import, or null when not active. */
     private val _iconProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     val iconProgress: StateFlow<Pair<Int, Int>?> = _iconProgress.asStateFlow()
@@ -799,23 +805,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun prepareImport(content: String, password: String? = null) {
         viewModelScope.launch {
             try {
-                val parsed = if (password != null) {
+                val result = if (password != null) {
                     VaultExport.importEncrypted(content, password)
                 } else {
-                    when (val result = VaultExport.importAutoDetect(content)) {
-                        is VaultExport.ImportResult.Success -> result.entries
-                        is VaultExport.ImportResult.NeedsPassword -> {
-                            _error.value = "NEEDS_PASSWORD"
-                            return@launch
-                        }
-                        is VaultExport.ImportResult.Error -> {
-                            _error.value = result.message
-                            return@launch
-                        }
+                    VaultExport.importAutoDetect(content)
+                }
+                val parsed = when (result) {
+                    is VaultExport.ImportResult.Success -> result
+                    is VaultExport.ImportResult.NeedsPassword -> {
+                        _error.value = "NEEDS_PASSWORD"
+                        return@launch
+                    }
+                    is VaultExport.ImportResult.Error -> {
+                        _error.value = result.message
+                        return@launch
                     }
                 }
 
-                val resolved = resolveIcons(parsed)
+                val resolved = resolveIcons(parsed.entries)
+                _importSkipped.showIfUnlocked(parsed.skipped)
                 _importCandidates.showIfUnlocked(ImportCandidate.buildCandidates(resolved, _entries.value))
             } catch (e: Exception) {
                 _error.value = "Import failed: ${e.message}"
