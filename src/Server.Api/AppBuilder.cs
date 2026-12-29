@@ -212,6 +212,11 @@ public static class AppBuilder
                         {
                             context.Fail("JWT missing or has malformed sub/device_id claim");
                         }
+                        else if (context.Principal?.FindFirst(Application.SharedConstants.TokenVersionClaim)?.Value
+                            != Application.SharedConstants.TokenVersion)
+                        {
+                            context.Fail("JWT is from another server version");
+                        }
                         return Task.CompletedTask;
                     },
                 };

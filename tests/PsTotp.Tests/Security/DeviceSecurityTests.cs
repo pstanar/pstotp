@@ -79,6 +79,7 @@ public class DeviceSecurityTests : IntegrationTestBase
         {
             loginSessionId = challenge.LoginSessionId,
             clientProof = proof,
+            deviceProof = LoginDeviceProof(challenge, differentKey),
         });
         completeResponse.EnsureSuccessStatusCode();
 

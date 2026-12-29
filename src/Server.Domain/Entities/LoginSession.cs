@@ -10,4 +10,6 @@ public class LoginSession
     public bool IsCompleted { get; set; }
     /// <summary>The device that asked for the challenge, as JSON. It is registered only once the proof succeeds.</summary>
     public string? DeviceJson { get; set; }
+    /// <summary>The server's private key of the device challenge, in PKCS#8.</summary>
+    public byte[]? DeviceChallengeKey { get; set; }
 }

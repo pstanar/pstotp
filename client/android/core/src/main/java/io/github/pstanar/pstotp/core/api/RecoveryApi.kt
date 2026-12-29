@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.api
 
 import io.github.pstanar.pstotp.core.model.api.DeviceDto
+import io.github.pstanar.pstotp.core.model.api.DeviceProof
 import io.github.pstanar.pstotp.core.model.api.Envelope
 import io.github.pstanar.pstotp.core.model.api.RecoveryDto
 import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
@@ -46,11 +47,13 @@ class RecoveryApi(private val client: ApiClient) {
         replacementDeviceId: String,
         deviceEnvelope: Envelope,
         rotatedRecovery: RecoveryDto,
+        deviceProof: DeviceProof?,
     ): org.json.JSONObject {
         val body = JSONObject().apply {
             put("replacementDeviceId", replacementDeviceId)
             put("deviceEnvelope", deviceEnvelope.toJson())
             put("rotatedRecovery", rotatedRecovery.toJson())
+            deviceProof?.let { put("deviceProof", it.toJson()) }
         }
         return client.postPublic("/recovery/session/$sessionId/complete", body) { it }
     }

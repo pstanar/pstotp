@@ -29,7 +29,7 @@ public class PasswordChangeAtomicityTests : IntegrationTestBase
             Convert.FromBase64String(c2!.Challenge.Nonce), Guid.Parse(c2.LoginSessionId));
         var loginOld = await Client.PostAsJsonAsync("/api/auth/login/complete", new
         {
-            loginSessionId = c2.LoginSessionId, clientProof = oldProof,
+            loginSessionId = c2.LoginSessionId, clientProof = oldProof, deviceProof = LoginDeviceProof(c2),
         }, cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.Unauthorized, loginOld.StatusCode);
 
@@ -41,7 +41,7 @@ public class PasswordChangeAtomicityTests : IntegrationTestBase
             Convert.FromBase64String(c3!.Challenge.Nonce), Guid.Parse(c3.LoginSessionId));
         var loginNew = await Client.PostAsJsonAsync("/api/auth/login/complete", new
         {
-            loginSessionId = c3.LoginSessionId, clientProof = newProof,
+            loginSessionId = c3.LoginSessionId, clientProof = newProof, deviceProof = LoginDeviceProof(c3),
         }, cancellationToken: TestContext.CancellationToken);
         Assert.AreEqual(HttpStatusCode.OK, loginNew.StatusCode);
 

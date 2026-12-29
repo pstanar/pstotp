@@ -16,4 +16,6 @@ public class WebAuthnCeremony
     public DateTime CreatedAt { get; set; }
     public DateTime ExpiresAt { get; set; }
     public bool IsCompleted { get; set; }
+    /// <summary>The server's private key of the device challenge, in PKCS#8.</summary>
+    public byte[]? DeviceChallengeKey { get; set; }
 }

@@ -34,7 +34,14 @@ public static class DeviceKey
     public static string? Hash(string? base64) =>
         TryDecode(base64, out var point) ? Convert.ToHexStringLower(SHA256.HashData(point)) : null;
 
-    private static ECDiffieHellman Import(ReadOnlySpan<byte> point) => ECDiffieHellman.Create(new ECParameters
+    /// <summary>The public half of a key, as a device sends it.</summary>
+    internal static byte[] Point(ECDiffieHellman key)
+    {
+        var q = key.ExportParameters(includePrivateParameters: false).Q;
+        return [0x04, .. q.X!, .. q.Y!];
+    }
+
+    internal static ECDiffieHellman Import(ReadOnlySpan<byte> point) => ECDiffieHellman.Create(new ECParameters
     {
         Curve = ECCurve.NamedCurves.nistP256,
         Q = new ECPoint

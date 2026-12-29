@@ -124,6 +124,9 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("varbinary(max)");
+
                     b.Property<string>("DeviceJson")
                         .HasColumnType("nvarchar(max)");
 
@@ -157,8 +160,14 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("varbinary(max)");
+
                     b.Property<Guid?>("DeviceId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("DeviceProven")
+                        .HasColumnType("bit");
 
                     b.Property<string>("Email")
                         .IsRequired()
@@ -233,6 +242,9 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("varbinary(max)");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2");
@@ -515,6 +527,9 @@ namespace PsTotp.Server.Infrastructure.SqlServer.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("varbinary(max)");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2");

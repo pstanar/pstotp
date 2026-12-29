@@ -1268,6 +1268,26 @@
           }
         }
       },
+      "DeviceProofDto": {
+        "required": [
+          "version",
+          "proof"
+        ],
+        "type": "object",
+        "properties": {
+          "version": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "proof": {
+            "type": "string"
+          }
+        }
+      },
       "EnvelopeDto": {
         "required": [
           "ciphertext",
@@ -1372,6 +1392,16 @@
           },
           "clientProof": {
             "type": "string"
+          },
+          "deviceProof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceProofDto"
+              }
+            ]
           }
         }
       },
@@ -1474,6 +1504,16 @@
           },
           "rotatedRecovery": {
             "$ref": "#/components/schemas/RecoveryDto"
+          },
+          "deviceProof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceProofDto"
+              }
+            ]
           }
         }
       },
@@ -1688,6 +1728,16 @@
           },
           "verificationCode": {
             "type": "string"
+          },
+          "deviceProof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceProofDto"
+              }
+            ]
           }
         }
       },
@@ -1735,6 +1785,16 @@
               },
               {
                 "$ref": "#/components/schemas/DeviceDto"
+              }
+            ]
+          },
+          "deviceProof": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceProofDto"
               }
             ]
           }

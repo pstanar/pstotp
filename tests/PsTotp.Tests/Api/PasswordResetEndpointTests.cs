@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Tests.Infrastructure;
 
@@ -172,6 +173,48 @@ public class PasswordResetEndpointTests : IntegrationTestBase
     }
 
     [TestMethod]
+    public async Task Every_Reset_Gets_A_Device_Challenge()
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+
+        Assert.IsNotNull(DeviceChallengeIn(await BeginPasswordResetAsync(email)), "an approved device");
+        Assert.IsNotNull(DeviceChallengeIn(await BeginPasswordResetAsync(email, NewDeviceKey())), "an unknown device");
+        Assert.IsNotNull(DeviceChallengeIn(await BeginPasswordResetAsync(NewEmail())), "an unknown email");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task The_Code_Alone_Gives_No_Envelope_And_No_Reset(bool wrongProof)
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+        var begin = await BeginPasswordResetAsync(email);
+
+        var body = await VerifyAsync(begin, wrongProof ? TestDeviceKeys.WrongProof : null);
+
+        Assert.IsTrue(body.GetProperty("verified").GetBoolean());
+        Assert.IsFalse(body.TryGetProperty("deviceEnvelope", out _));
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/complete",
+            PasswordResetBody(begin.GetProperty("resetSessionId").GetString()), TestContext.CancellationToken);
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest, "This browser is not an approved device of the account.");
+        await LoginTestUserAsync(email);
+    }
+
+    [TestMethod]
+    public async Task The_Code_With_The_Device_Proof_Gives_The_Envelope()
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+        var begin = await BeginPasswordResetAsync(email);
+
+        var body = await VerifyAsync(begin, ResetDeviceProof(begin));
+
+        Assert.AreEqual(JsonValueKind.Object, body.GetProperty("deviceEnvelope").ValueKind);
+    }
+
+    [TestMethod]
     public async Task CompleteReset_Rejects_Unverified_Session()
     {
         var email = $"reset-{Guid.NewGuid():N}@example.com";
@@ -183,6 +226,15 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         // Try to complete without verifying code
         var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId));
         Assert.AreEqual(HttpStatusCode.BadRequest, completeResp.StatusCode);
+    }
+
+    private async Task<JsonElement> VerifyAsync(JsonElement begin, DeviceProofDto? deviceProof)
+    {
+        var resetSessionId = begin.GetProperty("resetSessionId").GetString();
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
+            new { resetSessionId, verificationCode = await GetResetCodeAsync(resetSessionId), deviceProof }, TestContext.CancellationToken);
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
     }
 
     private async Task<List<Guid>> ActiveEnvelopesAsync(Guid userId)

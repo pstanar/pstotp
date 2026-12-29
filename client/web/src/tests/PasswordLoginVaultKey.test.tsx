@@ -24,16 +24,17 @@ vi.mock("@/lib/device-key-store", () => ({
 vi.mock("@/features/vault/api/vault-api", () => ({ fetchVault: async () => ({ entries: [] }) }));
 vi.mock("@/features/devices/api/devices-api", () => ({ updateSelfEnvelope: async () => {} }));
 vi.mock("@/features/auth/api/auth-api", () => ({
-  requestLoginChallenge: async () => ({ loginSessionId: SESSION_ID, challenge: { nonce: btoa("0123456789abcdef"), kdf: KDF } }),
+  requestLoginChallenge: async () => ({ loginSessionId: SESSION_ID, challenge: { nonce: btoa("0123456789abcdef"), kdf: KDF }, deviceChallenge: DEVICE_CHALLENGE }),
   completeLogin: mocks.completeLogin,
 }));
 
 vi.mock("@simplewebauthn/browser", () => ({ startAuthentication: async () => ({}) }));
 vi.mock("@/features/webauthn/api/webauthn-api", () => ({
-  beginAssertion: async () => ({ ceremonyId: "c", publicKeyOptions: {} }),
+  beginAssertion: async () => ({ ceremonyId: SESSION_ID, publicKeyOptions: {}, deviceChallenge: DEVICE_CHALLENGE }),
   completeAssertion: mocks.completeAssertion,
 }));
 
+import { DEVICE_CHALLENGE } from "./device-challenge";
 import { LoginForm } from "@/features/auth/components/login-form";
 import { apiClient } from "@/lib/api-client";
 import { useAuthStore } from "@/stores/useAuthStore";

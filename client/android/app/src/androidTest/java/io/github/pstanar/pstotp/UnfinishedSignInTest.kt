@@ -243,7 +243,7 @@ class UnfinishedSignInTest {
         assertTrue("expected no sync, got $synced", synced is SyncResult.NotConnected)
     }
 
-    private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
+    private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it, null) }
 
     private suspend fun passkeyUnlock(password: String, waiting: PasskeyLoginResult.NeedPassword) =
         session.begin().use { auth.passkeyUnlockWithPassword(url, EMAIL, password, waiting.signIn, it) }

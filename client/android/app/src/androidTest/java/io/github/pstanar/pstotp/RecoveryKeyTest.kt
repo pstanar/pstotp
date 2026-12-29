@@ -219,7 +219,7 @@ class RecoveryKeyTest {
 
     private suspend fun recover() = session.begin().use { ticket ->
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
-        auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ticket)
+        auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ticket, null)
     }
 
     private companion object {

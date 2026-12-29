@@ -69,16 +69,16 @@ Raw passwords never leave the client. Login is a HMAC-over-server-nonce
 proof.
 
 ```
-POST /api/auth/login                   request:  { email, device: { deviceName, platform, clientType, devicePublicKey? } }
-                                       response: { loginSessionId, challenge: { nonce, kdf: { algorithm, memoryKb, iterations, parallelism, salt } } }
+POST /api/auth/login                   request:  { email, device: { deviceName, platform, clientType, devicePublicKey } }
+                                       response: { loginSessionId, challenge: { nonce, kdf: { algorithm, memoryMb, iterations, parallelism, salt } }, deviceChallenge }
 
-POST /api/auth/login/complete          request:  { loginSessionId, proof (HMAC), clientProofV2? }
+POST /api/auth/login/complete          request:  { loginSessionId, clientProof (HMAC), deviceProof }
                                        response: one of the shapes below
 ```
 
 The client derives the password KEK from `password + salt` using
 Argon2id with the returned KDF parameters, then HMACs the challenge
-nonce with the KEK to produce `proof`. The server re-runs the same
+nonce with the KEK to produce `clientProof`. The server re-runs the same
 HMAC against its stored verifier and compares.
 
 **Complete's response shape depends on the device's state:**
@@ -97,6 +97,35 @@ HMAC against its stored verifier and compares.
   the same account must approve via
   `POST /api/devices/{deviceId}/approve`. Until then every endpoint
   that needs a sign-in answers 403.
+
+### Proof of the device key
+
+A device's P-256 public key is its identity, and it isn't secret. Password sign-in, passkey sign-in, password reset
+and recovery therefore also require proof that the client holds the private key:
+
+| Flow | `deviceChallenge` comes from | `deviceProof` goes to | Purpose | Session ID |
+|---|---|---|---|---|
+| Password sign-in | `auth/login` | `auth/login/complete` | `login` | `loginSessionId` |
+| Passkey sign-in | `webauthn/assert/begin` | `webauthn/assert/complete` | `passkey` | `ceremonyId` |
+| Password reset | `auth/password/reset/begin` | `auth/password/reset/verify` | `password-reset` | `resetSessionId` |
+| Recovery | `recovery/session/{id}/material`, once `ready` | `recovery/session/{id}/complete` | `recovery` | the session's ID |
+
+`deviceChallenge` is `{ version: 1, publicKey }` with a P-256 public key made for that session. `deviceProof` is
+`{ version: 1, proof }`, in base64:
+
+```
+key   = HKDF-SHA256(ECDH(device private key, challenge public key), salt = empty, info = "device-proof-v1", 32 bytes)
+proof = HMAC-SHA256(key, purpose || 0x00 || session ID || challenge public key || device public key)
+```
+
+The purpose is ASCII. The session ID is its 16 bytes in .NET's `Guid.ToByteArray()` order, as in the password proof.
+Both public keys are 65-byte uncompressed points. `client/web/src/tests/vectors/device-identity-vectors.json` has test
+vectors.
+
+A sign-in or recovery without `deviceProof` gets a 400 that asks to update the app, and one with a wrong proof a 403. In a
+password reset, `verify` still accepts the code but returns no `deviceEnvelope`, and `complete` answers 400.
+
+Access tokens from a server without these proofs get a 401 after the upgrade. Refresh as usual.
 
 ### Token refresh and logout
 
@@ -138,7 +167,7 @@ Two distinct flows, often confused:
 ```
 Password reset:
   POST /api/auth/password/reset/begin      (email + device)
-  POST /api/auth/password/reset/verify     (code)
+  POST /api/auth/password/reset/verify     (code + deviceProof)
   POST /api/auth/password/reset/complete   (new verifier + password and recovery envelopes)
 
   A reset can only be completed on the device named in `begin`, which must be an approved device of the account.
@@ -149,7 +178,7 @@ Password reset:
 Recovery:
   POST /api/recovery/codes/redeem          (email + code + verifierProof)
   POST /api/recovery/session/{id}/material (fetches recovery envelope once the hold has elapsed)
-  POST /api/recovery/session/{id}/complete (rotates recovery codes, installs new device envelope)
+  POST /api/recovery/session/{id}/complete (deviceProof; rotates recovery codes, installs new device envelope)
 
   While a recovery is active, `redeem` with the code that started it resumes it: the answer has a new
   recoverySessionId with the same release time, the earlier ID stops working, and a passkey step-up has to be
@@ -157,6 +186,8 @@ Recovery:
 
   When the recovery envelope is outdated (see `recoveryOutdated` above), `redeem` answers 409 to anyone who proves the
   password, and spends no code. `material` answers 409 too, and works again once the envelope is renewed.
+
+  `material` also answers 409 to a device other than the one that first got it. Redeem the code again to continue there.
 ```
 
 See `docs/RECOVERY.md` for the operator-facing view and

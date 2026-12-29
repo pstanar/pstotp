@@ -36,6 +36,7 @@ vi.mock("@/features/recovery/api/recovery-api", () => ({
   completeRecovery: mocks.complete,
 }));
 
+import { DEVICE_CHALLENGE } from "./device-challenge";
 import { RecoveryPage } from "@/features/recovery/components/recovery-page";
 import { loadPendingRecovery, savePendingRecovery } from "@/features/recovery/utils/pending-recovery";
 import { ApiError } from "@/lib/api-client";
@@ -54,7 +55,7 @@ const pending = { status: "pending", releaseEarliestAt: RELEASE };
 async function ready() {
   const authKey = await derivePasswordAuthKey(PASSWORD, fromBase64(KDF.salt), KDF);
   const { ciphertext, nonce } = await aesGcmEncrypt(await deriveRecoveryUnlockKey(authKey), generateVaultKey());
-  return { status: "ready", replacementDeviceId: "d", recoveryEnvelope: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce), version: 1 } };
+  return { status: "ready", replacementDeviceId: "d", deviceChallenge: DEVICE_CHALLENGE, recoveryEnvelope: { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce), version: 1 } };
 }
 
 /** Everything in localStorage, keys and values. */

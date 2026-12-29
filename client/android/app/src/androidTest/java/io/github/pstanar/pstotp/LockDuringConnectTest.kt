@@ -395,7 +395,7 @@ class LockDuringConnectTest {
         val envelope = RecoveryEnvelope.build(Argon2.hash(PASSWORD, salt), accountKey)
 
         auth.viewModelScope.finish {
-            repeat(2) { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) }
+            repeat(2) { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", null, ::adopted) }
         }
 
         assertEquals(1, requests.count { it == "/api/recovery/session/s/complete" })
@@ -550,7 +550,7 @@ class LockDuringConnectTest {
         events.clear()
         onMain {
             auth.passkeyLogin(
-                url, EMAIL, "c", "{}", ::adopted,
+                url, EMAIL, "c", "{}", null, ::adopted,
                 onSuccess = { events.add("success") },
                 onNeedPassword = { events.add("password") },
                 onComplete = { events.add("complete") },
@@ -568,7 +568,7 @@ class LockDuringConnectTest {
     private fun recover() {
         answer.countDown()
         val envelope = RecoveryEnvelope.build(runBlocking { Argon2.hash(PASSWORD, salt) }, accountKey)
-        onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", ::adopted) }
+        onMain { auth.completeRecovery(url, EMAIL, PASSWORD, "s", envelope, "d", null, ::adopted) }
     }
 
     private fun connect() = onMain {

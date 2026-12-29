@@ -22,6 +22,8 @@ data class RecoveryMaterialResponse(
     val recoveryEnvelope: Envelope?,
     val replacementDeviceId: String?,
     val releaseEarliestAt: String?,
+    /** Only when ready. Null from a server that is older than the device proofs. */
+    val deviceChallenge: DeviceChallenge?,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = RecoveryMaterialResponse(
@@ -29,6 +31,7 @@ data class RecoveryMaterialResponse(
             recoveryEnvelope = json.optJSONObject("recoveryEnvelope")?.let { Envelope.fromJson(it) },
             replacementDeviceId = json.optStringOrNull("replacementDeviceId"),
             releaseEarliestAt = json.optStringOrNull("releaseEarliestAt"),
+            deviceChallenge = json.optJSONObject("deviceChallenge")?.let { DeviceChallenge.fromJson(it) },
         )
     }
 }

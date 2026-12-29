@@ -43,7 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import io.github.pstanar.pstotp.core.api.ApiException
 import io.github.pstanar.pstotp.core.model.PendingRecovery
-import io.github.pstanar.pstotp.core.model.api.Envelope
+import io.github.pstanar.pstotp.core.model.api.RecoveryMaterialResponse
 import io.github.pstanar.pstotp.ui.components.PasswordField
 import io.github.pstanar.pstotp.ui.AuthViewModel
 import io.github.pstanar.pstotp.util.CredentialManagerHelper
@@ -97,22 +97,22 @@ fun RecoveryScreen(
     }
 
     /** Handle recovery material status — dispatches to the right step. */
-    suspend fun handleMaterialStatus(status: String, matReleaseTime: String?, matEnvelope: Envelope?, matDeviceId: String?) {
-        when (status) {
+    suspend fun handleMaterial(material: RecoveryMaterialResponse) {
+        when (material.status) {
             "ready" -> {
                 step = 3
                 // An error comes back through authViewModel.error, observed above
                 authViewModel.completeRecovery(
                     serverUrl, email.trim(), password,
-                    sessionId!!, matEnvelope!!, matDeviceId!!,
+                    sessionId!!, material.recoveryEnvelope!!, material.replacementDeviceId!!, material.deviceChallenge,
                     onAdopted = onAdopted,
                 )
             }
             "pending" -> {
-                releaseTime = matReleaseTime
+                releaseTime = material.releaseEarliestAt
                 hadPendingPhase = true
                 authViewModel.authService.savePendingRecovery(
-                    PendingRecovery(sessionId!!, serverUrl, email.trim(), matReleaseTime),
+                    PendingRecovery(sessionId!!, serverUrl, email.trim(), material.releaseEarliestAt),
                 )
                 step = 2
             }
@@ -120,7 +120,7 @@ fun RecoveryScreen(
                 step = 4 // WebAuthn step-up
             }
             else -> {
-                error = "Unexpected status: $status"
+                error = "Unexpected status: ${material.status}"
                 step = 0
             }
         }
@@ -139,7 +139,7 @@ fun RecoveryScreen(
                 // Retry material fetch
                 step = 1
                 val material = authViewModel.authService.getRecoveryMaterial(serverUrl, sessionId!!)
-                handleMaterialStatus(material.status, material.releaseEarliestAt, material.recoveryEnvelope, material.replacementDeviceId)
+                handleMaterial(material)
             } catch (e: PasskeyCancelledException) {
                 step = 0
                 error = "WebAuthn verification cancelled. You can try again."
@@ -226,7 +226,7 @@ fun RecoveryScreen(
                                         serverUrl, result.recoverySessionId,
                                     )
 
-                                    handleMaterialStatus(material.status, material.releaseEarliestAt, material.recoveryEnvelope, material.replacementDeviceId)
+                                    handleMaterial(material)
                                 } catch (e: Exception) {
                                     error = e.message ?: "Recovery failed"
                                     step = 0
@@ -287,7 +287,7 @@ fun RecoveryScreen(
                                     val material = authViewModel.authService.getRecoveryMaterial(
                                         serverUrl, sessionId!!,
                                     )
-                                    handleMaterialStatus(material.status, material.releaseEarliestAt, material.recoveryEnvelope, material.replacementDeviceId)
+                                    handleMaterial(material)
                                 } catch (e: ApiException) {
                                     // The server no longer knows this session (it expired, or was cancelled): there is
                                     // nothing to resume, so forget it and let the user start again.

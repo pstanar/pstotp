@@ -3,6 +3,7 @@ import type {
   RecoveryRedeemResponse,
   RecoveryMaterialResponse,
   DeviceDto,
+  DeviceProof,
   Envelope,
   RecoveryDto,
 } from "@/types/api-types";
@@ -34,11 +35,13 @@ export function completeRecovery(
   replacementDeviceId: string,
   deviceEnvelope: Envelope,
   rotatedRecovery: RecoveryDto,
+  deviceProof: DeviceProof,
 ): Promise<{ userId: string; forcePasswordReset?: boolean }> {
   return apiClient.post(`/recovery/session/${sessionId}/complete`, {
     replacementDeviceId,
     deviceEnvelope,
     rotatedRecovery,
+    deviceProof,
   });
 }
 

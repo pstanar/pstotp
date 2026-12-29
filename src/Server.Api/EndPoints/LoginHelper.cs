@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
+using PsTotp.Server.Application.Services;
 using PsTotp.Server.Domain.Entities;
 using PsTotp.Server.Infrastructure.Data;
 
@@ -14,6 +15,19 @@ public static class LoginHelper
 {
     public static bool IsWebClient(string? clientType) =>
         string.Equals(clientType, AuthConstants.WebClientType, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Answers a sign-in whose password or passkey was right but whose device proof wasn't. It also saves the caller's
+    /// changes, which use up the challenge.
+    /// </summary>
+    public static async Task<IResult> RefuseUnprovenDeviceAsync(AppDbContext db, IAuditService audit, HttpContext httpContext, User user)
+    {
+        audit.LogEvent(AuditEvents.LoginFailed, user.Id,
+            eventData: new { user.Email, Reason = "device_proof" },
+            ipAddress: httpContext.Connection.RemoteIpAddress?.ToString());
+        await db.SaveChangesAsync();
+        return Results.Json(new { Error = AuthConstants.ErrorDeviceNotProven }, statusCode: 403);
+    }
 
     /// <summary>The account's device with this public key, unless it was revoked.</summary>
     public static async Task<Device?> FindActiveDeviceAsync(AppDbContext db, Guid userId, string? devicePublicKey) =>

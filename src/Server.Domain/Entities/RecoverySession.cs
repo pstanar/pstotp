@@ -13,6 +13,8 @@ public class RecoverySession
     public DateTime? CompletedAt { get; set; }
     public DateTime? CancelledAt { get; set; }
     public Guid? ReplacementDeviceId { get; set; }
+    /// <summary>The server's private key of the device challenge, in PKCS#8.</summary>
+    public byte[]? DeviceChallengeKey { get; set; }
 
     public User User { get; set; } = null!;
 }

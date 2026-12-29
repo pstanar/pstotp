@@ -17,14 +17,17 @@ public sealed record WebAuthnAssertBeginRequest(
     string? Email,
     Guid? RecoverySessionId);
 
+/// <param name="DeviceChallenge">Null for the passkey step of a recovery, which signs no device in.</param>
 public sealed record WebAuthnAssertBeginResponse(
     Guid CeremonyId,
-    JsonElement PublicKeyOptions);
+    JsonElement PublicKeyOptions,
+    DeviceChallengeDto? DeviceChallenge);
 
 public sealed record WebAuthnAssertCompleteRequest(
     Guid CeremonyId,
     JsonElement AssertionResponse,
-    DeviceDto? Device);
+    DeviceDto? Device,
+    DeviceProofDto? DeviceProof = null);
 
 // Management
 public sealed record WebAuthnCredentialDto(

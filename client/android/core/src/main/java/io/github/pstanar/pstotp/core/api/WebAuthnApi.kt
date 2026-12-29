@@ -1,6 +1,7 @@
 package io.github.pstanar.pstotp.core.api
 
 import io.github.pstanar.pstotp.core.model.api.DeviceDto
+import io.github.pstanar.pstotp.core.model.api.DeviceProof
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.model.api.WebAuthnBeginResponse
 import io.github.pstanar.pstotp.core.model.api.WebAuthnCredentialInfo
@@ -44,11 +45,13 @@ class WebAuthnApi(private val client: ApiClient) {
         ceremonyId: String,
         assertionResponseJson: String,
         device: DeviceDto,
+        deviceProof: DeviceProof?,
     ): LoginCompleteResponse {
         val body = JSONObject().apply {
             put("ceremonyId", ceremonyId)
             put("assertionResponse", JSONObject(assertionResponseJson))
             put("device", device.toJson())
+            deviceProof?.let { put("deviceProof", it.toJson()) }
         }
         return client.postPublic("/webauthn/assert/complete", body) { LoginCompleteResponse.fromJson(it) }
     }

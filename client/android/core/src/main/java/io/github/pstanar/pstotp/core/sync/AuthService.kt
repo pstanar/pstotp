@@ -4,6 +4,7 @@ import io.github.pstanar.pstotp.core.api.AuthApi
 import io.github.pstanar.pstotp.core.api.ApiClient
 import io.github.pstanar.pstotp.core.crypto.Argon2
 import io.github.pstanar.pstotp.core.crypto.ClientProof
+import io.github.pstanar.pstotp.core.crypto.DeviceProofs
 import io.github.pstanar.pstotp.core.crypto.Ecdh
 import io.github.pstanar.pstotp.core.crypto.EnvelopeHelper
 import io.github.pstanar.pstotp.core.crypto.LocalKdf
@@ -19,7 +20,9 @@ import io.github.pstanar.pstotp.core.db.SettingsKeys
 import io.github.pstanar.pstotp.core.crypto.KeyDerivation
 import io.github.pstanar.pstotp.core.api.RecoveryApi
 import io.github.pstanar.pstotp.core.api.WebAuthnApi
+import io.github.pstanar.pstotp.core.model.api.DeviceChallenge
 import io.github.pstanar.pstotp.core.model.api.DeviceDto
+import io.github.pstanar.pstotp.core.model.api.DeviceProof
 import io.github.pstanar.pstotp.core.model.api.LoginCompleteResponse
 import io.github.pstanar.pstotp.core.model.api.LoginEnvelopes
 import io.github.pstanar.pstotp.core.model.api.Envelope
@@ -249,7 +252,10 @@ class AuthService(
         val proofB64 = Base64.getEncoder().encodeToString(proof)
 
         // Step 4: Complete login
-        val result = server.completeLogin(challenge.loginSessionId, proofB64)
+        val result = server.completeLogin(
+            challenge.loginSessionId, proofB64,
+            deviceProof(ecdhKeyPair, challenge.deviceChallenge, DeviceProofs.LOGIN, challenge.loginSessionId),
+        )
 
         // Step 5: Handle device status. A pending sign-in stores nothing: with the new account's session and
         // this device's own vault key, the next sync or new recovery codes would damage the account.
@@ -294,6 +300,7 @@ class AuthService(
      * @param email User's email (used to persist settings)
      * @param assertionResponseJson JSON from Credential Manager getPasskey()
      * @param ticket As in [login], except that it may come from a locked vault, which is then unlocked
+     * @param deviceChallenge From [beginPasskeyLogin]
      * @return PasskeyLoginResult with the outcome
      */
     suspend fun passkeyLogin(
@@ -302,13 +309,17 @@ class AuthService(
         assertionResponseJson: String,
         ceremonyId: String,
         ticket: VaultSession.Ticket,
+        deviceChallenge: DeviceChallenge?,
     ): PasskeyLoginResult {
         val server = apiClient.withoutSession(serverUrl)
 
         val ecdhKeyPair = loadOrGenerateEcdhKeyPair()
         val device = deviceDto(ecdhKeyPair)
 
-        val result = WebAuthnApi(server).completeAssertionForLogin(ceremonyId, assertionResponseJson, device)
+        val result = WebAuthnApi(server).completeAssertionForLogin(
+            ceremonyId, assertionResponseJson, device,
+            deviceProof(ecdhKeyPair, deviceChallenge, DeviceProofs.PASSKEY, ceremonyId),
+        )
 
         // Device pending — needs approval from an existing device
         if (result.device.status == "pending") {
@@ -622,6 +633,7 @@ class AuthService(
      * When it returns, the new recovery codes are in [UnsavedRecoveryCodes].
      *
      * @param ticket What is stored under its key moves to the account's key
+     * @param deviceChallenge From [getRecoveryMaterial]
      * @throws AccountKeyMismatchException if the vault can't move. The recovery is not completed.
      */
     suspend fun completeRecovery(
@@ -632,6 +644,7 @@ class AuthService(
         recoveryEnvelope: Envelope,
         replacementDeviceId: String,
         ticket: VaultSession.Ticket,
+        deviceChallenge: DeviceChallenge?,
     ) {
         val server = apiClient.withoutSession(serverUrl)
 
@@ -660,9 +673,11 @@ class AuthService(
             val deviceEnvelopeParts = Ecdh.packDeviceEnvelope(vaultKey, ecdhKeyPair.public)
             val deviceEnvelope = Envelope(deviceEnvelopeParts.ciphertext, deviceEnvelopeParts.nonce)
 
+            val deviceProof = deviceProof(ecdhKeyPair, deviceChallenge, DeviceProofs.RECOVERY, sessionId)
+
             moveToAccount(ticket, vaultKey) {
                 val response = RecoveryApi(server)
-                    .completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery)
+                    .completeRecovery(sessionId, replacementDeviceId, deviceEnvelope, rotatedRecovery, deviceProof)
                 // The server no longer knows the session, so there is nothing left to resume.
                 clearPendingRecovery()
                 adoptAccount(
@@ -804,6 +819,14 @@ class AuthService(
     /** This device, as the server knows it. */
     private fun deviceDto(keyPair: KeyPair): DeviceDto =
         DeviceDto.android(Base64.getEncoder().encodeToString(Ecdh.exportPublicKey(keyPair.public)))
+
+    /** Null if the server sent no [challenge]: it is older than the proofs and doesn't ask for one. */
+    private fun deviceProof(
+        keyPair: KeyPair,
+        challenge: DeviceChallenge?,
+        purpose: String,
+        sessionId: String,
+    ): DeviceProof? = challenge?.let { DeviceProofs.compute(keyPair, it, purpose, sessionId) }
 
     private fun persistEcdhKeyPair(keyPair: KeyPair) {
         val pubBytes = Ecdh.exportPublicKey(keyPair.public)

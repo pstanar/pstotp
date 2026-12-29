@@ -60,6 +60,7 @@ public class AuditLogWrittenTests : IntegrationTestBase
         {
             loginSessionId = challenge!.LoginSessionId,
             clientProof = wrongProof,
+            deviceProof = LoginDeviceProof(challenge),
         }, cancellationToken: TestContext.CancellationToken);
 
         Assert.AreEqual(HttpStatusCode.Unauthorized, completeResponse.StatusCode);

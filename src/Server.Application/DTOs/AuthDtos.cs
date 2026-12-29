@@ -34,15 +34,21 @@ public sealed record RegisterRequest(
     EnvelopeDto DeviceEnvelope,
     RecoveryDto Recovery);
 
+// --- Proof of the device key, see DeviceProof ---
+
+public sealed record DeviceChallengeDto(int Version, string PublicKey);
+
+public sealed record DeviceProofDto(int Version, string Proof);
+
 // --- Login ---
 
 public sealed record LoginRequest(string Email, DeviceDto Device);
 
-public sealed record LoginChallengeResponse(Guid LoginSessionId, LoginChallenge Challenge);
+public sealed record LoginChallengeResponse(Guid LoginSessionId, LoginChallenge Challenge, DeviceChallengeDto DeviceChallenge);
 
 public sealed record LoginChallenge(string Nonce, KdfConfigDto Kdf);
 
-public sealed record LoginCompleteRequest(Guid LoginSessionId, string ClientProof);
+public sealed record LoginCompleteRequest(Guid LoginSessionId, string ClientProof, DeviceProofDto? DeviceProof = null);
 
 public sealed record LoginDeviceInfo(Guid DeviceId, string Status, bool PersistentKeyAllowed);
 
@@ -86,9 +92,10 @@ public sealed record LoginCompleteResponse(
 
 public sealed record BeginPasswordResetRequest(string Email, DeviceDto? Device);
 
-public sealed record BeginPasswordResetResponse(Guid ResetSessionId, bool CodeSent, string? VerificationCode);
+public sealed record BeginPasswordResetResponse(
+    Guid ResetSessionId, bool CodeSent, string? VerificationCode, DeviceChallengeDto DeviceChallenge);
 
-public sealed record VerifyPasswordResetCodeRequest(Guid ResetSessionId, string VerificationCode);
+public sealed record VerifyPasswordResetCodeRequest(Guid ResetSessionId, string VerificationCode, DeviceProofDto? DeviceProof = null);
 
 public sealed record VerifyPasswordResetCodeResponse(bool Verified, KdfConfigDto? Kdf, EnvelopeDto? DeviceEnvelope);
 

@@ -11,6 +11,7 @@ import javax.crypto.spec.SecretKeySpec
  * - "vault-password-envelope-v1" → envelope encryption key
  * - "totp-vault-recovery-unlock-v1" → recovery unlock key
  * - "device-envelope-v1" → ECDH device envelope key
+ * - "device-proof-v1" → key of the device proof
  *
  * Must match the web client's hkdfDerive() — NO salt, context string as info.
  */

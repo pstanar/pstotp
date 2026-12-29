@@ -50,6 +50,7 @@ public static class PasswordResetEndpoints
 
         var code = RandomNumberGenerator.GetInt32(100000, 999999).ToString(CultureInfo.InvariantCulture);
 
+        var deviceChallengeKey = DeviceProof.NewKey();
         var session = new PasswordResetSession
         {
             Id = Guid.NewGuid(),
@@ -58,6 +59,7 @@ public static class PasswordResetEndpoints
             IsVerified = false,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddMinutes(15),
+            DeviceChallengeKey = deviceChallengeKey,
         };
 
         // Match device if provided (for device envelope on verify)
@@ -95,7 +97,8 @@ public static class PasswordResetEndpoints
             returnCode = code;
         }
 
-        return Results.Ok(new BeginPasswordResetResponse(session.Id, emailService.IsConfigured, returnCode));
+        return Results.Ok(new BeginPasswordResetResponse(
+            session.Id, emailService.IsConfigured, returnCode, DeviceProof.Challenge(deviceChallengeKey)));
     }
 
     public static async Task<IResult> VerifyPasswordResetCode(
@@ -118,10 +121,17 @@ public static class PasswordResetEndpoints
             return Results.BadRequest(new { Error = "Invalid verification code" });
         }
 
+        // The code shows who owns the email address, the proof that this is the device the reset was started on.
+        if (session.DeviceId.HasValue && request.DeviceProof is not null)
+        {
+            var deviceKey = await db.Devices.Where(d => d.Id == session.DeviceId).Select(d => d.DevicePublicKey).FirstOrDefaultAsync();
+            session.DeviceProven = DeviceProof.IsValid(
+                session.DeviceChallengeKey, deviceKey, DeviceProof.PasswordReset, session.Id, request.DeviceProof);
+        }
         session.IsVerified = true;
         await db.SaveChangesAsync();
 
-        // Return KDF config and device envelope if available
+        // Return KDF config, and the device envelope to a proven device
         var user = await db.Users.FindByEmailAsync(session.Email);
         if (user is null)
             return Results.Ok(new VerifyPasswordResetCodeResponse(true, null, null));
@@ -129,7 +139,7 @@ public static class PasswordResetEndpoints
         var kdfConfig = JsonSerializer.Deserialize<KdfConfigDto>(user.PasswordKdfConfig)!;
 
         EnvelopeDto? deviceEnvelope = null;
-        if (session.DeviceId.HasValue)
+        if (session.DeviceProven)
         {
             var envelope = await db.VaultKeyEnvelopes.FirstOrDefaultAsync(e =>
                 e.UserId == user.Id && e.DeviceId == session.DeviceId
@@ -167,10 +177,10 @@ public static class PasswordResetEndpoints
         if (user is null)
             return Results.BadRequest(new { Error = "Account not found" });
 
-        // The reset signs in the device it was started on, which must still be approved.
+        // The reset signs in the device it was started on, which must have proven its key and still be approved.
         var device = await db.Devices.FirstOrDefaultAsync(d =>
             d.Id == session.DeviceId && d.UserId == user.Id && d.Status == DeviceStatus.Approved);
-        if (device is null)
+        if (device is null || !session.DeviceProven)
             return Results.BadRequest(new { Error = "This browser is not an approved device of the account." });
 
         await using var transaction = await db.Database.BeginTransactionAsync();

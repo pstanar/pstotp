@@ -118,6 +118,9 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("BLOB");
+
                     b.Property<string>("DeviceJson")
                         .HasColumnType("TEXT");
 
@@ -151,8 +154,14 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("BLOB");
+
                     b.Property<Guid?>("DeviceId")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("DeviceProven")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Email")
                         .IsRequired()
@@ -227,6 +236,9 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("BLOB");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("TEXT");
@@ -509,6 +521,9 @@ namespace PsTotp.Server.Infrastructure.Sqlite.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("BLOB");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("TEXT");

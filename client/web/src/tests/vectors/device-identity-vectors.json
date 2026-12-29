@@ -1,0 +1,40 @@
+{
+  "proofs": [
+    {
+      "purpose": "login",
+      "sessionId": "01234567-89ab-cdef-fedc-ba9876543210",
+      "serverPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBNX/A1GlJHKCDIPP/SKlc59KzPOAOH8C01XuTLmHOTChRANCAAQxwHlxbmmyxSUCAzZHsxJ6/ya3GuFCtRik6LLVyHlc1YyBSDOrgzPDc4CD3VwxjAy/ZAspLJgnrP0QoWi4nTJf",
+      "serverPublic": "BDHAeXFuabLFJQIDNkezEnr/Jrca4UK1GKTostXIeVzVjIFIM6uDM8NzgIPdXDGMDL9kCyksmCes/RChaLidMl8=",
+      "devicePrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg64GTMnBaV4O9ZKQ9p6oqbbKEM1svgDM1EVusa3OWwDihRANCAATusLUZKIX/tJaJtieToRBoRp0Qhsz1W4OfMuvfuL5Xv631Y0RV3ZVctVCgBDHn4LUgWKWqkLB7bijhnmHcuvo/",
+      "devicePublic": "BO6wtRkohf+0lom2J5OhEGhGnRCGzPVbg58y69+4vle/rfVjRFXdlVy1UKAEMefgtSBYpaqQsHtuKOGeYdy6+j8=",
+      "proof": "mMHEyeP7z8IOXkys+wbZb22PunrQ5H3ekeG7nxv3pEQ="
+    },
+    {
+      "purpose": "passkey",
+      "sessionId": "a1b2c3d4-e5f6-4789-9abc-def012345678",
+      "serverPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg7IwUvoUSF3DAqwBLn2gJ9hi7ve/fI9TYt8XfUNZU7/ahRANCAARN+gB2YeocH903R78PontuIKbLAfBja7FLF9aDoZMERgTu1qI1krLgoQ0Snc1knO6xkK+4IdENP2K/zifJR1pQ",
+      "serverPublic": "BE36AHZh6hwf3TdHvw+ie24gpssB8GNrsUsX1oOhkwRGBO7WojWSsuChDRKdzWSc7rGQr7gh0Q0/Yr/OJ8lHWlA=",
+      "devicePrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgmPkfmVVM8ZqNCA6Ro3NHIcdznnfwErtDqhE5mj7mFemhRANCAATtOGPm7LL7UmtuvMpypP0zMrIQUSljyQmBdhyT3VquSnBAzMAhMsfKZ8qHiIM/8w9G3LziUHFHZIGkuCZiI5AZ",
+      "devicePublic": "BO04Y+bssvtSa268ynKk/TMyshBRKWPJCYF2HJPdWq5KcEDMwCEyx8pnyoeIgz/zD0bcvOJQcUdkgaS4JmIjkBk=",
+      "proof": "BoKC/odkrhPRl5uNYw09WNGy1mwVuow36cjO9lmHstY="
+    },
+    {
+      "purpose": "password-reset",
+      "sessionId": "0f1e2d3c-4b5a-4697-8879-6a5b4c3d2e1f",
+      "serverPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH1b0jKRiJwi5eF4MRBfSj1JaJCWbUh8IZ7fofS7rzKmhRANCAAQESG/Izv9ldGw+ZwgtTtoEfI7zmMLDl09FO5a/DurDsJ6psxAPMRuMW9bv/bZdr3VT40HlLFBBK0PnAgGpgCeg",
+      "serverPublic": "BARIb8jO/2V0bD5nCC1O2gR8jvOYwsOXT0U7lr8O6sOwnqmzEA8xG4xb1u/9tl2vdVPjQeUsUEErQ+cCAamAJ6A=",
+      "devicePrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFrmzhZ4QNFT3yir11rVefY7as+Ywqx93FdukQHEtu3ShRANCAATkWVtwojaT2NaTCSyuU7LQ9gyLIANsDEM0ArqI4J3yb5ZCq/RyVSA3Ewt1980hu+gEXnWb3iAVNP3CxXwGadJA",
+      "devicePublic": "BORZW3CiNpPY1pMJLK5TstD2DIsgA2wMQzQCuojgnfJvlkKr9HJVIDcTC3X3zSG76ARedZveIBU0/cLFfAZp0kA=",
+      "proof": "h7h/tku05V9iAjlAwPqAun6iP7twQvI7GsFQ/sCtkOw="
+    },
+    {
+      "purpose": "recovery",
+      "sessionId": "deadbeef-1234-4567-89ab-0123456789ab",
+      "serverPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgQHNPLJ3mZLaJ8yRags3tQrz3fnrzqsals0xpzk8gR5OhRANCAAS5AjUpaUrLtKVrY0GA4ftwJCCKJ7q9qYX4/onkpqy6BIlKvTCi6UU7BZKZtsEq2GOdXSwabiJd/duN1wmQN+wz",
+      "serverPublic": "BLkCNSlpSsu0pWtjQYDh+3AkIIonur2phfj+ieSmrLoEiUq9MKLpRTsFkpm2wSrYY51dLBpuIl39243XCZA37DM=",
+      "devicePrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgL9B+OMovlUbxpnHa35iu7mFSNZ8dF8TWkAzQV2BFhN6hRANCAASwVveB9CK3AA9huX+jEZQjLcD+OCqhc5kLRmxSKP5rs0Vi/bZnwLK+eSWUsISdvuiF2ohMjWDPdJlRB9lGa8Vr",
+      "devicePublic": "BLBW94H0IrcAD2G5f6MRlCMtwP44KqFzmQtGbFIo/muzRWL9tmfAsr55JZSwhJ2+6IXaiEyNYM90mVEH2UZrxWs=",
+      "proof": "uvkuoqPqpLXc20X9eE+v/4CAHbDy0V1Ylz2RAcmF1Tw="
+    }
+  ]
+}

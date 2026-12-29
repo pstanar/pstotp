@@ -120,6 +120,9 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("longblob");
+
                     b.Property<string>("DeviceJson")
                         .HasColumnType("longtext");
 
@@ -153,8 +156,14 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("longblob");
+
                     b.Property<Guid?>("DeviceId")
                         .HasColumnType("char(36)");
+
+                    b.Property<bool>("DeviceProven")
+                        .HasColumnType("tinyint(1)");
 
                     b.Property<string>("Email")
                         .IsRequired()
@@ -229,6 +238,9 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("longblob");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime(6)");
@@ -511,6 +523,9 @@ namespace PsTotp.Server.Infrastructure.MySql.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
+
+                    b.Property<byte[]>("DeviceChallengeKey")
+                        .HasColumnType("longblob");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime(6)");

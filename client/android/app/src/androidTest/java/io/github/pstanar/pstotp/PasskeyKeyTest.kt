@@ -226,7 +226,7 @@ class PasskeyKeyTest {
         for (issuer in ISSUERS) repository.addEntry(localKey, VaultEntryPlaintext(issuer, "me", "JBSWY3DPEHPK3PXP"))
     }
 
-    private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it) }
+    private suspend fun passkeyLogin() = session.begin().use { auth.passkeyLogin(url, EMAIL, "{}", "c", it, null) }
 
     private suspend fun finish(waiting: PasskeyLoginResult) = session.begin().use {
         auth.passkeyUnlockWithPassword(url, EMAIL, PASSWORD, (waiting as PasskeyLoginResult.NeedPassword).signIn, it)

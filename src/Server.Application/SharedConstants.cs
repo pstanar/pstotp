@@ -5,6 +5,11 @@ public static class SharedConstants
     // JWT claim type for device identity
     public const string DeviceIdClaim = "device_id";
 
+    // Which rules the sign-in behind an access token passed. Raise it to refuse the tokens of older servers; clients
+    // that are still signed in get a new one with their refresh token.
+    public const string TokenVersionClaim = "token_version";
+    public const string TokenVersion = "2";
+
     // JWT issuer/audience defaults (when not configured)
     public const string DefaultJwtIssuer = "pstotp";
     public const string DefaultJwtAudience = "pstotp";

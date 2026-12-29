@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using PsTotp.Server.Application.Crypto;
+using PsTotp.Server.Application.DTOs;
 
 namespace PsTotp.Tests.Infrastructure;
 
@@ -17,6 +19,18 @@ internal static class TestDeviceKeys
         Keys[publicKey] = key;
         return publicKey;
     }
+
+    /// <summary>The device's answer to a challenge; null without one.</summary>
+    public static DeviceProofDto? Prove(string publicKey, DeviceChallengeDto? challenge, string purpose, Guid sessionId)
+    {
+        if (challenge is null) return null;
+        var server = Convert.FromBase64String(challenge.PublicKey);
+        return new DeviceProofDto(1, Convert.ToBase64String(DeviceProof.Compute(
+            Get(publicKey), server, purpose, sessionId, server, Convert.FromBase64String(publicKey))));
+    }
+
+    /// <summary>Well-formed, but no key gives it.</summary>
+    public static readonly DeviceProofDto WrongProof = new(1, Convert.ToBase64String(new byte[32]));
 
     /// <summary>The key pair behind a public key from <see cref="New"/>.</summary>
     public static ECDiffieHellman Get(string publicKey) => Keys[publicKey];

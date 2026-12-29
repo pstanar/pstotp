@@ -7,7 +7,8 @@ namespace PsTotp.Server.Infrastructure.Data;
 
 /// <summary>
 /// Fills <see cref="Device.ActiveKeyHash"/> for devices from before it existed, in an upgraded database or a restored
-/// backup. Where an account has several active devices with the same key, one stays and the others are revoked.
+/// backup. Where an account has several active devices with the same key, one stays and the others are revoked. It also
+/// ends the sessions of pending devices.
 /// </summary>
 public static class DeviceKeyUpgrade
 {
@@ -18,6 +19,12 @@ public static class DeviceKeyUpgrade
         // A server from before the hash leaves it in place when it revokes a device, and that would block the key.
         await db.Devices.Where(d => d.Status == DeviceStatus.Revoked && d.ActiveKeyHash != null)
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.ActiveKeyHash, (string?)null));
+
+        // A pending device's session may be from before sign-ins had to prove the device key. Approving the device must not
+        // approve such a session with it. A pending device has nothing to lose: it signs in again to be approved. Its access
+        // token is refused by its version, see SharedConstants.TokenVersion.
+        var pending = db.Devices.Where(d => d.Status == DeviceStatus.Pending).Select(d => d.Id);
+        await db.RefreshTokens.Where(t => pending.Contains(t.DeviceId)).ExecuteDeleteAsync();
 
         var active = db.Devices.Where(d => d.Status != DeviceStatus.Revoked && d.DevicePublicKey != null);
         var unhashed = await active.Where(d => d.ActiveKeyHash == null)

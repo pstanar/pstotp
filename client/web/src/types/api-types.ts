@@ -12,12 +12,24 @@ export interface Envelope {
   version: number;
 }
 
+/** The server's half of a device proof, see lib/device-proof. */
+export interface DeviceChallenge {
+  version: number;
+  publicKey: string;
+}
+
+export interface DeviceProof {
+  version: number;
+  proof: string;
+}
+
 export interface LoginChallengeResponse {
   loginSessionId: string;
   challenge: {
     nonce: string;
     kdf: KdfConfig;
   };
+  deviceChallenge: DeviceChallenge;
 }
 
 export interface LoginCompleteResponse {
@@ -69,6 +81,8 @@ export interface RecoveryMaterialResponse {
   recoveryEnvelope?: Envelope;
   replacementDeviceId?: string;
   releaseEarliestAt?: string;
+  /** Only with the status "ready". */
+  deviceChallenge?: DeviceChallenge;
 }
 
 // --- Request DTOs ---

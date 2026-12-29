@@ -41,11 +41,11 @@ public class LoginEnumerationTests : IntegrationTestBase
     {
         var email = NewEmail();
         await RegisterTestUserAsync(email);
-        var key = Convert.ToBase64String(new byte[65]);
+        var key = NewDeviceKey();
         await LoginTestUserAsync(email, "phone", key);
         var before = await DeviceNamesAsync();
 
-        foreach (var (name, publicKey) in new[] { ("stranger", ""), ("renamed", key) })
+        foreach (var (name, publicKey) in new[] { ("stranger", NewDeviceKey()), ("renamed", key) })
         {
             var response = await Client.PostAsJsonAsync("/api/auth/login",
                 TestDataHelper.CreateLoginRequest(email, name, publicKey));
@@ -84,8 +84,7 @@ public class LoginEnumerationTests : IntegrationTestBase
     }
 
     private Task<HttpResponseMessage> SendLoginProofAsync(string email, StepUpProofBody proof) =>
-        Client.PostAsJsonAsync("/api/auth/login/complete",
-            new { loginSessionId = proof.LoginSessionId, clientProof = proof.ClientProof });
+        Client.PostAsJsonAsync("/api/auth/login/complete", proof);
 
     private Task<HttpResponseMessage> SendRecoveryProofAsync(string email, StepUpProofBody proof) =>
         Client.PostAsJsonAsync("/api/recovery/codes/redeem",

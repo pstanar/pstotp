@@ -112,6 +112,7 @@ fun UnlockScreen(
                     email = email,
                     ceremonyId = begin.ceremonyId,
                     assertionResponseJson = assertionJson,
+                    deviceChallenge = begin.deviceChallenge,
                     onAdopted = viewModel::reloadAfterKeyChange,
                     onSuccess = {
                         authViewModel.syncNow()

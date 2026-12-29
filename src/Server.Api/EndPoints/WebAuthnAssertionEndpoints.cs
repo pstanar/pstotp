@@ -3,6 +3,7 @@ using System.Text.Json;
 using Fido2NetLib;
 using Fido2NetLib.Objects;
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.Crypto;
 using PsTotp.Server.Application.DTOs;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Domain;
@@ -80,6 +81,7 @@ public static partial class WebAuthnAssertionEndpoints
             CeremonyType = WebAuthnCeremonyType.Assert,
             OptionsJson = options.ToJson(),
             RecoverySessionId = request.RecoverySessionId,
+            DeviceChallengeKey = request.RecoverySessionId.HasValue ? null : DeviceProof.NewKey(),
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.Add(CeremonyExpiry),
         };
@@ -87,7 +89,8 @@ public static partial class WebAuthnAssertionEndpoints
         await db.SaveChangesAsync();
 
         var optionsJson = JsonSerializer.Deserialize<JsonElement>(options.ToJson());
-        return Results.Ok(new WebAuthnAssertBeginResponse(ceremony.Id, optionsJson));
+        return Results.Ok(new WebAuthnAssertBeginResponse(ceremony.Id, optionsJson,
+            ceremony.DeviceChallengeKey is { } key ? DeviceProof.Challenge(key) : null));
     }
 
     public static async Task<IResult> Complete(
@@ -105,6 +108,10 @@ public static partial class WebAuthnAssertionEndpoints
             && !c.IsCompleted && c.ExpiresAt > DateTime.UtcNow);
         if (ceremony is null)
             return Results.BadRequest(new { Error = "Invalid or expired ceremony" });
+
+        // The passkey step of a recovery signs no device in
+        if (ceremony.RecoverySessionId is null && request.DeviceProof is null)
+            return Results.BadRequest(new { Error = AuthConstants.ErrorUpdateToSignIn });
 
         var options = AssertionOptions.FromJson(ceremony.OptionsJson);
         if (WebAuthnResponse.Parse<AuthenticatorAssertionRawResponse>(request.AssertionResponse) is not { } assertionResponse
@@ -186,13 +193,19 @@ public static partial class WebAuthnAssertionEndpoints
         if (user.DisabledAt.HasValue)
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
-        // Sync role from config
-        user.Role = AdminList.RoleFor(configuration, user.Email);
-
         if (request.Device is null)
             return Results.BadRequest(new { Error = "Device information required for login" });
         if (SignInGuard.CheckDevice(request.Device) is { } badDevice)
             return badDevice;
+
+        // A ceremony from before an upgrade; the client starts a new one
+        if (ceremony.DeviceChallengeKey is null)
+            return Results.Unauthorized();
+        if (!DeviceProof.IsValid(ceremony.DeviceChallengeKey, request.Device.DevicePublicKey, DeviceProof.Passkey, ceremony.Id, request.DeviceProof))
+            return await LoginHelper.RefuseUnprovenDeviceAsync(db, audit, httpContext, user);
+
+        // Sync role from config
+        user.Role = AdminList.RoleFor(configuration, user.Email);
 
         var device = await LoginHelper.MatchOrCreateDevice(db, user.Id, request.Device);
         device.LastSeenAt = DateTime.UtcNow;

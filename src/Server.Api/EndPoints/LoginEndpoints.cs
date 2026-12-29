@@ -31,6 +31,8 @@ public static class LoginEndpoints
             ? JsonSerializer.Deserialize<KdfConfigDto>(user.PasswordKdfConfig)!
             : DecoyKdfConfig(configuration, request.Email);
 
+        var deviceChallengeKey = DeviceProof.NewKey();
+
         // Nothing but the session: no password has been proven yet
         db.LoginSessions.Add(new LoginSession
         {
@@ -40,12 +42,14 @@ public static class LoginEndpoints
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5),
             DeviceJson = JsonSerializer.Serialize(request.Device),
+            DeviceChallengeKey = deviceChallengeKey,
         });
         await db.SaveChangesAsync();
 
         return Results.Ok(new LoginChallengeResponse(
             sessionId,
-            new LoginChallenge(Convert.ToBase64String(nonce), kdfConfig)));
+            new LoginChallenge(Convert.ToBase64String(nonce), kdfConfig),
+            DeviceProof.Challenge(deviceChallengeKey)));
     }
 
     public static async Task<IResult> CompleteLogin(
@@ -57,6 +61,9 @@ public static class LoginEndpoints
         IConfiguration configuration,
         HttpContext httpContext)
     {
+        if (request.DeviceProof is null)
+            return Results.BadRequest(new { Error = AuthConstants.ErrorUpdateToSignIn });
+
         var session = await db.LoginSessions.FirstOrDefaultAsync(s =>
             s.Id == request.LoginSessionId && !s.IsCompleted && s.ExpiresAt > DateTime.UtcNow);
 
@@ -86,14 +93,17 @@ public static class LoginEndpoints
         if (user.DisabledAt.HasValue)
             return Results.Json(new { Error = AuthConstants.ErrorAccountDisabled }, statusCode: 403);
 
+        // A session from before an upgrade lacks one of these; the client asks for a new challenge
+        if (session.DeviceChallengeKey is null || session.DeviceJson is null
+            || JsonSerializer.Deserialize<DeviceDto>(session.DeviceJson) is not { } requested)
+            return Results.Unauthorized();
+
+        if (!DeviceProof.IsValid(session.DeviceChallengeKey, requested.DevicePublicKey, DeviceProof.Login, session.Id, request.DeviceProof))
+            return await LoginHelper.RefuseUnprovenDeviceAsync(db, audit, httpContext, user);
+
         user.Role = AdminList.RoleFor(configuration, user.Email);
 
         user.LastLoginAt = DateTime.UtcNow;
-
-        // A session from before an upgrade has no device; the client asks for a new challenge
-        if (session.DeviceJson is null
-            || JsonSerializer.Deserialize<DeviceDto>(session.DeviceJson) is not { } requested)
-            return Results.Unauthorized();
 
         var device = await LoginHelper.MatchOrCreateDevice(db, user.Id, requested);
         device.LastSeenAt = DateTime.UtcNow;

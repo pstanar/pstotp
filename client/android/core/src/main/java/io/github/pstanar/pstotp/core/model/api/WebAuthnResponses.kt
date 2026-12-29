@@ -5,11 +5,14 @@ import org.json.JSONObject
 data class WebAuthnBeginResponse(
     val ceremonyId: String,
     val publicKeyOptionsJson: String,
+    /** Only when signing in. Null from a server that is older than the device proofs. */
+    val deviceChallenge: DeviceChallenge?,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = WebAuthnBeginResponse(
             ceremonyId = json.getString("ceremonyId"),
             publicKeyOptionsJson = json.getJSONObject("publicKeyOptions").toString(),
+            deviceChallenge = json.optJSONObject("deviceChallenge")?.let { DeviceChallenge.fromJson(it) },
         )
     }
 }

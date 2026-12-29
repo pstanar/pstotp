@@ -3,6 +3,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Application.Crypto;
+using PsTotp.Server.Application.DTOs;
 using PsTotp.Tests.Infrastructure;
 
 namespace PsTotp.Tests.Api;
@@ -37,6 +39,47 @@ public class WebAuthnCeremonyTests : IntegrationTestBase
             Assert.AreEqual(1L, credential.SignCount);
             Assert.IsNotNull(credential.LastUsedAt);
         }
+    }
+
+    [TestMethod]
+    public async Task A_Passkey_Sign_In_Needs_The_Device_Proof()
+    {
+        var email = NewEmail();
+        var (result, client) = await RegisterTestUserAsync(email);
+        var userId = Guid.Parse(result.UserId);
+        using var authenticator = new SoftwareAuthenticator();
+        await RegisterPasskeyAsync(client, authenticator);
+        var begin = await BeginSignInAsync(email);
+
+        var missing = await CompleteSignInAsync(begin, email, userId, authenticator, signCount: 1, deviceProof: null);
+        await AssertErrorAsync(missing, HttpStatusCode.BadRequest, "Update the app to sign in to this server.");
+
+        // That didn't use up the ceremony; a wrong proof does.
+        var proof = PasskeyDeviceProof(begin);
+        var wrong = await CompleteSignInAsync(begin, email, userId, authenticator, signCount: 1, TestDeviceKeys.WrongProof);
+        await AssertErrorAsync(wrong, HttpStatusCode.Forbidden, "This device could not prove its identity.");
+        var again = await CompleteSignInAsync(begin, email, userId, authenticator, signCount: 2, proof);
+        Assert.AreEqual(HttpStatusCode.BadRequest, again.StatusCode);
+    }
+
+    /// <summary>It started before an upgrade, so it has no challenge. The client can only start again.</summary>
+    [TestMethod]
+    public async Task A_Passkey_Sign_In_Without_A_Challenge_Has_To_Start_Again()
+    {
+        var email = NewEmail();
+        var (result, client) = await RegisterTestUserAsync(email);
+        using var authenticator = new SoftwareAuthenticator();
+        await RegisterPasskeyAsync(client, authenticator);
+        var begin = await BeginSignInAsync(email);
+        var (scope, db) = GetDbContext();
+        using (scope)
+            await db.WebAuthnCeremonies.ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.DeviceChallengeKey, (byte[]?)null), TestContext.CancellationToken);
+
+        var response = await CompleteSignInAsync(
+            begin, email, Guid.Parse(result.UserId), authenticator, signCount: 1, PasskeyDeviceProof(begin));
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [TestMethod]
@@ -113,9 +156,23 @@ public class WebAuthnCeremonyTests : IntegrationTestBase
     private async Task<HttpResponseMessage> SignInAsync(
         string email, Guid userId, SoftwareAuthenticator authenticator, uint signCount, bool corruptSignature = false)
     {
-        var beginResponse = await Client.PostAsJsonAsync("/api/webauthn/assert/begin", new { email }, TestContext.CancellationToken);
-        Assert.AreEqual(HttpStatusCode.OK, beginResponse.StatusCode);
-        var begin = await beginResponse.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
+        var begin = await BeginSignInAsync(email);
+        return await CompleteSignInAsync(begin, email, userId, authenticator, signCount, PasskeyDeviceProof(begin), corruptSignature);
+    }
+
+    private async Task<JsonElement> BeginSignInAsync(string email)
+    {
+        var response = await Client.PostAsJsonAsync("/api/webauthn/assert/begin", new { email }, TestContext.CancellationToken);
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
+    }
+
+    private static DeviceProofDto? PasskeyDeviceProof(JsonElement begin) => TestDeviceKeys.Prove(
+        TestDataHelper.TestDevicePublicKey, DeviceChallengeIn(begin), DeviceProof.Passkey, begin.GetProperty("ceremonyId").GetGuid());
+
+    private async Task<HttpResponseMessage> CompleteSignInAsync(JsonElement begin, string email, Guid userId,
+        SoftwareAuthenticator authenticator, uint signCount, DeviceProofDto? deviceProof, bool corruptSignature = false)
+    {
         var challenge = begin.GetProperty("publicKeyOptions").GetProperty("challenge").GetString()!;
 
         var assertion = authenticator.Assert(challenge, userId.ToByteArray(), signCount, corruptSignature);
@@ -125,6 +182,7 @@ public class WebAuthnCeremonyTests : IntegrationTestBase
             ceremonyId = begin.GetProperty("ceremonyId").GetGuid(),
             assertionResponse = assertion,
             device = login,
+            deviceProof,
         }, TestContext.CancellationToken);
     }
 
