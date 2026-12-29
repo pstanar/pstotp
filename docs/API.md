@@ -137,9 +137,11 @@ Two distinct flows, often confused:
 
 ```
 Password reset:
-  POST /api/auth/password/reset/begin      (email)
+  POST /api/auth/password/reset/begin      (email + device)
   POST /api/auth/password/reset/verify     (code)
   POST /api/auth/password/reset/complete   (new verifier + password and recovery envelopes)
+
+  A reset can only be completed on the device named in `begin`, which must be an approved device of the account.
 
   `begin` answers codeSent=false when the server has no SMTP. The code then comes from the server's
   operator (--show-reset-code); verificationCode is returned only to a local user of a loopback-only server.

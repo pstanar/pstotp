@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using PsTotp.Server.Domain.Entities;
 using PsTotp.Tests.Infrastructure;
 
 namespace PsTotp.Tests.Api;
@@ -115,6 +117,61 @@ public class PasswordResetEndpointTests : IntegrationTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CompleteReset_Without_A_Known_Device_Is_Refused(bool sendsUnknownKey)
+    {
+        var email = NewEmail();
+        var (registered, _) = await RegisterTestUserAsync(email);
+        var userId = Guid.Parse(registered.UserId);
+        var before = await ActiveEnvelopesAsync(userId);
+
+        var sessionId = await VerifiedPasswordResetAsync(email, sendsUnknownKey ? NewDeviceKey() : "");
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/complete",
+            PasswordResetBody(sessionId), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.CancellationToken);
+        Assert.AreEqual("This browser is not an approved device of the account.", body.GetProperty("error").GetString());
+
+        // The account is as it was: the sessions, the envelopes and the old password.
+        var refresh = await Client.PostAsJsonAsync("/api/auth/refresh",
+            new { refreshToken = registered.RefreshToken }, TestContext.CancellationToken);
+        Assert.AreEqual(HttpStatusCode.OK, refresh.StatusCode);
+        CollectionAssert.AreEquivalent(before, await ActiveEnvelopesAsync(userId));
+        Assert.AreEqual("approved", (await LoginTestUserAsync(email)).Device.Status);
+    }
+
+    [TestMethod]
+    public async Task CompleteReset_On_A_Device_Revoked_Meanwhile_Is_Refused()
+    {
+        var email = NewEmail();
+        await RegisterTestUserAsync(email);
+        var sessionId = await VerifiedPasswordResetAsync(email);
+        var (scope, db) = GetDbContext();
+        using (scope)
+        {
+            var device = await db.Devices.SingleAsync(d => d.User.Email == email, TestContext.CancellationToken);
+            device.Status = DeviceStatus.Revoked;
+            device.RevokedAt = DateTime.UtcNow;
+            // Another approved device must not take its place.
+            db.Devices.Add(new Device
+            {
+                Id = Guid.NewGuid(), UserId = device.UserId, DeviceName = "Other", Platform = "test", ClientType = "mobile",
+                Status = DeviceStatus.Approved, CreatedAt = DateTime.UtcNow, ApprovedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(TestContext.CancellationToken);
+        }
+
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/complete",
+            PasswordResetBody(sessionId), TestContext.CancellationToken);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        // The old password still works.
+        await LoginTestUserAsync(email);
+    }
+
+    [TestMethod]
     public async Task CompleteReset_Rejects_Unverified_Session()
     {
         var email = $"reset-{Guid.NewGuid():N}@example.com";
@@ -126,6 +183,14 @@ public class PasswordResetEndpointTests : IntegrationTestBase
         // Try to complete without verifying code
         var completeResp = await Client.PostAsJsonAsync("/api/auth/password/reset/complete", PasswordResetBody(sessionId));
         Assert.AreEqual(HttpStatusCode.BadRequest, completeResp.StatusCode);
+    }
+
+    private async Task<List<Guid>> ActiveEnvelopesAsync(Guid userId)
+    {
+        var (scope, db) = GetDbContext();
+        using (scope)
+            return await db.VaultKeyEnvelopes.Where(e => e.UserId == userId && e.RevokedAt == null)
+                .Select(e => e.Id).ToListAsync(TestContext.CancellationToken);
     }
 
     public TestContext TestContext { get; set; } = null!;

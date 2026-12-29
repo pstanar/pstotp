@@ -137,9 +137,13 @@ public abstract class IntegrationTestBase
     }
 
     /// <summary>Starts a password reset and returns the server's answer.</summary>
-    protected async Task<JsonElement> BeginPasswordResetAsync(string email)
+    /// <param name="devicePublicKey">The device's key: the registered one by default, none if empty.</param>
+    protected async Task<JsonElement> BeginPasswordResetAsync(string email, string? devicePublicKey = null)
     {
-        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", new { email });
+        object body = devicePublicKey == ""
+            ? new { email }
+            : TestDataHelper.CreateLoginRequest(email, devicePublicKey: devicePublicKey);
+        var response = await Client.PostAsJsonAsync("/api/auth/password/reset/begin", body);
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
         return await response.Content.ReadFromJsonAsync<JsonElement>();
     }
@@ -409,9 +413,10 @@ public abstract class IntegrationTestBase
     }
 
     /// <summary>Starts a password reset and enters its code; returns the reset session's id.</summary>
-    protected async Task<string> VerifiedPasswordResetAsync(string email)
+    /// <param name="devicePublicKey">As in <see cref="BeginPasswordResetAsync"/>.</param>
+    protected async Task<string> VerifiedPasswordResetAsync(string email, string? devicePublicKey = null)
     {
-        var sessionId = (await BeginPasswordResetAsync(email)).GetProperty("resetSessionId").GetString()!;
+        var sessionId = (await BeginPasswordResetAsync(email, devicePublicKey)).GetProperty("resetSessionId").GetString()!;
         var verify = await Client.PostAsJsonAsync("/api/auth/password/reset/verify",
             new { resetSessionId = sessionId, verificationCode = await GetResetCodeAsync(sessionId) });
         verify.EnsureSuccessStatusCode();
