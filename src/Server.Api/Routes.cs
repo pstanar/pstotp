@@ -73,7 +73,9 @@ public static class Routes
 
     private static void MapPublicEndpoints(RouteGroupBuilder group)
     {
+        // Liveness: the process answers. Readiness: it can also serve requests that need the database.
         group.MapGet("/health", () => Results.Ok(new { Status = "healthy" }));
+        group.MapGet("/health/ready", SystemEndpoints.Ready);
         group.MapPost("/system/closing", SystemEndpoints.BrowserClosing);
 
         // Registration

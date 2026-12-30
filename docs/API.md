@@ -22,7 +22,10 @@ read this first, then generate types off the OpenAPI schema.
 - **OpenAPI**: `GET /openapi/v1.json` (always), `GET /scalar/v1`
   (Development only).
 - **Health**: `GET /api/health` → `{ "status": "healthy" }`. Public,
-  unauthenticated, useful for liveness probes.
+  unauthenticated, useful for liveness probes. It does not touch the database.
+- **Readiness**: `GET /api/health/ready` → `200 { "status": "ready" }`
+  when the database is reachable and no migration is pending, otherwise
+  `503 { "status": "unavailable" }`. Public, unauthenticated.
 
 ## Authentication model
 

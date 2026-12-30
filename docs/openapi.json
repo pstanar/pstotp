@@ -17,6 +17,18 @@
         }
       }
     },
+    "/api/health/ready": {
+      "get": {
+        "tags": [
+          "SystemEndpoints"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/system/closing": {
       "post": {
         "tags": [

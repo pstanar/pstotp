@@ -4,6 +4,17 @@ User-visible and operator-visible changes. Newest first.
 
 ## Unreleased
 
+### Upgrading: Docker Compose
+
+- The Postgres volume is now mounted at `/var/lib/postgresql`, which Postgres 18 requires; the database container did
+  not start before. **If you changed the image to Postgres 17 or older to get around that, keep your old mount
+  (`/var/lib/postgresql/data`), or dump the database first and restore it into 18.** With the new mount an older
+  Postgres starts with an empty database.
+- The server now creates and upgrades the schema when it starts (`Database__ApplyMigrationsOnStartup=true`). Without
+  it a new install had no tables. Remove the line to keep running `--migrate` yourself.
+- New `GET /api/health/ready`: 200 only when the database is reachable and no migration is pending. The image uses it
+  as its health check; set `HEALTHCHECK_URL` if the server listens on another port.
+
 ### Breaking: API changes (server, web and Android must be updated together)
 
 The server now requires proof of the password for two operations that used to rely on the access token alone, a new

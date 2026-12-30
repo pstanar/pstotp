@@ -316,8 +316,9 @@ it are stand-in placeholders you should override before exposing the
 service anywhere.**
 
 ```bash
-# Build the image and bring both services up.
-docker compose up -d --build
+# Build the image and bring both services up. --wait returns once the
+# server reports that it is ready, and fails if it never does.
+docker compose up -d --build --wait
 
 # Tail logs.
 docker compose logs -f app
@@ -334,7 +335,16 @@ The shipped compose file sets these environment variables on `app`:
 environment:
   - DatabaseProvider=PostgreSQL
   - ConnectionStrings__PsTotpDb=Host=db;Database=pstotp;Username=pstotp;Password=pstotp
+  - Database__ApplyMigrationsOnStartup=true
 ```
+
+The last line creates and upgrades the schema when the server starts. To
+run that as a separate step instead (see *Upgrade / migration workflow*),
+remove it and run `docker compose run --rm app --migrate` before `up`.
+
+The image has a health check on `/api/health/ready`, so `docker compose ps`
+shows `healthy` only when the database and its schema are usable. If you
+change the port the server listens on, set `HEALTHCHECK_URL` to match.
 
 For a real deployment, replace the inline values with one of:
 
