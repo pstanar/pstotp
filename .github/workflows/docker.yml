@@ -31,6 +31,14 @@ jobs:
           curl --fail-with-body -sS http://localhost:5000/api/auth/register/begin \
             -H 'Content-Type: application/json' -d '{"email":"ci@example.com"}' > /dev/null
 
+      - name: Check that the server logs to the console
+        run: |
+          sleep 2
+          docker compose logs app > app.log
+          grep -F 'HTTP POST /api/auth/register/begin' app.log
+          # The health check runs every few seconds; only its failures are worth a line.
+          if grep -E 'HTTP GET /api/health(/ready)? responded 200' app.log; then exit 1; fi
+
       - name: Show logs
         if: failure()
         run: docker compose logs

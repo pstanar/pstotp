@@ -7,6 +7,7 @@ using PsTotp.Server.Api.Middleware;
 using PsTotp.Server.Infrastructure.Data;
 using Scalar.AspNetCore;
 using Serilog;
+using Serilog.Events;
 
 namespace PsTotp.Server.Api;
 
@@ -124,6 +125,11 @@ public static partial class App
 
         app.UseSerilogRequestLogging(options =>
         {
+            // Health checks arrive every few seconds, so only their failures are logged.
+            options.GetLevel = (httpContext, _, exception) =>
+                exception is not null || httpContext.Response.StatusCode >= 500 ? LogEventLevel.Error
+                : httpContext.Request.Path.StartsWithSegments("/api/health") ? LogEventLevel.Verbose
+                : LogEventLevel.Information;
             options.EnrichDiagnosticContext = (diagnosticContext, httpContext) =>
             {
                 var traceId = Activity.Current?.Id;

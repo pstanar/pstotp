@@ -408,7 +408,9 @@ so the server can't mail verification codes:
 `Serilog:*` — standard Serilog configuration section. PsTotp ships
 sensible defaults (console in Development, rolling daily file in
 Production under `{DataDirectory}/logs/pstotp-*.log` with 30-day
-retention). Refer to the
+retention). In a container (`DOTNET_RUNNING_IN_CONTAINER`, which the .NET
+images set) the same lines also go to the console, so `docker logs` shows
+them. Refer to the
 [Serilog configuration docs](https://github.com/serilog/serilog-settings-configuration)
 for the full schema if you need to customise further — we don't try
 to re-document Serilog here.

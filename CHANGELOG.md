@@ -12,6 +12,8 @@ User-visible and operator-visible changes. Newest first.
   Postgres starts with an empty database.
 - The server now creates and upgrades the schema when it starts (`Database__ApplyMigrationsOnStartup=true`). Without
   it a new install had no tables. Remove the line to keep running `--migrate` yourself.
+- The server in a container now logs to the console as well as to `/data/logs`, so `docker compose logs` shows it (the compose file keeps 3 files of 10 MB).
+  Successful health checks are not logged.
 - New `GET /api/health/ready`: 200 only when the database is reachable and no migration is pending. The image uses it
   as its health check; set `HEALTHCHECK_URL` if the server listens on another port.
 
