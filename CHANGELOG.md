@@ -101,6 +101,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 
 ### Fixed
 
+- **`build.ps1` went on after a failed step** and could package an old or incomplete build under the new version. It
+  now stops, as `build.sh` does, and needs PowerShell 7.4 or newer.
 - **An account recovery was lost when the page was closed during the hold period** (web). The browser now remembers it,
   and the password is enough to finish. In another browser, entering the same recovery code again continues it with the
   same release time; until now that was refused until the recovery expired. The passkey, if there is one, is asked for

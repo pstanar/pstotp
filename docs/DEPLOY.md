@@ -25,6 +25,9 @@ Building a release from source:
 .\build.ps1
 ```
 
+`build.ps1` needs PowerShell 7.4 or newer (`pwsh`, not Windows PowerShell).
+Both scripts stop at the first step that fails.
+
 The script derives the version from the nearest `git` tag (falling back to
 `0.0.0`), adds the number of commits since that tag as the build number,
 and a short SHA as metadata. Running either script requires the .NET SDK,

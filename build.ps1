@@ -1,3 +1,5 @@
+#Requires -Version 7.4
+
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir = $PSScriptRoot
@@ -14,6 +16,12 @@ if ($LASTEXITCODE -ne 0 -or -not $Version) { $Version = '0.0.0' }
 $Version = $Version -replace '^v', ''
 $Long = git describe --tags --long 2>$null
 if ($Long -match '-(\d+)-g') { $Build = $Matches[1] } else { $Build = '0' }
+
+# From here on a failing tool stops the build, as `set -e` does in build.sh.
+# ErrorActionPreference alone does not cover native commands. The git describe
+# calls above stay outside: they fail when there is no tag yet.
+$PSNativeCommandUseErrorActionPreference = $true
+
 $Sha = git rev-parse --short HEAD
 $VersionSha = "g$Sha"
 $VersionLabel = if ($Build -eq '0') { $Version } else { "$Version.$Build" }
@@ -36,8 +44,11 @@ try {
 } finally {
     Remove-Item Env:\PSTOTP_OPENAPI_EXPORT -ErrorAction SilentlyContinue
 }
-if ($LASTEXITCODE -ne 0) { throw "OpenAPI regeneration failed" }
-git diff --quiet --exit-code -- "$ScriptDir/docs/openapi.json"
+# A difference is an answer here, not a failure, so report it ourselves.
+& {
+    $PSNativeCommandUseErrorActionPreference = $false
+    git diff --quiet --exit-code -- "$ScriptDir/docs/openapi.json"
+}
 if ($LASTEXITCODE -ne 0) {
     Write-Host ""
     Write-Host "ERROR: docs/openapi.json is out of date."
@@ -132,7 +143,6 @@ if ($env:SKIP_DOCKER_IMAGE) {
 } else {
     Write-Host "`n=== Building Docker image ==="
     docker build --build-arg "APP_VERSION=$VersionLabel+$VersionSha" -t pstotp -t "pstotp:$Version" $ScriptDir
-    if ($LASTEXITCODE -ne 0) { throw "docker build failed (exit $LASTEXITCODE)" }
 }
 
 # Platform publishes
@@ -207,7 +217,6 @@ if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
     Push-Location $AndroidDir
     try {
         & $gradlew --no-daemon :app:assembleDebug
-        if ($LASTEXITCODE -ne 0) { throw "Gradle assembleDebug failed" }
     } finally {
         Pop-Location
     }
