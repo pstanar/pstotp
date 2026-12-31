@@ -1,13 +1,45 @@
+using System.Data.Common;
 using System.Net;
 using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
 using PsTotp.Server.Application.Services;
 using PsTotp.Server.Infrastructure.Data;
 
 namespace PsTotp.Server.Api.EndPoints;
 
-public static class SystemEndpoints
+public static partial class SystemEndpoints
 {
     private static CancellationTokenSource? _pendingShutdown;
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Not ready: {Count} database migration(s) waiting to be applied")]
+    private static partial void LogMigrationsPending(ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Not ready: the database could not be checked")]
+    private static partial void LogDatabaseUnavailable(ILogger logger, Exception ex);
+
+    /// <summary>
+    /// Readiness: the database answers and no migration is waiting to be applied. It needs no sign-in,
+    /// so the answer says nothing about why the server isn't ready. The log does.
+    /// </summary>
+    public static async Task<IResult> Ready(
+        AppDbContext db, ILoggerFactory loggers, CancellationToken cancellationToken)
+    {
+        var logger = loggers.CreateLogger("PsTotp.Readiness");
+        try
+        {
+            var pending = (await db.Database.GetPendingMigrationsAsync(cancellationToken)).Count();
+            if (pending == 0)
+                return Results.Ok(new { Status = "ready" });
+            LogMigrationsPending(logger, pending);
+        }
+        // EF wraps failures it considers transient in InvalidOperationException.
+        catch (Exception ex) when (ex is DbException or InvalidOperationException)
+        {
+            LogDatabaseUnavailable(logger, ex);
+        }
+
+        return Results.Json(new { Status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
 
     public static IResult GetSystemInfo(IConfiguration configuration)
     {

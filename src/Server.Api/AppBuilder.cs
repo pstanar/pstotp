@@ -111,6 +111,8 @@ public static class AppBuilder
             var logDir = Path.Combine(dataDir, "logs");
             Directory.CreateDirectory(logDir);
             var logPath = Path.Combine(logDir, "pstotp-.log");
+            const string outputTemplate =
+                "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}";
 
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -119,9 +121,19 @@ public static class AppBuilder
                 ["Serilog:WriteTo:0:Args:path"] = logPath,
                 ["Serilog:WriteTo:0:Args:rollingInterval"] = "Day",
                 ["Serilog:WriteTo:0:Args:retainedFileCountLimit"] = "30",
-                ["Serilog:WriteTo:0:Args:outputTemplate"] =
-                    "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}",
+                ["Serilog:WriteTo:0:Args:outputTemplate"] = outputTemplate,
             });
+
+            // A container's console is its log (docker logs), so write there too. The .NET images set this.
+            if (builder.Configuration.GetValue<bool>("DOTNET_RUNNING_IN_CONTAINER"))
+            {
+                builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Serilog:Using:6"] = "Serilog.Sinks.Console",
+                    ["Serilog:WriteTo:1:Name"] = "Console",
+                    ["Serilog:WriteTo:1:Args:outputTemplate"] = outputTemplate,
+                });
+            }
         }
 
         builder.Services.AddSerilog((services, config) => config

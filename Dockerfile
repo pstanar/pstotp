@@ -76,6 +76,11 @@ RUN mkdir /data && chown pstotp:pstotp /data
 VOLUME /data
 
 EXPOSE 5000
+# Healthy only when the database is reachable and its schema is up to date.
+# Override HEALTHCHECK_URL if the server listens on another port.
+ENV HEALTHCHECK_URL=http://127.0.0.1:5000/api/health/ready
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \
+    CMD wget -q -O /dev/null "$HEALTHCHECK_URL" || exit 1
 ENV ASPNETCORE_ENVIRONMENT=Production
 ENV PSTOTP_DATA=/data
 ENV OpenBrowser=false
