@@ -11,9 +11,8 @@ For the HTTP API that clients and integrators talk to, see
 
 ## Release artifacts
 
-The project is at the "clone and build locally" stage today. Pre-built
-binaries attached to GitHub releases are planned; a public Docker image
-may or may not follow — see `memory/future_work.md`.
+Pre-releases v0.9.0 to v0.9.2 on GitHub carry archives and an Android debug APK. There is no published Docker
+image. To run the current code, build it from source.
 
 Building a release from source:
 
@@ -49,8 +48,8 @@ SDK. Output lands in `publish/`:
 - `SHA256SUMS` — checksums for every `pstotp-*` artifact
 
 Each self-contained build includes the .NET runtime and the embedded
-web SPA, so the deployed artifact has no framework dependency and no
-separate `wwwroot`. The script also tags a `pstotp:latest` / `pstotp:<version>`
+web app, so it has no framework dependency. Each archive holds one folder with the same name, containing the
+server and its `wwwroot` folder (the web app); keep them together and start the server from that folder. The script also tags a `pstotp:latest` / `pstotp:<version>`
 Docker image of the server when it finishes; set `SKIP_DOCKER_IMAGE=1`
 to turn that off.
 
@@ -65,7 +64,7 @@ docker build --pull -f Dockerfile.build -o publish .
 
 That builds a throwaway image carrying every toolchain, runs `build.sh`
 inside it (with `SKIP_DOCKER_IMAGE=1`), and exports `publish/` to the
-host — producing byte-identical artifacts to a native build. The server
+host — the same set of artifacts as a native build. The server
 runtime image itself is still built by the main `Dockerfile` on the host
 (`docker build --pull -t pstotp .`); building an image from inside a container
 would need Docker-in-Docker and isn't worth it when you already have
@@ -130,15 +129,19 @@ own:
 Launch:
 
 ```bash
-# Linux / macOS — self-contained binary, no runtime needed
-./publish/linux-x64/PsTotp.Server.Api
+# Linux / macOS — self-contained build, no runtime needed
+tar -xzf publish/pstotp-<version>-linux-x64-self-contained.tar.gz
+cd pstotp-<version>-linux-x64-self-contained
+./PsTotp.Server.Api
 # or, from a source checkout:
 dotnet run --project src/Server.Api/PsTotp.Server.Api.csproj
 ```
 
 ```powershell
-# Windows — double-click or run
-.\publish\win-x64\PsTotp.Server.Api.exe
+# Windows — unpack, then double-click PsTotp.Server.Api.exe or run it
+Expand-Archive publish\pstotp-<version>-win-x64-self-contained.zip .
+cd pstotp-<version>-win-x64-self-contained
+.\PsTotp.Server.Api.exe
 ```
 
 To quit: click the **Shut Down** button in the top bar of the web UI, or
@@ -221,11 +224,11 @@ killall Finder                              # clear Finder's icon cache
 
 ### Behavioural notes
 
-- `EnableShutdown` is auto-on for the zero-config SQLite case. If you
+- `EnableShutdown` is on by default with SQLite when not run as a service. If you
   move to Postgres or put the binary behind any kind of reverse proxy,
   set `EnableShutdown=false` explicitly — you don't want a random
   authenticated client putting your server to sleep.
-- `OpenBrowser` is also auto-on for zero-config SQLite. Set
+- `OpenBrowser` is on by default in the same case. Set
   `OpenBrowser=false` if you're launching it headlessly (e.g. from a
   startup script and connecting from another device on the LAN).
 - The data directory and log files stick around between runs — closing
@@ -394,7 +397,7 @@ Required config keys in production (beyond what zero-config handles):
 | --- | --- |
 | `DatabaseProvider` | `PostgreSQL`, `SqlServer`, `MySql`, or `SQLite`. |
 | `ConnectionStrings:PsTotpDb` | Connection string for the chosen provider. |
-| `Jwt:Secret` | Base64-encoded 256-bit symmetric key. Auto-generated only for zero-config SQLite; supply your own otherwise. |
+| `Jwt:Secret` | Base64-encoded 256-bit symmetric key. Generated into the data directory when not set; set it if that directory is not persistent or several instances serve the same users. |
 | `Fido2:ServerDomain` | The RP ID for WebAuthn — must match the external hostname users see. |
 | `Fido2:Origins` | Array of allowed WebAuthn origins (https URLs, including scheme). |
 | `AllowedOrigins` | CORS origins (semicolon-separated) — normally the same external origin. |
@@ -451,7 +454,7 @@ sudo install -d -o pstotp -g pstotp /var/lib/pstotp /etc/pstotp
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now pstotp
-sudo journalctl -u pstotp -f     # live logs (also written to $PSTOTP_DATA/logs/)
+sudo journalctl -u pstotp -f     # start-up failures only; the log is in $PSTOTP_DATA/logs/
 ```
 
 `PSTOTP_DATA=/var/lib/pstotp` overrides the default data directory so
@@ -464,10 +467,11 @@ log files are retained for 30 days.
 After running `build.ps1`, register the Windows service with `sc.exe`:
 
 ```powershell
-# Drop the published binary + wwwroot + appsettings.json under a stable path.
+# Unpack the archive and copy its contents under a stable path.
 $target = "C:\Program Files\PsTotp"
 New-Item -ItemType Directory -Force $target | Out-Null
-Copy-Item .\publish\win-x64\* $target -Recurse
+Expand-Archive .\publish\pstotp-<version>-win-x64-self-contained.zip $env:TEMP
+Copy-Item "$env:TEMP\pstotp-<version>-win-x64-self-contained\*" $target -Recurse
 
 # Create the data directory, writable by the service account.
 $data = "C:\ProgramData\PsTotp"
@@ -479,7 +483,10 @@ sc.exe description PsTotp "PsTotp TOTP sync service"
 sc.exe start PsTotp
 ```
 
-Environment variables for the service:
+Environment variables for the service. Create
+`C:\ProgramData\PsTotp\appsettings.Production.json` first (see below): a
+file named by `ConfigFile` that does not exist stops the server from
+starting. Restart the service after setting them.
 
 ```powershell
 # Set machine-scope env vars so the service picks them up on next restart.
@@ -489,8 +496,7 @@ Environment variables for the service:
 [Environment]::SetEnvironmentVariable("EnableShutdown", "false", "Machine")
 ```
 
-Place `appsettings.Production.json` with real config in
-`C:\ProgramData\PsTotp\`. Logs land under `C:\ProgramData\PsTotp\logs\` as
+`appsettings.Production.json` holds the real config. Logs land under `C:\ProgramData\PsTotp\logs\` as
 daily rolling files.
 
 Turning `EnableShutdown` off is especially important on Windows Server:
@@ -667,8 +673,11 @@ Pipeline expectations when running behind a proxy:
 
 - `UseForwardedHeaders` runs early, so the server sees the client's
   original scheme and address via `X-Forwarded-Proto` / `X-Forwarded-For`.
-- `ReverseProxy:KnownProxies` must include the proxy's IP (or IP range)
-  for those headers to be trusted. Loopback is allowed by default.
+- `ReverseProxy:KnownProxies` must include the proxy's address, or a range
+  such as `172.16.0.0/12`, for those headers to be trusted. Loopback is
+  trusted when nothing is listed; once you list something, only what you list is.
+  A server in a container sees a proxy on the Docker host as the bridge
+  network's gateway, not as loopback, so list that address or range.
 - `BasePath` lets the server serve under a path prefix. Leave it empty
   when proxying to the site root; set it to e.g. `/totp` when the site
   is served under a sub-path. The server calls `UsePathBase` + explicit
@@ -967,15 +976,6 @@ export ASPNETCORE_Kestrel__Certificates__Default__Path="/path/to/pstotp-localhos
 export ASPNETCORE_Kestrel__Certificates__Default__Password="..."
 ```
 
-**Known caveat:** once a `Kestrel__Certificates__Default__*` cert is
-configured, the built-in `OpenBrowser` auto-launch (see
-[Configuration](CONFIG.md#openbrowser)) resolves the wrong URL and
-fails to open anything — Kestrel itself still binds and serves
-correctly. Set `OpenBrowser=false` and have your launcher script open
-the browser itself (e.g. poll the HTTPS URL with `curl` until it's up,
-then `open`/`xdg-open`/`start` it) instead of relying on the server to
-do it when a custom cert is in play.
-
 ## Configuration and secrets
 
 Configuration layers, later wins:
@@ -984,7 +984,8 @@ Configuration layers, later wins:
 2. `appsettings.<Environment>.json` — shipped overlay per environment
    (`Development` is checked in; `Production` is yours to author).
 3. `ConfigFile` / `PsTotpConfigFile` env var or `--config <path>` CLI arg
-   — external file, merged on top of the built-ins.
+   — external file, merged on top of the built-ins. A file named here
+   must exist, or the server does not start.
 4. Environment variables, using ASP.NET's `__` delimiter (e.g.
    `ConnectionStrings__PsTotpDb`, `Fido2__Origins__0`).
 
@@ -1101,7 +1102,7 @@ authenticate admin requests with a `curl -d 'email=...&password=...'`
 and there's no API-key or service-account endpoint yet. Admins are
 expected to use the UI. If you need automated backups on a schedule,
 fall back to system-level DB backup (see section 3 below) until a
-proper machine-auth path lands — tracked in `memory/future_work.md`.
+proper machine-auth path lands.
 
 **Operational notes:**
 

@@ -62,7 +62,7 @@ contents, raw passwords, or vault keys.
    export/restore) is recorded in an audit trail.
 5. **Defence-in-depth for recovery.** Recovery codes authorise the
    flow; a hold period (24 hours by default) gives a legitimate owner
-   time to notice a hostile recovery attempt and cancel it.
+   time to notice a hostile recovery attempt and have an admin cancel it.
 
 ### What PsTotp is **not** trying to protect
 
@@ -77,8 +77,8 @@ contents, raw passwords, or vault keys.
   real certificate.
 - **Supply-chain / tampered binaries.** The threat model assumes the
   running server binary and client builds are authentic. Code-signing
-  on the client side is tracked but not yet in place for the Android
-  release (see `memory/future_work.md`).
+  on the client side is not yet in place for the Android
+  release.
 - **Side-channel analysis.** We use constant-time comparisons for
   password verifier and recovery-code hash checks (via provider
   primitives), but we don't claim resistance to active side-channel
@@ -131,7 +131,7 @@ clients). Not base64url.
 | Server DB — `vault_entries.entry_payload` | Issuer, account name, secret, algorithm, digits, period | Yes (AES-256-GCM, entry ID as AD) |
 | Server DB — `vault_key_envelopes.wrapped_key_payload` | Vault key wrapped for password / device / recovery paths | Yes (AES-256-GCM) |
 | Server DB — `recovery_codes.code_hash` | Argon2id hashes of recovery codes | Hashed — not reversible |
-| Server DB — `users.password_verifier` | Password verifier bytes | Hashed — not reversible |
+| Server DB — `users.password_verifier` | Password verifier bytes | Derived with Argon2id and HKDF, not reversible; password proofs are computed with it, so protect the database like a credential |
 | Server DB — `webauthn_credentials` | Public key + metadata | Not encrypted (public material) |
 | Server DB — `audit_events` | Event type, user/device IDs, IP, user-agent, JSON payload | Not encrypted — plaintext operational metadata |
 | Admin backup file | Everything above (as-is) | Yes — Argon2id-derived AES-256-GCM with an admin-chosen password |
@@ -142,8 +142,7 @@ clients). Not base64url.
 ## Known limitations
 
 These are the trade-offs we're making today. Each one is known and
-considered acceptable for the current threat model; a few have open
-design tickets in `memory/future_work.md`.
+considered acceptable for the current threat model.
 
 - **Rate limiter is in-memory.** Login (5 attempts / 15 min) and
   recovery (3 / hour) counters reset on server restart. A motivated
@@ -159,7 +158,7 @@ design tickets in `memory/future_work.md`.
   and we clear after 30 seconds, but another app reading the
   clipboard inside that window is outside our control.
 - **Supply-chain / tampered binaries.** A signed Android release
-  build isn't in place yet (tracked in `memory/future_work.md`); in
+  build isn't in place yet; in
   the meantime, users install from source or debug builds whose
   provenance they have to trust themselves. The server self-contained
   builds aren't signed either.
@@ -181,7 +180,7 @@ design tickets in `memory/future_work.md`.
   route through a transactional-email relay.
 - **No machine-auth path for admin endpoints.** Admin APIs are
   reachable only via interactive login today; scheduled backups via
-  `curl` aren't possible. Tracked in `memory/future_work.md`.
+  `curl` aren't possible.
 - **Recovery hold period is a blocking delay, not a notification.**
   The 24-hour hold gives a legitimate user time to notice a hostile
   attempt, but only if they check — we don't push an out-of-band
@@ -207,14 +206,7 @@ For design rationale and the full threat model:
 
 - `docs/architecture/threat-model.md` — explicit adversary model,
   trust boundaries, attacks in and out of scope.
-- `docs/architecture/key-hierarchy.md` — how the vault key, password
-  envelope, device envelopes, and recovery envelope relate.
-- `docs/architecture/vault-record-contract.md` — exact byte layout of
-  encrypted vault entries.
+- `docs/API.md` → *Keys and envelopes* — how the vault key and the
+  password, device and recovery envelopes relate.
 - `docs/architecture/PLAN.md` — overall design including crypto
   choices and phase-by-phase implementation notes.
-
-(Those files are not part of the public repo — they live alongside it
-as design artefacts. The security-relevant content is summarised above;
-if you're auditing and want more depth than this file provides, ask on
-the security-advisories channel.)

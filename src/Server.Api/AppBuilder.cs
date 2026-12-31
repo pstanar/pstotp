@@ -23,7 +23,7 @@ public static class AppBuilder
         builder.Host.UseWindowsService();
         builder.Host.UseSystemd();
 
-        AddExternalConfigFile(builder.Configuration);
+        AddExternalConfigFile(builder.Configuration, args);
 
         // Resolve data directory early — needed by JWT, DB, and logging
         var dataDir = DataDirectory.Resolve(builder.Configuration);
@@ -35,9 +35,14 @@ public static class AppBuilder
         return builder;
     }
 
-    private static void AddExternalConfigFile(ConfigurationManager configuration)
+    internal static void AddExternalConfigFile(ConfigurationManager configuration, string[] args)
     {
-        var configFile = configuration[ConfigFileKey] ?? configuration[PsTotpConfigFileKey];
+        // --config is a path as typed, so it is relative to the current directory. Only the command line
+        // counts: "config" is too common a name to take from an environment variable.
+        var argument = new ConfigurationBuilder().AddCommandLine(args).Build()["config"];
+        var configFile = string.IsNullOrEmpty(argument)
+            ? configuration[ConfigFileKey] ?? configuration[PsTotpConfigFileKey]
+            : Path.GetFullPath(argument);
         if (string.IsNullOrEmpty(configFile))
             return;
 
@@ -45,7 +50,9 @@ public static class AppBuilder
         var source = new JsonConfigurationSource
         {
             Path = configFile,
-            Optional = true,
+            // A file that was asked for has to be there: carrying on without it can start the server
+            // on an empty default database.
+            Optional = false,
             ReloadOnChange = false,
         };
         source.ResolveFileProvider();

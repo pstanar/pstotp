@@ -90,8 +90,7 @@ APK location: `app/build/outputs/apk/debug/app-debug.apk`.
 ### Release builds — not yet wired
 
 A signed release build (keystore configuration, AAB/APK distribution,
-R8 shrink / Proguard rules) is not yet set up. Tracked in
-`memory/future_work.md` → **Signed Android release**. Until it lands,
+R8 shrink / Proguard rules) is not yet set up. Until it lands,
 distribute via debug APKs or build from source.
 
 ## Tests

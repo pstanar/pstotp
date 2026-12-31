@@ -139,7 +139,7 @@ your password and one of those eight codes.
 3. **Wait out the hold period.** Default is 24 hours. The server
    refuses to release vault material until that window expires. This
    exists so that if you're not the one running the flow, you
-   (or an admin) have time to notice and cancel it.
+   have time to notice and have an admin cancel it.
 4. **Come back and complete.** You have 48 hours after the hold ends.
    Enter your password again; the server registers the device you're on.
 5. **Save your new recovery codes.** The server replaces all eight as
@@ -176,7 +176,8 @@ are back in.
 
 Three wrong recovery codes for one email within an hour, or five wrong
 passwords for one email from one address within 15 minutes, and the server answers
-HTTP 429 until the time has passed.
+HTTP 429 until the time has passed. Registration and password reset also
+limit starts per client address (see `docs/ADMIN.md` → *Rate limits*).
 
 ### "It's been 24 hours and still pending"
 

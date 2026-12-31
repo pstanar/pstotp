@@ -9,18 +9,6 @@ For the happy-path setup that avoids most of these, start with
 
 ## Server runtime
 
-### Service won't start — "Jwt:Secret is required"
-
-**Cause.** Production configuration doesn't set `Jwt:Secret` and the
-server isn't in the zero-config SQLite mode that would auto-generate
-one. The secret is only auto-created when `DatabaseProvider` is unset
-and no connection string is provided.
-
-**Fix.** Set `Jwt:Secret` to a base64-encoded 256-bit key. Generate one
-with `openssl rand -base64 32` (Linux/macOS) or
-`[Convert]::ToBase64String([byte[]](1..32 | % {Get-Random -Max 256}))`
-(PowerShell). See `docs/DEPLOY.md` → *Configuration and secrets*.
-
 ### Startup fails with "Permission denied" writing to the data directory on a CIFS/NFS mount
 
 **Cause.** The container runs as a non-root `pstotp` user (created
@@ -154,7 +142,7 @@ isn't setting it, or `ReverseProxy:KnownProxies` doesn't include the
 proxy's IP.
 
 **Fix.** Ensure the proxy sets `X-Forwarded-Proto $scheme`. Add the
-proxy's IP (or range) to `ReverseProxy:KnownProxies`. Loopback is
+proxy's IP (or a range such as `172.16.0.0/12`) to `ReverseProxy:KnownProxies`. Loopback is
 allowed by default — if your proxy isn't on loopback, you must list it.
 
 ### "Address already in use" on port 5000

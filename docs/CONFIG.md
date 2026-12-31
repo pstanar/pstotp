@@ -14,7 +14,8 @@ Later wins when the same key is set in more than one place:
    `ASPNETCORE_ENVIRONMENT` (`Development` is checked in; `Production`
    is yours to author).
 3. External config file — `ConfigFile` / `PsTotpConfigFile` env var or
-   `--config <path>` CLI arg. Merged on top of the built-in files.
+   `--config <path>` CLI arg. Merged on top of the built-in files. A file
+   named this way must exist, or the server does not start.
 4. Environment variables, using ASP.NET's `__` delimiter.
 5. Command-line arguments (ASP.NET's standard `--Key=Value` syntax).
 
@@ -89,8 +90,10 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 ### `ConfigFile` / `PsTotpConfigFile`
 
 - **Environment variable** (either name works); or `--config <path>`
-  CLI arg; or config-file key.
-- Type: `string` (absolute path)
+  CLI arg, which wins over them; or config-file key.
+- Type: `string` (path). `--config` is relative to the current directory,
+  the other two to the server's working folder. A missing file stops
+  the server at start-up.
 - Purpose: Path to an external JSON config file merged on top of
   `appsettings.json` and `appsettings.<Env>.json`.
 - Notes: Handy for keeping production secrets out of the deployed
@@ -102,13 +105,15 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 ### `Jwt:Secret`
 
 - Type: `string` (base64-encoded 256-bit key)
-- Default: auto-generated and persisted to
-  `{DataDirectory}/jwt-secret.key` in zero-config SQLite mode only.
+- Default: generated and saved to `{DataDirectory}/jwt-secret.key`, with
+  any database provider.
 - Env var: `Jwt__Secret`
-- Purpose: Symmetric signing key for access and refresh JWTs.
-- Notes: **Required** in non-zero-config deployments. Generate with
-  `openssl rand -base64 32`. Rotating it invalidates every outstanding
-  access and refresh token — users will be forced to sign in again.
+- Purpose: Symmetric signing key for access tokens (JWT).
+- Notes: Set it yourself if the data directory is not persistent or several
+  instances serve the same users; generate one with
+  `openssl rand -base64 32`. Changing it invalidates outstanding access
+  tokens. Refresh tokens are stored in the database and keep working, so
+  signed-in clients get new access tokens.
 
 ### `Jwt:Issuer`
 
@@ -241,8 +246,10 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 
 ### `ReverseProxy:KnownProxies`
 
-- Type: `string[]` (IP addresses)
-- Default: loopback (`127.0.0.1`, `::1`) trusted; nothing else.
+- Type: `string[]` (IP addresses or ranges such as `172.16.0.0/12`)
+- Default: loopback (`127.0.0.1`, `::1`) trusted; nothing else. Listing
+  anything replaces that default. An entry that is neither is logged and
+  ignored.
 - Env var: `ReverseProxy__KnownProxies__0=10.0.0.1`
 - Purpose: IPs whose `X-Forwarded-*` headers the server will trust.
   Without this set for a non-loopback proxy, the server will not
@@ -277,8 +284,9 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 ### `EnableShutdown`
 
 - Type: `bool`
-- Default: `true` when the server is running zero-config SQLite
-  standalone (single-user), `false` otherwise.
+- Default: `true` with SQLite (configured or zero-config) when not run as
+  a Windows or systemd service, outside the `Development` environment;
+  `false` otherwise.
 - Env var: `EnableShutdown`
 - Purpose: When `true`, exposes a **Shut Down** action in the web UI
   that an authenticated user can trigger to stop the service cleanly.
@@ -293,18 +301,12 @@ Array entries use index suffixes: `Fido2:Origins:0`, `Fido2:Origins:1`,
 ### `OpenBrowser`
 
 - Type: `bool`
-- Default: `true` when the server is running zero-config SQLite
-  standalone; `false` otherwise.
+- Default: `true` in the same case as `EnableShutdown` above; `false`
+  otherwise.
 - Env var: `OpenBrowser`
 - Purpose: When `true`, the server opens the system default browser
   to the server's URL at startup. Handy for double-click use.
 - Notes: Set to `false` for headless / systemd / Docker deployments.
-  Known bug: once a `Kestrel__Certificates__Default__*` cert is
-  configured (e.g. for the mkcert-based local HTTPS setup in
-  `docs/DEPLOY.md`), URL resolution for this feature breaks and it
-  fails to open the browser — Kestrel still binds and serves fine
-  regardless. Set this to `false` and open the browser yourself (or
-  from a launcher script) when running with a custom cert.
 
 ## Admin
 
@@ -357,7 +359,7 @@ so the server can't mail verification codes:
 - Env var: `Email__Username`, `Email__Password`
 - Purpose: SMTP auth credentials.
 - Notes: Basic SMTP auth only — XOAUTH2 (Outlook.com, Google without
-  app passwords) is tracked in `memory/future_work.md`.
+  app passwords) is not supported yet.
 
 ### `Email:FromAddress`
 
@@ -455,8 +457,8 @@ and fills in:
 - `Fido2:ServerDomain = localhost`; `Fido2:Origins` built from the
   current Kestrel URLs.
 - `AllowedOrigins` built from the same URLs.
-- `EnableShutdown = true` and `OpenBrowser = true` (defaults flip to
-  `false` the moment the server is running anything else).
+- `EnableShutdown = true` and `OpenBrowser = true` (also with a configured
+  SQLite database; `false` with another provider or as a service).
 
 This is the mode the desktop "run-on-demand" scenario relies on. See
 `docs/DEPLOY.md` → *Personal, run-on-demand* for context.
