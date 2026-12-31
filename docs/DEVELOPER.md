@@ -409,7 +409,7 @@ Gradle tasks require it — the wrapper pulls in Gradle on first run, and
 any JDK 17+ on `PATH` (or `JAVA_HOME`) will do.
 
 A signed release build (keystore configuration, AAB/APK distribution) is
-not yet set up. See `memory/future_work.md` for the current plan.
+not yet set up.
 
 ## Conventions
 

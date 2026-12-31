@@ -25,8 +25,8 @@ issue first so we can talk it through:
   think you need server-side search over vault contents, re-read
   `docs/architecture/threat-model.md` first.
 - **Crypto primitives.** AES-256-GCM, Argon2id, HKDF, ECDH P-256, the
-  per-scope AAD strings, and the key hierarchy in
-  `docs/architecture/key-hierarchy.md` are not up for casual revision.
+  per-scope AAD strings, and the key hierarchy
+  (`docs/API.md` → *Keys and envelopes*) are not up for casual revision.
   Bug fixes are welcome; redesigns need a conversation.
 - **UI framework choices.** React + TypeScript + Tailwind + shadcn on
   the web, Jetpack Compose on Android. No framework swaps, no parallel

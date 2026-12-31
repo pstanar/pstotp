@@ -20,6 +20,10 @@ public static partial class App
                   "the auto-resolved default.")]
     private static partial void LogAllowedOriginsMismatch(Microsoft.Extensions.Logging.ILogger logger, string allowed, string listen);
 
+    [LoggerMessage(Level = Microsoft.Extensions.Logging.LogLevel.Warning,
+        Message = "ReverseProxy:KnownProxies entry '{Entry}' is neither an address nor a range such as 10.0.0.0/8; ignored.")]
+    private static partial void LogUnusableProxy(Microsoft.Extensions.Logging.ILogger logger, string entry);
+
     public static void Configure(WebApplication app)
     {
         // OpenAPI export mode: when set, the host is being booted only to
@@ -37,28 +41,7 @@ public static partial class App
         // Reverse-proxy setup: honor X-Forwarded-Proto/Host/For so the app knows
         // the original scheme (https) and client IP. Must run before any
         // middleware that consumes these values (auth cookies, redirects).
-        var forwardedOptions = new ForwardedHeadersOptions
-        {
-            ForwardedHeaders = ForwardedHeaders.XForwardedFor
-                               | ForwardedHeaders.XForwardedProto
-                               | ForwardedHeaders.XForwardedHost,
-        };
-        // Trust only configured proxy addresses (defaults to loopback). If you
-        // deploy nginx on a different host, add its IP to ReverseProxy:KnownProxies.
-        forwardedOptions.KnownIPNetworks.Clear();
-        forwardedOptions.KnownProxies.Clear();
-        var knownProxies = app.Configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [];
-        foreach (var proxy in knownProxies)
-        {
-            if (System.Net.IPAddress.TryParse(proxy, out var ip))
-                forwardedOptions.KnownProxies.Add(ip);
-        }
-        if (forwardedOptions.KnownProxies.Count == 0)
-        {
-            forwardedOptions.KnownProxies.Add(System.Net.IPAddress.Loopback);
-            forwardedOptions.KnownProxies.Add(System.Net.IPAddress.IPv6Loopback);
-        }
-        app.UseForwardedHeaders(forwardedOptions);
+        app.UseForwardedHeaders(ForwardedHeadersFor(app.Configuration, app.Logger));
 
         // Serve the app under an optional path prefix (e.g. "/totp") so it can
         // run behind a reverse proxy that preserves the prefix in the upstream
@@ -173,6 +156,37 @@ public static partial class App
             app.MapOpenApi();
             app.MapScalarApiReference();
         }
+    }
+
+    internal static ForwardedHeadersOptions ForwardedHeadersFor(
+        IConfiguration configuration, Microsoft.Extensions.Logging.ILogger logger)
+    {
+        var forwardedOptions = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor
+                               | ForwardedHeaders.XForwardedProto
+                               | ForwardedHeaders.XForwardedHost,
+        };
+        // Trust only configured proxy addresses and ranges (defaults to loopback). If you
+        // deploy nginx on a different host, add its IP to ReverseProxy:KnownProxies.
+        forwardedOptions.KnownIPNetworks.Clear();
+        forwardedOptions.KnownProxies.Clear();
+        var knownProxies = configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [];
+        foreach (var proxy in knownProxies)
+        {
+            if (System.Net.IPAddress.TryParse(proxy, out var ip))
+                forwardedOptions.KnownProxies.Add(ip);
+            else if (System.Net.IPNetwork.TryParse(proxy, out var network))
+                forwardedOptions.KnownIPNetworks.Add(network);
+            else
+                LogUnusableProxy(logger, proxy);
+        }
+        if (forwardedOptions.KnownProxies.Count == 0 && forwardedOptions.KnownIPNetworks.Count == 0)
+        {
+            forwardedOptions.KnownProxies.Add(System.Net.IPAddress.Loopback);
+            forwardedOptions.KnownProxies.Add(System.Net.IPAddress.IPv6Loopback);
+        }
+        return forwardedOptions;
     }
 
     /// <summary>

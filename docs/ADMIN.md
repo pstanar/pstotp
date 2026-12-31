@@ -71,15 +71,13 @@ to expand their detail panel, which exposes the actions below.
 
 ### Disable / enable
 
-`Disable` flips `User.DisabledAt` to the current timestamp. The server
-revokes the user's JWT access tokens **immediately** via the
-`token-version` claim check, so they're signed out of everything within
-seconds — even if they have a live vault open. Refresh tokens are also
-refused while the user is disabled.
+`Disable` sets `User.DisabledAt` to the current time. From then on the server
+refuses the user's requests, even with a vault open, and revokes their
+refresh tokens.
 
-When you `Enable` again, `DisabledAt` clears and the user can log in on
-their next attempt (they still need a fresh password login; the old
-tokens stay revoked).
+`Enable` clears `DisabledAt`. Revoked refresh tokens stay revoked, so the
+user signs in again once their access token runs out; an access token that
+has not yet expired (up to 15 minutes old) works again.
 
 Use disable when you want to suspend an account without destroying its
 data — e.g. while you investigate suspicious activity. Use it in preference
@@ -213,7 +211,7 @@ Events you'll see (from `src/Server.Api/AuditEvents.cs`):
   `recovery_material_released`, `recovery_completed`,
   `recovery_codes_regenerated`, `recovery_session_cancelled`
 - **Admin**: `user_disabled`, `user_enabled`, `user_deleted`,
-  `force_password_reset_set`
+  `force_password_reset_set`, `registration_enabled_changed`
 - **Backup**: `backup_exported`, `backup_restored`
 - **Vault**: `vault_exported`, `vault_imported`
 - **WebAuthn**: `webauthn_credential_registered`,
@@ -254,8 +252,7 @@ the short version for an admin's routine:
 
 Headless / scripted backup is **not supported today** — login is a
 password-derived verifier flow, so there's no `curl`-friendly
-authentication path. Use the UI. (Machine-auth for admin endpoints is
-tracked in `memory/future_work.md`.)
+authentication path. Use the UI.
 
 ## Session and token lifecycle
 
@@ -302,6 +299,10 @@ a fixed wall-clock.
 - **Recovery start**: 3 wrong recovery codes per email / 1 hour, to block
   brute-forcing them. Separately, 5 wrong passwords per email and client
   address / 15 minutes.
+- **Password change and code regeneration**: 5 wrong passwords per user /
+  15 minutes.
+- **Registration** and **password reset**: 5 starts per client address /
+  1 hour, each counted on its own.
 
 These are enforced by an in-memory limiter and reset on server restart.
 

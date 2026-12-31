@@ -16,6 +16,9 @@ services:
       # - AllowedOrigins=https://totp.example.com
       # - Fido2__ServerDomain=totp.example.com
       # - Fido2__Origins__0=https://totp.example.com
+      # The proxy's address as the container sees it. For a proxy on the Docker host that is the
+      # gateway of the compose network, so give the address or a range such as 172.16.0.0/12:
+      # - ReverseProxy__KnownProxies__0=172.16.0.0/12
     depends_on:
       db:
         condition: service_healthy

@@ -109,6 +109,12 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
   build takes Node from the official image and verifies the Android tools download. Building now needs Node.js 24.15 or newer.
 - The build scripts and `docker compose up --build` look for newer base images, so they need the registries to be
   reachable.
+- **`--config <path>` was documented but ignored**, so the server could start on an empty default database. It now
+  works. A config file named by `--config`, `ConfigFile` or `PsTotpConfigFile` that does not exist now stops the
+  server instead of being skipped.
+- **Address ranges in `ReverseProxy:KnownProxies` were ignored** without a word. They now work, and an entry that is
+  neither an address nor a range is logged.
+- The documentation has been corrected where it described things the software does not do.
 - **The all-in-one build (`Dockerfile.build`) failed on a branch named `build/...`.**
 - The npm license list no longer contains the paths of the machine that built the release.
 - **`build.ps1` went on after a failed step** and could package an old or incomplete build under the new version. It

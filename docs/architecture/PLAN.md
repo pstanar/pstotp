@@ -453,7 +453,7 @@ Goal:
 
 Flow:
 1. User selects an approved device to revoke from a still-trusted device or recovery session.
-2. System requires step-up authentication for revocation.
+2. Revocation needs a signed-in approved device; no further authentication is asked for.
 3. Server sets `devices.status = revoked` and timestamps `revoked_at`.
 4. Server revokes the matching `device` envelope in `vault_key_envelopes`.
 5. Future sync or unlock requests from that device are denied.
@@ -1060,7 +1060,7 @@ Response:
 ```
 
 #### `POST /api/devices/{deviceId}/approve`
-Approves a pending device after step-up auth on an approved device.
+Approves a pending device from an approved device, once the code the new device shows has been typed there.
 
 Request:
 ```json
@@ -1089,7 +1089,7 @@ Response:
 Rejects a pending device approval request.
 
 #### `POST /api/devices/{deviceId}/revoke`
-Revokes an approved device after step-up auth.
+Revokes an approved device. Needs a signed-in approved device.
 
 ### Recovery codes
 #### `POST /api/recovery/codes/regenerate`
@@ -1729,4 +1729,4 @@ All server and web client features are implemented:
 
 ### Phase 6: Partial
 - **Deployment story**: Dockerfile + docker-compose.yaml + `build.sh`/`build.ps1` with versioning; reverse-proxy walkthrough in DEPLOY.md; verified end-to-end behind nginx with a real TLS certificate at both root and `/prefix` deployments
-- **Not started**: OAuth2 SMTP (XOAUTH2) for Outlook.com / Gmail without app passwords; iOS client; signed Android release build (keystore wiring, Play Store listing); documentation backlog (see `memory/future_work.md`)
+- **Not started**: OAuth2 SMTP (XOAUTH2) for Outlook.com / Gmail without app passwords; iOS client; signed Android release build (keystore wiring, Play Store listing)
