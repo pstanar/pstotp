@@ -3,23 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-/**
- * Derives versionName from `git describe --tags --dirty`.
- * Strips a leading "v" so tags like v0.9.0 become 0.9.0.
- * Falls back to the supplied default when git is unavailable, the project
- * isn't a git repo, or no tag is reachable from HEAD.
- */
-fun gitVersionName(fallback: String): String {
+/** Output of a Git command, or null when Git is unavailable, fails or prints nothing. */
+fun gitOutput(vararg args: String): String? {
     return try {
         val exec = providers.exec {
-            commandLine("git", "describe", "--tags", "--dirty=-dirty")
+            commandLine("git", *args)
             isIgnoreExitValue = true
         }
         val exitCode = exec.result.get().exitValue
         val output = exec.standardOutput.asText.get().trim()
-        if (exitCode == 0 && output.isNotEmpty()) output.removePrefix("v") else fallback
+        if (exitCode == 0) output.ifEmpty { null } else null
     } catch (_: Exception) {
-        fallback
+        null
     }
 }
 
@@ -31,8 +26,11 @@ android {
         applicationId = "io.github.pstanar.pstotp"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = gitVersionName(fallback = "1.0.0")
+        // The number of commits, so that a later build can be installed over an earlier
+        // one. A shallow clone counts only what it fetched.
+        versionCode = gitOutput("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+        // From the nearest tag, without its leading "v": v0.9.0 becomes 0.9.0.
+        versionName = gitOutput("describe", "--tags", "--dirty=-dirty")?.removePrefix("v") ?: "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

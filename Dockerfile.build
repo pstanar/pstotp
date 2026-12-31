@@ -9,7 +9,7 @@
 # artifacts without polluting their host.
 #
 # Usage:
-#   docker build -f Dockerfile.build -o publish .
+#   docker build --pull -f Dockerfile.build -o publish .
 #
 # The `-o publish` (aka `--output type=local,dest=./publish`) flag
 # tells BuildKit to write the final stage's filesystem to ./publish
@@ -20,15 +20,19 @@
 # image from inside Docker needs DinD or a socket mount, and you
 # already have Docker — so build it separately from the main file:
 #
-#   docker build -t pstotp -t pstotp:$(git describe --tags) .
+#   docker build --pull -t pstotp .
 
 ARG DOTNET_SDK_VERSION=10.0
-ARG NODE_MAJOR=22
+ARG NODE_MAJOR=24
 # Android command-line tools bootstrap. Pinned so builds are reproducible;
-# bump with --build-arg CMDLINE_TOOLS_VERSION=... when you roll forward.
+# bump both when you roll forward. The download is checked against the SHA-256.
 ARG CMDLINE_TOOLS_VERSION=11076708
+ARG CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
 ARG ANDROID_PLATFORM=35
 ARG ANDROID_BUILD_TOOLS=35.0.0
+
+# Node.js is copied from the official image, so no install script is run.
+FROM node:${NODE_MAJOR}-bookworm-slim AS node
 
 # ---------------------------------------------------------------------------
 # Stage 1 — tools
@@ -39,25 +43,24 @@ ARG ANDROID_BUILD_TOOLS=35.0.0
 # ---------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_VERSION} AS tools
 
-ARG NODE_MAJOR
 ARG CMDLINE_TOOLS_VERSION
+ARG CMDLINE_TOOLS_SHA256
 ARG ANDROID_PLATFORM
 ARG ANDROID_BUILD_TOOLS
 
-# OS tooling: curl/gnupg for NodeSource, git for version detection, zip
+# OS tooling: curl for downloads, git for version detection, zip
 # for the win-x64 archive, unzip for the Android command-line tools
 # bootstrap, and the headless JDK 17 that Gradle 9 + AGP 8.13 require.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg git zip unzip openjdk-17-jdk-headless \
+      ca-certificates curl git zip unzip openjdk-17-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 
-# Node.js at the major version we ship on. NodeSource is the lowest-friction
-# way to get a non-ancient Node on Debian.
-RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
- && apt-get update \
- && apt-get install -y --no-install-recommends nodejs \
- && rm -rf /var/lib/apt/lists/*
+# Node.js at the major version we ship on.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
@@ -67,6 +70,7 @@ ENV ANDROID_HOME=/opt/android-sdk
 ENV PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
 RUN mkdir -p "$ANDROID_HOME/cmdline-tools" \
  && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip" -o /tmp/cmdtools.zip \
+ && echo "${CMDLINE_TOOLS_SHA256}  /tmp/cmdtools.zip" | sha256sum -c - \
  && unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools" \
  && mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest" \
  && rm /tmp/cmdtools.zip \

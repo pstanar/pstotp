@@ -1,5 +1,5 @@
 # Stage 1: Build SPA
-FROM node:22-alpine AS spa
+FROM node:24-alpine AS spa
 ARG APP_VERSION=0.0.0
 WORKDIR /app
 COPY client/web/package*.json ./
@@ -11,8 +11,8 @@ RUN VITE_APP_VERSION=$APP_VERSION npm run build
 # shipped in the final image). Generated here so the Dockerfile doesn't
 # depend on `build.sh` having been run first.
 RUN mkdir -p /licenses/npm \
-    && npx --yes license-checker-rseidelsohn --production --json --out /licenses/npm/licenses.json \
-    && npx --yes license-checker-rseidelsohn --production --markdown --out /licenses/npm/licenses.md
+    && npx --no-install license-checker --production --relativeModulePath --relativeLicensePath --json --out /licenses/npm/licenses.json \
+    && npx --no-install license-checker --production --markdown --out /licenses/npm/licenses.md
 
 # Stage 2: Build .NET backend
 FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build

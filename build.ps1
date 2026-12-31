@@ -10,21 +10,25 @@ $Config    = 'Release'
 
 $Rids = @('win-x64', 'linux-x64', 'osx-arm64')
 
-# Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA
+# Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA.
+# Only a clean checkout of the tag itself gets the bare version as its label,
+# which names the archives, the APK and the image.
 $Version = git describe --tags --abbrev=0 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $Version) { $Version = '0.0.0' }
 $Version = $Version -replace '^v', ''
 $Long = git describe --tags --long 2>$null
 if ($Long -match '-(\d+)-g') { $Build = $Matches[1] } else { $Build = '0' }
+$VersionLabel = if ($Build -eq '0') { $Version } else { "$Version.$Build" }
+git diff --quiet HEAD
+if ($LASTEXITCODE -ne 0) { $VersionLabel = "$VersionLabel-dirty" }
 
 # From here on a failing tool stops the build, as `set -e` does in build.sh.
-# ErrorActionPreference alone does not cover native commands. The git describe
-# calls above stay outside: they fail when there is no tag yet.
+# ErrorActionPreference alone does not cover native commands. The git calls above
+# stay outside: their exit code is an answer (no tag yet, uncommitted changes).
 $PSNativeCommandUseErrorActionPreference = $true
 
 $Sha = git rev-parse --short HEAD
 $VersionSha = "g$Sha"
-$VersionLabel = if ($Build -eq '0') { $Version } else { "$Version.$Build" }
 Write-Host "Version: $VersionLabel+$VersionSha"
 
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
@@ -105,9 +109,9 @@ try {
 # npm dependencies (production only — devDependencies aren't shipped).
 Push-Location $SpaDir
 try {
-    npx --yes license-checker-rseidelsohn --production --json `
+    npx --no-install license-checker --production --relativeModulePath --relativeLicensePath --json `
         --out "$LicensesDir/npm/licenses.json"
-    npx --yes license-checker-rseidelsohn --production --markdown `
+    npx --no-install license-checker --production --markdown `
         --out "$LicensesDir/npm/licenses.md"
 } finally {
     Pop-Location
@@ -142,7 +146,7 @@ if ($env:SKIP_DOCKER_IMAGE) {
     Write-Host "`n=== Skipping server Docker image (SKIP_DOCKER_IMAGE set) ==="
 } else {
     Write-Host "`n=== Building Docker image ==="
-    docker build --build-arg "APP_VERSION=$VersionLabel+$VersionSha" -t pstotp -t "pstotp:$Version" $ScriptDir
+    docker build --pull --build-arg "APP_VERSION=$VersionLabel+$VersionSha" -t pstotp -t "pstotp:$VersionLabel" $ScriptDir
 }
 
 # Platform publishes
@@ -150,7 +154,7 @@ foreach ($Rid in $Rids) {
     foreach ($SelfContained in @($true, $false)) {
         if ($SelfContained) { $Label = 'self-contained' } else { $Label = 'framework-dependent' }
 
-        $Name = "pstotp-$Version-$Rid-$Label"
+        $Name = "pstotp-$VersionLabel-$Rid-$Label"
         Write-Host "`n=== Publishing $Name ==="
 
         dotnet publish $Project `
@@ -221,7 +225,7 @@ if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
         Pop-Location
     }
     $ApkSrc = "$AndroidDir/app/build/outputs/apk/debug/app-debug.apk"
-    $ApkDst = "$OutDir/pstotp-$Version-android-debug.apk"
+    $ApkDst = "$OutDir/pstotp-$VersionLabel-android-debug.apk"
     Copy-Item $ApkSrc $ApkDst
     Write-Host "    $ApkDst"
 } else {

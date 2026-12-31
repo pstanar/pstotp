@@ -30,8 +30,12 @@ Both scripts stop at the first step that fails.
 
 The script derives the version from the nearest `git` tag (falling back to
 `0.0.0`), adds the number of commits since that tag as the build number,
-and a short SHA as metadata. Running either script requires the .NET SDK,
-Node.js, and — if you want the Android APK — a JDK 17+ plus the Android
+and a short SHA as metadata. In the names below `<version>` is the bare version
+(`0.9.3`) only for a clean checkout of the tag; otherwise it carries the build
+number (`0.9.3.12`), and `-dirty` if tracked files have changes. The Android
+`versionCode` is the number of commits, so build releases from a full clone.
+Running either script requires the .NET SDK,
+Node.js 24.15 or newer, and — if you want the Android APK — a JDK 17+ plus the Android
 SDK. Output lands in `publish/`:
 
 - `pstotp-<version>-win-x64-{self-contained,framework-dependent}.zip`
@@ -56,14 +60,14 @@ If you have Docker but no .NET SDK / Node / JDK / Android SDK, run the
 whole pipeline in a container:
 
 ```bash
-docker build -f Dockerfile.build -o publish .
+docker build --pull -f Dockerfile.build -o publish .
 ```
 
 That builds a throwaway image carrying every toolchain, runs `build.sh`
 inside it (with `SKIP_DOCKER_IMAGE=1`), and exports `publish/` to the
 host — producing byte-identical artifacts to a native build. The server
 runtime image itself is still built by the main `Dockerfile` on the host
-(`docker build -t pstotp .`); building an image from inside a container
+(`docker build --pull -t pstotp .`); building an image from inside a container
 would need Docker-in-Docker and isn't worth it when you already have
 Docker on the host.
 
