@@ -408,8 +408,10 @@ Android Studio is the most convenient IDE for UI work, but none of the
 Gradle tasks require it — the wrapper pulls in Gradle on first run, and
 any JDK 17+ on `PATH` (or `JAVA_HOME`) will do.
 
-A signed release build (keystore configuration, AAB/APK distribution) is
-not yet set up.
+`./gradlew :app:signReleaseApk` builds the signed release APK; it needs the
+release key (see [`client/android/README.md`](../client/android/README.md)).
+`build.sh` and `build.ps1` stop if an Android SDK is configured and the key is
+not; set `ANDROID_DEBUG_APK=1` to have them build a debug APK instead.
 
 ## Conventions
 

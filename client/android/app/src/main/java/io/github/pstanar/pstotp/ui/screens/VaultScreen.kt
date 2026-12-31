@@ -454,10 +454,8 @@ private fun copyToClipboard(context: Context, label: String, text: String, toast
     val appContext = context.applicationContext
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
         try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                clipboard.clearPrimaryClip()
-                Toast.makeText(appContext, "Clipboard cleared", Toast.LENGTH_SHORT).show()
-            }
+            clipboard.clearPrimaryClip()
+            Toast.makeText(appContext, "Clipboard cleared", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) { }
     }, CLIPBOARD_CLEAR_DELAY_MS)
 }

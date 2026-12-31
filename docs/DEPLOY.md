@@ -40,9 +40,14 @@ SDK. Output lands in `publish/`:
 - `pstotp-<version>-win-x64-{self-contained,framework-dependent}.zip`
 - `pstotp-<version>-linux-x64-{self-contained,framework-dependent}.tar.gz`
 - `pstotp-<version>-osx-arm64-{self-contained,framework-dependent}.tar.gz`
-- `pstotp-<version>-android-debug.apk` — Android debug APK (only produced
-  when `ANDROID_HOME` / `ANDROID_SDK_ROOT` is set; release-signed APK is
-  not wired up yet)
+- `pstotp-<version>-android.apk` — Android APK signed with the release key (only produced when `ANDROID_HOME` /
+  `ANDROID_SDK_ROOT` is set). The build stops unless these are set:
+  - `PSTOTP_KEYSTORE`: path of the release keystore
+  - `PSTOTP_KEYSTORE_PASSWORD`: its password
+  - `PSTOTP_KEY_ALIAS`: the key in it, `pstotp` if unset
+
+  Without the release key, set `ANDROID_DEBUG_APK=1` to get `pstotp-<version>-android-debug.apk` instead, which is
+  not for release. The container build does this.
 - `licenses/` — NuGet + npm attribution manifests (also copied inside
   every archive)
 - `SHA256SUMS` — checksums for every `pstotp-*` artifact
@@ -64,7 +69,8 @@ docker build --pull -f Dockerfile.build -o publish .
 
 That builds a throwaway image carrying every toolchain, runs `build.sh`
 inside it (with `SKIP_DOCKER_IMAGE=1`), and exports `publish/` to the
-host — the same set of artifacts as a native build. The server
+host — the same set of artifacts as a native build,
+except that the APK is a debug build. The server
 runtime image itself is still built by the main `Dockerfile` on the host
 (`docker build --pull -t pstotp .`); building an image from inside a container
 would need Docker-in-Docker and isn't worth it when you already have

@@ -91,7 +91,8 @@ RUN mkdir -p "$ANDROID_HOME/cmdline-tools" \
 FROM tools AS build
 WORKDIR /src
 COPY . .
-RUN SKIP_DOCKER_IMAGE=1 ./build.sh
+# The release key stays out of the container, so the APK here is a debug build.
+RUN SKIP_DOCKER_IMAGE=1 ANDROID_DEBUG_APK=1 ./build.sh
 
 # ---------------------------------------------------------------------------
 # Stage 3 — export
