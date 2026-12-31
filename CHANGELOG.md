@@ -101,6 +101,16 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 
 ### Fixed
 
+- **A build between releases looked like the last release.** Archives, the APK and the image tag now carry the full
+  version (`0.9.3.12`), with `-dirty` for uncommitted changes.
+- **Every Android build had `versionCode` 1.** It is now the number of commits, so Android can tell which build is
+  newer and refuses to install an older one over it.
+- Release builds no longer run unpinned code: the license list tool is pinned in the web lockfile, the all-in-one
+  build takes Node from the official image and verifies the Android tools download. Building now needs Node.js 24.15 or newer.
+- The build scripts and `docker compose up --build` look for newer base images, so they need the registries to be
+  reachable.
+- **The all-in-one build (`Dockerfile.build`) failed on a branch named `build/...`.**
+- The npm license list no longer contains the paths of the machine that built the release.
 - **`build.ps1` went on after a failed step** and could package an old or incomplete build under the new version. It
   now stops, as `build.sh` does, and needs PowerShell 7.4 or newer.
 - **An account recovery was lost when the page was closed during the hold period** (web). The browser now remembers it,

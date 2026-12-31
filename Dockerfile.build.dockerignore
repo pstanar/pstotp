@@ -30,3 +30,8 @@ src/Server.Api/appsettings.LocalProduction.json
 *.DotSettings.user
 Thumbs.db
 .DS_Store
+
+# The patterns above would also drop parts of .git, such as the refs of a
+# branch named build/something. The build needs the whole directory.
+!.git
+!.git/**

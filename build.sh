@@ -9,7 +9,9 @@ CONFIG="Release"
 
 RIDS=("win-x64" "linux-x64" "osx-arm64")
 
-# Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA
+# Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA.
+# Only a clean checkout of the tag itself gets the bare version as its label,
+# which names the archives, the APK and the image.
 VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
 BUILD=$(git describe --tags --long 2>/dev/null | sed 's/.*-\([0-9]*\)-g.*/\1/' || echo "0")
 SHA=$(git rev-parse --short HEAD)
@@ -18,6 +20,9 @@ if [[ "$BUILD" == '0' ]]; then
     VERSION_LABEL="$VERSION"
 else
     VERSION_LABEL="${VERSION}.${BUILD}"
+fi
+if ! git diff --quiet HEAD; then
+    VERSION_LABEL="${VERSION_LABEL}-dirty"
 fi
 echo "Version: ${VERSION_LABEL}+${VERSION_SHA}"
 
@@ -70,9 +75,9 @@ DOTNET_ROLL_FORWARD=LatestMajor dotnet dotnet-project-licenses "${LICENSE_COMMON
 DOTNET_ROLL_FORWARD=LatestMajor dotnet dotnet-project-licenses "${LICENSE_COMMON[@]}" --md
 
 # npm dependencies (production only — devDependencies aren't shipped).
-(cd "$SPA_DIR" && npx --yes license-checker-rseidelsohn --production --json \
+(cd "$SPA_DIR" && npx --no-install license-checker --production --relativeModulePath --relativeLicensePath --json \
     --out "$LICENSES_DIR/npm/licenses.json")
-(cd "$SPA_DIR" && npx --yes license-checker-rseidelsohn --production --markdown \
+(cd "$SPA_DIR" && npx --no-install license-checker --production --markdown \
     --out "$LICENSES_DIR/npm/licenses.md")
 
 cat > "$LICENSES_DIR/README.md" <<EOF
@@ -105,7 +110,7 @@ if [ -n "${SKIP_DOCKER_IMAGE:-}" ]; then
 else
     echo ""
     echo "=== Building Docker image ==="
-    docker build --build-arg APP_VERSION="${VERSION_LABEL}+${VERSION_SHA}" -t pstotp -t "pstotp:$VERSION" "$SCRIPT_DIR"
+    docker build --pull --build-arg APP_VERSION="${VERSION_LABEL}+${VERSION_SHA}" -t pstotp -t "pstotp:$VERSION_LABEL" "$SCRIPT_DIR"
 fi
 
 # Platform publishes
@@ -117,7 +122,7 @@ for RID in "${RIDS[@]}"; do
             LABEL="framework-dependent"
         fi
 
-        NAME="pstotp-${VERSION}-${RID}-${LABEL}"
+        NAME="pstotp-${VERSION_LABEL}-${RID}-${LABEL}"
         echo ""
         echo "=== Publishing $NAME ==="
 
@@ -180,7 +185,7 @@ if [ -n "${ANDROID_HOME:-}" ] || [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 
     (cd "$ANDROID_DIR" && ./gradlew --no-daemon :app:assembleDebug)
     APK_SRC="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
-    APK_DST="$OUT_DIR/pstotp-${VERSION}-android-debug.apk"
+    APK_DST="$OUT_DIR/pstotp-${VERSION_LABEL}-android-debug.apk"
     cp "$APK_SRC" "$APK_DST"
     echo "    $APK_DST"
 else

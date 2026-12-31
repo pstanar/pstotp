@@ -66,7 +66,7 @@ plain editor and command-line tools. If you use an IDE, common choices are:
 Required tooling:
 
 - **.NET SDK 10.0** or newer — `dotnet --version` should print 10.x.
-- **Node.js 20 LTS** or newer (Vite 7, `@types/node ^24`).
+- **Node.js 24.15 LTS** or newer (the license list tool needs it).
 - **JDK 17** for Android builds. The Gradle wrapper is committed, so Gradle
   itself doesn't need to be installed separately.
 - **Android SDK** with platform 35 (target/compile) and platform-tools, plus
