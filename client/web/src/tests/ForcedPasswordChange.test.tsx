@@ -133,7 +133,9 @@ describe("signing in while a password reset is forced", () => {
     });
     render(<LoginForm onSwitchToRegister={() => {}} />);
     await userEvent.click(screen.getByRole("button", { name: "Sign in with passkey" }));
-    await userEvent.type(await screen.findByLabelText("Password"), PASSWORD);
+    // The sign-in form has a "Password" field too, disabled while the passkey is checked: wait for the unlock form.
+    await screen.findByRole("button", { name: "Unlock Vault" });
+    await userEvent.type(screen.getByLabelText("Password"), PASSWORD);
     await userEvent.click(screen.getByRole("button", { name: "Unlock Vault" }));
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: "/" }));
