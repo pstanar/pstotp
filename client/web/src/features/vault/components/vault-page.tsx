@@ -1,9 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useVaultStore } from "@/stores/useVaultStore";
 import { useAuthStore } from "@/stores/useAuthStore";
-import { useSettingsStore } from "@/stores/useSettingsStore";
 import { withBasePath } from "@/lib/base-path";
-import { useInactivityLock } from "@/hooks/use-inactivity-lock";
 import { encryptEntry } from "@/features/vault/utils/vault-crypto";
 import { isWiped } from "@/lib/crypto";
 import { buildOtpauthUri } from "@/features/vault/utils/otpauth-uri";
@@ -90,21 +88,12 @@ export function VaultPage() {
   const [shuttingDown, setShuttingDown] = useState(false);
   const { toast } = useToast();
   const email = useAuthStore((s) => s.email);
-  const lock = useVaultStore((s) => s.lock);
   const navigate = useNavigate();
 
   // Fetch system info (shutdown availability)
   useEffect(() => {
     getSystemInfo().then(setSystemInfo).catch(() => {});
   }, []);
-
-  // Auto-lock after the configured inactivity window. 0 ms means "Never".
-  const lockTimeoutMs = useSettingsStore((s) => s.lockTimeoutMs);
-  useInactivityLock(
-    () => { lock(); void navigate({ to: "/login" }); },
-    lockTimeoutMs,
-    isUnlocked && lockTimeoutMs > 0,
-  );
 
   useEffect(() => {
     document.title = email ? `PsTotp - ${email}` : "PsTotp";
