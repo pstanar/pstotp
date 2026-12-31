@@ -101,6 +101,8 @@ new `--rename-account ID NEW_EMAIL` command, then start again. See `docs/TROUBLE
 
 ### Fixed
 
+- **The web app locked itself only on the vault page.** An unlocked vault left open on Settings, Devices, the audit
+  log or another page now locks after the idle time too.
 - **A build between releases looked like the last release.** Archives, the APK and the image tag now carry the full
   version (`0.9.3.12`), with `-dirty` for uncommitted changes.
 - **Every Android build had `versionCode` 1.** It is now the number of commits, so Android can tell which build is

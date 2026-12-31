@@ -1,30 +1,90 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
-import { useVaultStore } from "@/stores/useVaultStore";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render } from "@testing-library/react";
+import { RootLayout } from "@/app/root-layout";
 import { generateVaultKey } from "@/lib/crypto";
+import { useAuthStore } from "@/stores/useAuthStore";
+import { DEFAULT_LOCK_TIMEOUT_MS, useSettingsStore } from "@/stores/useSettingsStore";
+import { useVaultStore } from "@/stores/useVaultStore";
 
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", () => ({
+  Outlet: () => null,
+  useNavigate: () => navigate,
+  // Any page but the vault: the lock must not depend on which one is open.
+  useRouterState: () => "/settings",
+}));
+vi.mock("@/components/theme-provider", () => ({
+  ThemeProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock("@/hooks/use-shutdown-on-close", () => ({ useShutdownOnClose: () => {} }));
+
+const idle = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+const openVault = () => {
+  useVaultStore.getState().setVaultKey(generateVaultKey());
+  useVaultStore.getState().unlock([]);
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  navigate.mockReset();
+  useSettingsStore.getState().setLockTimeoutMs(DEFAULT_LOCK_TIMEOUT_MS);
+});
 afterEach(() => {
   useVaultStore.getState().lock();
-  vi.restoreAllMocks();
+  useAuthStore.getState().passwordResetDone();
+  vi.useRealTimers();
 });
 
 describe("WebAutoLockAfterInactivity", () => {
-  it("lock clears vault entries and zeros key (simulating inactivity timeout)", () => {
-    const key = generateVaultKey();
-    useVaultStore.getState().setVaultKey(key);
-    useVaultStore.getState().unlock([{
-      id: "1", version: 1, issuer: "Test", accountName: "user",
-      secret: "ABC", algorithm: "SHA1", digits: 6, period: 30,
-    }]);
+  it("locks an open vault after the idle time and goes to sign-in", () => {
+    openVault();
+    render(<RootLayout />);
+
+    idle(DEFAULT_LOCK_TIMEOUT_MS);
+
+    expect(useVaultStore.getState().vaultKey).toBeNull();
+    expect(useVaultStore.getState().isUnlocked).toBe(false);
+    expect(navigate).toHaveBeenCalledWith({ to: "/login" });
+  });
+
+  it("starts the idle time again on input", () => {
+    openVault();
+    render(<RootLayout />);
+
+    idle(DEFAULT_LOCK_TIMEOUT_MS - 1);
+    fireEvent.keyDown(window);
+    idle(DEFAULT_LOCK_TIMEOUT_MS - 1);
 
     expect(useVaultStore.getState().isUnlocked).toBe(true);
-    expect(useVaultStore.getState().entries).toHaveLength(1);
+  });
 
-    // Simulate what the inactivity hook does: call lock()
-    useVaultStore.getState().lock();
+  it("leaves the vault open when the setting is Never", () => {
+    useSettingsStore.getState().setLockTimeoutMs(0);
+    openVault();
+    render(<RootLayout />);
 
-    expect(useVaultStore.getState().isUnlocked).toBe(false);
-    expect(useVaultStore.getState().entries).toHaveLength(0);
-    expect(useVaultStore.getState().vaultKey).toBeNull();
+    idle(24 * 60 * 60 * 1000);
+
+    expect(useVaultStore.getState().isUnlocked).toBe(true);
+  });
+
+  // That screen signs out when idle, which locking first would cut short: the session would stay open.
+  it("leaves a forced password reset to its own screen", () => {
+    openVault();
+    useAuthStore.getState().requirePasswordReset();
+    render(<RootLayout />);
+
+    idle(DEFAULT_LOCK_TIMEOUT_MS);
+
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does nothing while no vault is open", () => {
+    render(<RootLayout />);
+
+    idle(DEFAULT_LOCK_TIMEOUT_MS);
+
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("clears decrypted entries from memory on lock", () => {
