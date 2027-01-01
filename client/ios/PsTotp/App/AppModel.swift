@@ -8,7 +8,12 @@ import SwiftUI
 @MainActor
 @Observable
 final class AppModel {
-    enum Phase: Equatable { case loading, needsSetup, locked, unlocked }
+    enum Phase: Equatable {
+        case loading
+        /// The vault couldn't be read, so whether there is one is unknown. `start()` tries again.
+        case failed
+        case needsSetup, locked, unlocked
+    }
 
     private(set) var phase: Phase = .loading
     private(set) var entries: [VaultEntry] = []
@@ -56,6 +61,8 @@ final class AppModel {
     private(set) var lastSyncAt: String?
 
     private(set) var connection: Connection = .standalone
+    /// The saved session couldn't be read at startup; the next unlock tries again.
+    private var connectionUnread = false
 
     private let repository: VaultRepository
     private let iconLibrary: IconLibraryRepository
@@ -136,8 +143,11 @@ final class AppModel {
 
     // MARK: Startup
 
+    /// Also the "Try Again" action after a failed start.
     func start() async {
-        guard phase == .loading else { return }
+        guard phase == .loading || phase == .failed else { return }
+        phase = .loading
+        errorMessage = nil
         do {
             let setUp = try await repository.isSetUp()
             sortMode = SortMode.fromStorageKey(try await repository.getSetting(SettingsKeys.sortMode))
@@ -158,11 +168,12 @@ final class AppModel {
                 biometrics.removeKey()
                 try? auth.removeAllSecrets()
             }
-            try await restoreConnection()
+            await restoreConnection()
             phase = setUp ? .locked : .needsSetup
         } catch {
-            errorMessage = "Could not open the vault: \(error.localizedDescription)"
-            phase = .needsSetup
+            // Never the set-up screen: there may well be a vault.
+            errorMessage = error.localizedDescription
+            phase = .failed
         }
     }
 
@@ -182,6 +193,10 @@ final class AppModel {
             errorMessage = nil
             phase = .unlocked
             return true
+        } catch RepositoryError.alreadySetUp {
+            errorMessage = "This device already has a vault. Unlock it with its password."
+            phase = .locked
+            return false
         } catch {
             errorMessage = "Setup failed: \(error.localizedDescription)"
             return false
@@ -228,6 +243,7 @@ final class AppModel {
             // "unlocked" with no entries.
             let decrypted = try await repository.getAllEntries(vaultKey: key)
             let library = (try? await iconLibrary.load(vaultKey: key)) ?? []
+            if connectionUnread { await restoreConnection() }
             vaultKey = key
             entries = decrypted
             libraryIcons = library
@@ -274,13 +290,25 @@ final class AppModel {
         case failed(String)
     }
 
-    private func restoreConnection() async throws {
-        try? await auth.restoreSession()
-        if try await auth.isConnected(), let url = try await auth.serverUrl() {
-            connection = .connected(serverUrl: url, email: try await repository.getSetting(SettingsKeys.email) ?? "")
-            lastSyncAt = try await repository.getSetting(SettingsKeys.lastSyncAt)
-        } else {
-            connection = .standalone
+    /// Never fails: the vault works without its server. When the tokens can't be read, the account
+    /// shows as signed out rather than as never connected.
+    private func restoreConnection() async {
+        connectionUnread = false
+        do {
+            try await auth.restoreSession()
+            if try await auth.isConnected(), let url = try await auth.serverUrl() {
+                connection = .connected(serverUrl: url, email: try await repository.getSetting(SettingsKeys.email) ?? "")
+                lastSyncAt = try await repository.getSetting(SettingsKeys.lastSyncAt)
+            } else {
+                connection = .standalone
+            }
+        } catch {
+            connectionUnread = true
+            if (try? await repository.isConnected()) == true, let url = try? await auth.serverUrl() {
+                connection = .expired(serverUrl: url, email: (try? await repository.getSetting(SettingsKeys.email)) ?? "")
+            } else {
+                connection = .standalone
+            }
         }
     }
 
@@ -586,6 +614,7 @@ final class AppModel {
         if connected {
             passwordResetRequired = await auth.passwordResetRequired
             connection = .connected(serverUrl: serverUrl, email: email)
+            connectionUnread = false
             requestSync()
         }
         return nil

@@ -57,6 +57,14 @@ struct VaultRepositoryTests {
         #expect(Data(base64Encoded: try #require(try await repo.getSetting(SettingsKeys.kdfSalt)))?.count == 16)
     }
 
+    @Test func setupRefusesToReplaceAnExistingVault() async throws {
+        let repo = VaultRepository(db: try AppDatabase.inMemory())
+        let key = try await repo.setupPassword("pw-pw-pw-pw")
+        await #expect(throws: RepositoryError.alreadySetUp) { _ = try await repo.setupPassword("other-other") }
+        #expect(try await repo.unlockVault(password: "pw-pw-pw-pw") == key)
+        #expect(try await repo.unlockVault(password: "other-other") == nil)
+    }
+
     @Test func corruptStoredSettingsThrowInsteadOfReportingWrongPassword() async throws {
         _ = try await repo.setupPassword("pw-pw-pw-pw")
         try await repo.setSetting(SettingsKeys.kdfSalt, "!!! not base64 !!!")

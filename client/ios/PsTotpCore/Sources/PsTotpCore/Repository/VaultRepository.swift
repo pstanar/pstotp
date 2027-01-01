@@ -32,12 +32,16 @@ public final class VaultRepository: Sendable {
 
     /// Create the password, persist the salt/verifier/wrapped vault key atomically, and return the
     /// new vault key.
+    ///
+    /// - Throws: ``RepositoryError/alreadySetUp`` when there is a vault: a new key would make its
+    ///   entries unreadable for good.
     public func setupPassword(_ password: String) async throws -> Data {
         let result = try await Self.offMainThread { try KeyDerivation.setupPassword(password) }
 
         // One transaction: a crash between the verifier and the wrapped key must not leave a vault
         // that reports itself set up but can never be unlocked.
         try await db.writer.write { db in
+            guard try !SettingsQueries.isSetUp(db) else { throw RepositoryError.alreadySetUp }
             try SettingsQueries.set(db, SettingsKeys.kdfSalt, result.salt.base64EncodedString())
             try SettingsQueries.set(db, SettingsKeys.passwordVerifier, result.verifier.base64EncodedString())
             try SettingsQueries.set(db, SettingsKeys.encryptedVaultKey, result.encryptedVaultKey.base64EncodedString())
@@ -321,6 +325,7 @@ public final class VaultRepository: Sendable {
 }
 
 public enum RepositoryError: Error, Equatable {
+    case alreadySetUp
     case corruptSettings
     case malformedPayload
 }

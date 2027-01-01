@@ -97,6 +97,26 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+/// A Keychain that can be made unreadable, as it can be before the first unlock after a restart.
+final class FlakySecretStore: SecretStore, @unchecked Sendable {
+    struct Unreadable: Error {}
+    private let store: InMemorySecretStore
+    private let lock = NSLock()
+    private var broken: Bool
+
+    init(_ store: InMemorySecretStore, broken: Bool) {
+        self.store = store
+        self.broken = broken
+    }
+
+    func repair() { lock.withLock { broken = false } }
+
+    private func check() throws { if lock.withLock({ broken }) { throw Unreadable() } }
+    func get(_ key: SecretKey) throws -> String? { try check(); return try store.get(key) }
+    func setAll(_ items: [SecretKey: String]) throws { try check(); try store.setAll(items) }
+    func remove(_ key: SecretKey) throws { try check(); try store.remove(key) }
+}
+
 @MainActor
 @Suite("AppModel connected mode")
 struct AppModelConnectionTests {
@@ -109,10 +129,10 @@ struct AppModelConnectionTests {
 
     init() throws { db = try AppDatabase.inMemory() }
 
-    private func model(_ replies: [ScriptedTransport.Reply]) -> (AppModel, ScriptedTransport) {
+    private func model(_ replies: [ScriptedTransport.Reply], secrets: SecretStore? = nil) -> (AppModel, ScriptedTransport) {
         let transport = ScriptedTransport(replies)
         let repository = VaultRepository(db: db)
-        let server = AppModel.makeServerSession(db: db, repository: repository, biometrics: biometrics, secrets: secrets, transport: transport)
+        let server = AppModel.makeServerSession(db: db, repository: repository, biometrics: biometrics, secrets: secrets ?? self.secrets, transport: transport)
         return (AppModel(repository: repository, iconLibrary: IconLibraryRepository(db: db), biometrics: biometrics, server: server), transport)
     }
 
@@ -160,6 +180,30 @@ struct AppModelConnectionTests {
         let (model, _) = model([])
         await model.start()
         return model
+    }
+
+    @Test func aKeychainErrorAtStartupKeepsTheVaultAndReconnectsOnceReadable() async throws {
+        let (first, _) = await unlockedModel(try loginReplies(password: "server pw", serverKey: KeyDerivation.generateVaultKey()))
+        #expect(await first.connect(serverUrl: "x.test", email: "me@x.test", password: "server pw") == .connected)
+        await first.waitForPendingSync()
+
+        let keychain = FlakySecretStore(secrets, broken: true)
+        let (relaunch, _) = model([], secrets: keychain)
+        await relaunch.start()
+        #expect(relaunch.phase == .locked)
+        #expect(relaunch.connection == .expired(serverUrl: "https://x.test/api", email: "me@x.test"))
+
+        // Still unreadable: the vault opens all the same.
+        #expect(await relaunch.unlock(password: "server pw"))
+        #expect(relaunch.entries.map(\.issuer) == ["GitHub", "AWS"])
+        #expect(relaunch.connection == .expired(serverUrl: "https://x.test/api", email: "me@x.test"))
+
+        relaunch.lock()
+        keychain.repair()
+        #expect(await relaunch.unlock(password: "server pw"))
+        #expect(relaunch.connection == .connected(serverUrl: "https://x.test/api", email: "me@x.test"))
+        await relaunch.waitForPendingSync()
+        #expect(relaunch.syncState == .idle)
     }
 
     @Test func connectingTurnsOffTheBiometricCopyOfTheOldKey() async throws {
