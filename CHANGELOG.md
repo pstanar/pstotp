@@ -4,6 +4,30 @@ User-visible and operator-visible changes. Newest first.
 
 ## Unreleased
 
+### Upgrading: Android
+
+The app is now signed with a private release key. **Install the new APK over the old one. Do not uninstall: that
+deletes a vault stored only on the phone.**
+
+1. Export your vault first (Settings, format "Encrypted"; the other formats hold readable secrets). Keep the file
+   until you have unlocked the updated app, then delete it.
+2. Server operators: before anyone updates, add the new fingerprint to `Android:CertFingerprints` as a second entry
+   (`Android__CertFingerprints__1` if you use environment variables), keep the old one, and restart. Check that
+   `https://<your-domain>/.well-known/assetlinks.json` lists both. Otherwise passkey sign-in stops working on Android.
+
+   ```
+   38:0A:2D:85:56:42:27:81:C0:1A:2C:2B:0D:69:2C:80:32:4B:DB:61:7B:CD:9A:B2:5E:47:9D:67:EB:C9:D3:A0
+   ```
+
+3. Update the app on every phone, then the server. An older app cannot sign in to an updated server.
+4. When every phone is updated, remove the old fingerprint (the one that starts `5B:53:E3`).
+
+If Android refuses the update, keep the old app and report it. After updating, builds signed with the debug key can
+no longer be installed over the app.
+
+Android 9 or newer is now required. A phone on Android 8 cannot update: export the vault and move it to a newer phone
+before the server is updated.
+
 ### Upgrading: Docker Compose
 
 - The Postgres volume is now mounted at `/var/lib/postgresql`, which Postgres 18 requires; the database container did

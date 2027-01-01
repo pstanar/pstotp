@@ -1,3 +1,7 @@
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -24,7 +28,8 @@ android {
 
     defaultConfig {
         applicationId = "io.github.pstanar.pstotp"
-        minSdk = 26
+        // 28: the oldest Android that can follow the move to the release key (signing-lineage.bin).
+        minSdk = 28
         targetSdk = 37
         // The number of commits, so that a later build can be installed over an earlier
         // one. A shallow clone counts only what it fetched.
@@ -76,6 +81,102 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+/**
+ * Sign the release APK with the private release key.
+ *
+ * The signing config of the Android plugin cannot attach a lineage, so apksigner is run here.
+ * The lineage lets the release key install over builds signed with the public debug key.
+ */
+abstract class SignReleaseApk @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Internal abstract val unsignedApk: RegularFileProperty
+    @get:Internal abstract val signedApk: RegularFileProperty
+    @get:Internal abstract val lineage: RegularFileProperty
+    @get:Internal abstract val buildToolsDir: DirectoryProperty
+
+    @TaskAction
+    fun sign() {
+        val apk = signedApk.get().asFile
+        // A failed run must not leave an earlier APK that looks like this run's.
+        apk.delete()
+
+        // Read when the task runs, so that the password is not stored in the configuration cache.
+        fun env(name: String) = System.getenv(name)?.takeIf { it.isNotEmpty() }
+        fun required(name: String) = env(name) ?: throw GradleException(
+            "$name is not set. Signing a release needs the release key; for a debug APK run :app:assembleDebug",
+        )
+        val keystore = File(required("PSTOTP_KEYSTORE"))
+        // Only checked here: apksigner reads it from the environment it inherits.
+        required("PSTOTP_KEYSTORE_PASSWORD")
+        val alias = env("PSTOTP_KEY_ALIAS") ?: "pstotp"
+        // Gradle would resolve a relative path against the daemon's directory, not the caller's.
+        if (!keystore.isAbsolute) throw GradleException("PSTOTP_KEYSTORE must be an absolute path")
+        if (!keystore.isFile) throw GradleException("No keystore at $keystore")
+
+        val tools = buildToolsDir.get().asFile
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        val zipalign = tools.resolve(if (windows) "zipalign.exe" else "zipalign")
+        val aligned = temporaryDir.resolve("aligned.apk")
+        exec.exec {
+            commandLine(zipalign.path, "-f", "-P", "16", "4", unsignedApk.get().asFile.path, aligned.path)
+        }
+
+        // Signed and checked in the task's own directory, so only a good APK reaches the output.
+        val signed = temporaryDir.resolve("signed.apk")
+        val lineagePath = lineage.get().asFile.path
+        // The oldest Android that reads the lineage. An older one would need the debug key.
+        val minSdkSigned = "28"
+        apksigner(
+            "sign",
+            "--ks", keystore.path,
+            "--ks-key-alias", alias,
+            "--ks-pass", "env:PSTOTP_KEYSTORE_PASSWORD",
+            "--lineage", lineagePath,
+            "--min-sdk-version", minSdkSigned,
+            "--rotation-min-sdk-version", minSdkSigned,
+            "--v1-signing-enabled", "false",
+            "--v2-signing-enabled", "false",
+            "--v4-signing-enabled", "false",
+            "--out", signed.path,
+            aligned.path,
+        )
+
+        // The lineage lists the certificates oldest first.
+        val newest = certificates(apksigner("lineage", "--in", lineagePath, "--print-certs")).last()
+        val signers = certificates(apksigner("verify", "--print-certs", "--min-sdk-version", minSdkSigned, signed.path))
+        if (signers.toSet() != setOf(newest)) {
+            throw GradleException("Signed with $signers, expected the newest certificate in the lineage, $newest")
+        }
+        signed.copyTo(apk, overwrite = true)
+        logger.lifecycle("Signed $apk")
+    }
+
+    private fun apksigner(vararg args: String): String {
+        val java = File(System.getProperty("java.home"), "bin/java").path
+        val jar = buildToolsDir.get().asFile.resolve("lib/apksigner.jar").path
+        val output = ByteArrayOutputStream()
+        exec.exec {
+            commandLine(listOf(java, "-jar", jar) + args)
+            standardOutput = output
+        }
+        return output.toString()
+    }
+
+    private fun certificates(output: String) =
+        Regex("certificate SHA-256 digest: ([0-9a-f]{64})").findAll(output).map { it.groupValues[1] }.toList()
+}
+
+val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release")
+
+tasks.register<SignReleaseApk>("signReleaseApk") {
+    group = "build"
+    description = "Build the release APK and sign it with the release key (PSTOTP_KEYSTORE)"
+    dependsOn("assembleRelease")
+    unsignedApk.set(releaseApkDir.map { it.file("app-release-unsigned.apk") })
+    signedApk.set(releaseApkDir.map { it.file("app-release.apk") })
+    lineage.set(rootProject.layout.projectDirectory.file("signing-lineage.bin"))
+    buildToolsDir.set(androidComponents.sdkComponents.sdkDirectory.map { it.dir("build-tools/${android.buildToolsVersion}") })
 }
 
 /**

@@ -35,3 +35,7 @@ Thumbs.db
 # branch named build/something. The build needs the whole directory.
 !.git
 !.git/**
+
+# Signing keys
+**/*.p12
+**/*.jks

@@ -44,3 +44,7 @@ Desktop.ini
 /client/android/local.properties
 
 /publish/
+
+## Signing keys
+*.p12
+*.jks

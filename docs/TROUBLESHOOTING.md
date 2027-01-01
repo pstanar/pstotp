@@ -321,6 +321,14 @@ a code** (the recovery codes shown once at registration) rather than
 expecting the first device to auto-approve itself — that's the
 intended bootstrap path, not a first-device auto-approve.
 
+### Android: "App not installed" when updating
+
+**Cause.** The APK is not signed with a key the installed app accepts: for example a debug build over a release build,
+or an APK someone else signed. Android 8 cannot install releases at all.
+
+**Fix.** Do not uninstall first: that deletes a vault stored only on the phone. Check that the APK comes from the
+project's releases. If you must reinstall, export your vault from Settings, then uninstall, install and import.
+
 ### Android passkey: "No passkeys available" / "No credentials"
 
 **Cause.** Credential Manager couldn't match any stored credential to
@@ -339,8 +347,9 @@ the RP ID. Usually:
 
 - Confirm `curl https://<apex>/.well-known/assetlinks.json` returns
   the expected JSON with your SHA-256 cert fingerprints.
-- Confirm the fingerprint in config matches `keytool -printcert
-  -jarfile <apk>` (or `gradlew signingReport`).
+- Confirm the fingerprint in config matches
+  `apksigner verify --print-certs <apk>` (`apksigner` is in the
+  Android SDK's `build-tools`).
 - If you changed RP IDs, users have to register fresh passkeys.
 
 ### Web passkey: "The operation either timed out or was not allowed"

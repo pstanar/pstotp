@@ -72,7 +72,7 @@ builds are cached.
 
 ## Build and run
 
-### Debug builds (all we ship today)
+### Debug builds
 
 ```bash
 ./gradlew :app:assembleDebug              # build debug APK
@@ -80,18 +80,23 @@ builds are cached.
 ./gradlew :app:compileDebugKotlin         # quick compile check without packaging
 ```
 
-The debug APK is signed with the Android Studio-generated debug
-keystore at `~/.android/debug.keystore`. Same cert across all your
-debug builds, same SHA-256 fingerprint — stable for WebAuthn dev
-testing against your local server.
+The debug APK is signed with `client/android/debug.keystore`, which is committed, so every debug build has the same
+certificate fingerprint. The key is public: a debug build is for development only.
 
 APK location: `app/build/outputs/apk/debug/app-debug.apk`.
 
-### Release builds — not yet wired
+### Release builds
 
-A signed release build (keystore configuration, AAB/APK distribution,
-R8 shrink / Proguard rules) is not yet set up. Until it lands,
-distribute via debug APKs or build from source.
+```bash
+export PSTOTP_KEYSTORE=/path/to/release.p12   # absolute; set PSTOTP_KEY_ALIAS if the alias is not "pstotp"
+read -rs PSTOTP_KEYSTORE_PASSWORD && export PSTOTP_KEYSTORE_PASSWORD   # keeps it out of the shell history
+./gradlew :app:signReleaseApk                 # app/build/outputs/apk/release/app-release.apk
+```
+
+The task signs with apksigner and attaches `signing-lineage.bin`, the proof that the debug key handed over to the
+release key. That is what lets a release install over an earlier debug build. Every sideloaded release needs it, and
+it only works with the project's release key. To sign with a key of your own, run `./gradlew :app:assembleRelease` and
+sign the unsigned APK with `apksigner`.
 
 ## Tests
 
@@ -174,8 +179,8 @@ Server-side prerequisites for passkey flows:
   setting those two config keys is enough. Fingerprints from
   `./gradlew :app:signingReport` (look for the `debug` variant's SHA-256).
 - `Android:PackageName = io.github.pstanar.pstotp`.
-- `Android:CertFingerprints = [ "<debug-cert-SHA-256>" ]`. Release cert
-  fingerprint goes here too once signing is wired — Credential Manager
+- `Android:CertFingerprints = [ "<debug-cert-SHA-256>" ]`. A server
+  for released APKs needs the release fingerprint instead (see `docs/CONFIG.md`). Credential Manager
   matches against whichever cert actually signed the installed APK.
 
 For production, Digital Asset Links at

@@ -31,6 +31,39 @@ $Sha = git rev-parse --short HEAD
 $VersionSha = "g$Sha"
 Write-Host "Version: $VersionLabel+$VersionSha"
 
+# The Android APK, if an SDK is configured. It is signed with the private release
+# key; ANDROID_DEBUG_APK=1 builds a debug APK instead, which needs no key and is
+# not for release. All of it is settled here, so that a build with a missing or
+# mistyped key stops before anything is removed or built.
+$AndroidSdk = $env:ANDROID_HOME ? $env:ANDROID_HOME : $env:ANDROID_SDK_ROOT
+$AndroidDir = "$ScriptDir/client/android"
+$KeystorePassword = $env:PSTOTP_KEYSTORE_PASSWORD
+if ($env:ANDROID_DEBUG_APK -eq '1') {
+    $ApkTask = ':app:assembleDebug'
+    $ApkSrc = "$AndroidDir/app/build/outputs/apk/debug/app-debug.apk"
+    $ApkDst = "$OutDir/pstotp-$VersionLabel-android-debug.apk"
+} else {
+    $ApkTask = ':app:signReleaseApk'
+    $ApkSrc = "$AndroidDir/app/build/outputs/apk/release/app-release.apk"
+    $ApkDst = "$OutDir/pstotp-$VersionLabel-android.apk"
+    if ($AndroidSdk) {
+        if (-not ($env:PSTOTP_KEYSTORE -and $KeystorePassword)) {
+            throw 'Set PSTOTP_KEYSTORE and PSTOTP_KEYSTORE_PASSWORD to sign the Android APK, or ANDROID_DEBUG_APK=1 to build a debug APK instead.'
+        }
+        if (-not ([IO.Path]::IsPathFullyQualified($env:PSTOTP_KEYSTORE) -and (Test-Path -LiteralPath $env:PSTOTP_KEYSTORE -PathType Leaf))) {
+            throw 'PSTOTP_KEYSTORE must be the absolute path of the keystore file.'
+        }
+    }
+}
+
+# Taken out of the environment, so that only the Gradle call below sees it. The
+# environment is the caller's too, so it is put back at the end or on failure.
+Remove-Item Env:PSTOTP_KEYSTORE_PASSWORD -ErrorAction Ignore
+trap {
+    if ($KeystorePassword) { $env:PSTOTP_KEYSTORE_PASSWORD = $KeystorePassword }
+    break
+}
+
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item $OutDir -ItemType Directory | Out-Null
 
@@ -184,16 +217,13 @@ foreach ($Rid in $Rids) {
     }
 }
 
-# Android APK (debug build).
+# Android APK.
 #
-# Requires an Android SDK plus a JDK 17+. We only ship the debug-signed
-# artifact for now — it's enough to smoke-test the build pipeline and
-# hand out to known testers. A release-signed APK will be wired in later
-# once a real upload keystore exists. If the SDK isn't configured we
-# skip the step rather than fail, so server-only build hosts still work.
-if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
-    Write-Host "`n=== Building Android APK (debug) ==="
-    $AndroidDir = "$ScriptDir/client/android"
+# Requires an Android SDK plus a JDK 17+; what is built was settled near the top.
+# If the SDK isn't configured we skip the step rather than fail, so server-only
+# build hosts still work.
+if ($AndroidSdk) {
+    Write-Host "`n=== Building Android APK ==="
 
     # Gradle 9 + AGP 8.13 need JDK 17+. If the user hasn't set JAVA_HOME
     # we fall back to Android Studio's bundled JBR on the usual paths —
@@ -220,12 +250,12 @@ if ($env:ANDROID_HOME -or $env:ANDROID_SDK_ROOT) {
     $gradlew = if ($IsWindows) { "$AndroidDir/gradlew.bat" } else { "$AndroidDir/gradlew" }
     Push-Location $AndroidDir
     try {
-        & $gradlew --no-daemon :app:assembleDebug
+        if ($env:ANDROID_DEBUG_APK -ne '1') { $env:PSTOTP_KEYSTORE_PASSWORD = $KeystorePassword }
+        & $gradlew --no-daemon $ApkTask
     } finally {
+        Remove-Item Env:PSTOTP_KEYSTORE_PASSWORD -ErrorAction Ignore
         Pop-Location
     }
-    $ApkSrc = "$AndroidDir/app/build/outputs/apk/debug/app-debug.apk"
-    $ApkDst = "$OutDir/pstotp-$VersionLabel-android-debug.apk"
     Copy-Item $ApkSrc $ApkDst
     Write-Host "    $ApkDst"
 } else {
@@ -247,3 +277,5 @@ if (-not $env:SKIP_DOCKER_IMAGE) {
     Write-Host "Docker image: pstotp:latest"
 }
 Write-Host "Archives + checksums in $OutDir/"
+
+if ($KeystorePassword) { $env:PSTOTP_KEYSTORE_PASSWORD = $KeystorePassword }

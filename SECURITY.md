@@ -76,9 +76,8 @@ contents, raw passwords, or vault keys.
   transport layer's problem. Deploy behind a reverse proxy with a
   real certificate.
 - **Supply-chain / tampered binaries.** The threat model assumes the
-  running server binary and client builds are authentic. Code-signing
-  on the client side is not yet in place for the Android
-  release.
+  running server binary and client builds are authentic. The Android
+  APK is signed with a release key; the server builds are not signed.
 - **Side-channel analysis.** We use constant-time comparisons for
   password verifier and recovery-code hash checks (via provider
   primitives), but we don't claim resistance to active side-channel
@@ -157,11 +156,10 @@ considered acceptable for the current threat model.
   mark clips as sensitive (API 33+) so they don't appear in previews
   and we clear after 30 seconds, but another app reading the
   clipboard inside that window is outside our control.
-- **Supply-chain / tampered binaries.** A signed Android release
-  build isn't in place yet; in
-  the meantime, users install from source or debug builds whose
-  provenance they have to trust themselves. The server self-contained
-  builds aren't signed either.
+- **Supply-chain / tampered binaries.** The Android APK is signed with
+  a private release key. v0.9.0 to v0.9.2 were debug builds: update to
+  a release-signed build. The server self-contained builds aren't
+  signed.
 - **Admin delete is irreversible.** The admin UI's delete action hard-
   removes a user and all their data in a single transaction. The
   only recovery from a mistaken deletion is restoring an admin
