@@ -230,6 +230,17 @@ struct AppModelConnectionTests {
         #expect(model.entries.count == 2)
     }
 
+    @Test func keyDerivationSettingsThatAreTooHighAreExplained() async {
+        let (model, _) = await unlockedModel([
+            .init(body: #"{"loginSessionId":"\#(guid)","challenge":{"nonce":"AAAA","kdf":{"algorithm":"argon2id","memoryMb":257,"iterations":2,"parallelism":1,"salt":"AQIDBAUGBwgJCgsMDQ4PEA=="}}}"#),
+        ])
+
+        let outcome = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+
+        guard case .failed(let message) = outcome else { Issue.record("expected a failure, got \(outcome)"); return }
+        #expect(message.hasPrefix("The server's key-derivation settings are too high"), "\(message)")
+    }
+
     @Test func pendingDeviceIsReportedNotConnected() async {
         let (model, _) = await unlockedModel([
             .init(body: #"{"loginSessionId":"\#(guid)","challenge":{"nonce":"AAAA","kdf":{"algorithm":"argon2id","memoryMb":32,"iterations":2,"parallelism":1,"salt":"AQIDBAUGBwgJCgsMDQ4PEA=="}}}"#),

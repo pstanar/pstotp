@@ -14,8 +14,8 @@ public enum OtpauthError: Error, Equatable, CustomStringConvertible {
         case .unsupportedType: "Only TOTP is supported (not HOTP)"
         case .missingSecret: "Missing secret parameter"
         case .unsupportedAlgorithm(let a): "Unsupported algorithm: \(a)"
-        case .digitsOutOfRange: "Digits must be between 4 and 10"
-        case .invalidPeriod: "Period must be positive"
+        case .digitsOutOfRange: EntryValidationError.digitsOutOfRange.description
+        case .invalidPeriod: EntryValidationError.periodInvalid.description
         }
     }
 }
@@ -43,11 +43,11 @@ public enum OtpauthUri {
             throw OtpauthError.unsupportedAlgorithm(algorithm)
         }
 
-        let digits = query["digits"].flatMap { Int($0) } ?? 6
-        guard (4...10).contains(digits) else { throw OtpauthError.digitsOutOfRange }
+        let digits = number(query["digits"], fallback: 6)
+        guard EntryValidation.digitsRange.contains(digits) else { throw OtpauthError.digitsOutOfRange }
 
-        let period = query["period"].flatMap { Int($0) } ?? 30
-        guard period > 0 else { throw OtpauthError.invalidPeriod }
+        let period = number(query["period"], fallback: 30)
+        guard EntryValidation.periodRange.contains(period) else { throw OtpauthError.invalidPeriod }
 
         return VaultEntryPlaintext(
             issuer: issuer,
@@ -57,6 +57,13 @@ public enum OtpauthUri {
             digits: digits,
             period: period
         )
+    }
+
+    /// A numeric parameter: `fallback` when absent, and -1 (which no range accepts) when present but no number.
+    /// `digits=8x` quietly becoming 6 would give wrong codes with no hint why.
+    private static func number(_ value: String?, fallback: Int) -> Int {
+        guard let value else { return fallback }
+        return EntryValidation.wholeNumber(value.trimmingCharacters(in: .whitespaces)) ?? -1
     }
 
     /// Split a decoded otpauth label into issuer and account name.

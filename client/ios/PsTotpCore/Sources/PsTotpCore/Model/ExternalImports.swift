@@ -26,8 +26,20 @@ public enum ImportParseError: Error, Equatable, CustomStringConvertible {
 ///   - 2FAS (plain JSON export)
 ///
 /// Each `tryParseX` returns nil when the content doesn't look like that format, so
-/// auto-detect can probe them in turn without throwing.
+/// auto-detect can probe them in turn without throwing. Accounts that are not TOTP would give wrong
+/// codes, so they are left out and added to `skipped`.
 enum ExternalImports {
+
+    /// The `algorithm` numbers of a Google Authenticator export; 0 means unset.
+    private static let migrationAlgorithms = ["SHA1", "SHA1", "SHA256", "SHA512", "MD5"]
+    private static let migrationHotp = 1
+    private static let migrationTotp = 2
+
+    private static func unsupportedType(_ issuer: String, _ accountName: String, _ type: String) -> SkippedEntry {
+        SkippedEntry(
+            name: EntryValidation.skippedName(issuer: issuer, accountName: accountName),
+            reason: "\(type) accounts are not supported")
+    }
 
     /// Build a data URL from an embedded import icon. Aegis stores raw base64 plus `icon_mime`;
     /// 2FAS custom images arrive as a base64 string. Anything else (e.g. 2FAS brand-id objects)
@@ -42,7 +54,9 @@ enum ExternalImports {
     // MARK: Google Authenticator
 
     /// Parses an otpauth-migration:// URI (the "Transfer accounts" QR code).
-    static func tryParseGoogleAuthMigration(_ content: String) throws -> [VaultEntryPlaintext]? {
+    static func tryParseGoogleAuthMigration(
+        _ content: String, skipped: inout [SkippedEntry]
+    ) throws -> [VaultEntryPlaintext]? {
         let line = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard line.hasPrefix("otpauth-migration://") else { return nil }
 
@@ -55,17 +69,19 @@ enum ExternalImports {
         let value = String(dataParam.dropFirst("data=".count))
         let b64 = value.removingPercentEncoding ?? value
         guard let payload = Data(base64Encoded: b64) else { throw ImportParseError.invalidBase64 }
-        return try parseMigrationPayload(payload)
+        return try parseMigrationPayload(payload, skipped: &skipped)
     }
 
-    private static func parseMigrationPayload(_ bytes: Data) throws -> [VaultEntryPlaintext] {
+    private static func parseMigrationPayload(
+        _ bytes: Data, skipped: inout [SkippedEntry]
+    ) throws -> [VaultEntryPlaintext] {
         var reader = ProtoReader(bytes)
         var out = [VaultEntryPlaintext]()
         while !reader.eof {
             let (field, wire) = try reader.readTag()
             if field == 1 && wire == ProtoReader.lengthDelimited {
                 let inner = try reader.readLengthDelimited()
-                if let entry = try parseOtpParameters(inner) { out.append(entry) }
+                if let entry = try parseOtpParameters(inner, skipped: &skipped) { out.append(entry) }
             } else {
                 try reader.skipField(wire)
             }
@@ -73,14 +89,16 @@ enum ExternalImports {
         return out
     }
 
-    private static func parseOtpParameters(_ bytes: Data) throws -> VaultEntryPlaintext? {
+    private static func parseOtpParameters(
+        _ bytes: Data, skipped: inout [SkippedEntry]
+    ) throws -> VaultEntryPlaintext? {
         var reader = ProtoReader(bytes)
         var secret = Data()
         var name = ""
         var issuer = ""
         var algo = 1
         var digits = 1
-        var type = 2
+        var type = migrationTotp
         while !reader.eof {
             let (field, wire) = try reader.readTag()
             switch field {
@@ -93,16 +111,15 @@ enum ExternalImports {
             default: try reader.skipField(wire)
             }
         }
-        if type != 2 { return nil } // HOTP — TOTP only
-
-        let algorithmName: String
-        switch algo {
-        case 2: algorithmName = "SHA256"
-        case 3: algorithmName = "SHA512"
-        default: algorithmName = "SHA1"
-        }
-        let digitCount = digits == 2 ? 8 : 6
         let (resolvedIssuer, resolvedAccount) = resolveIssuerAndAccount(issuer: issuer, name: name)
+        if type != migrationTotp {
+            let typeName = type == migrationHotp ? "HOTP" : "Non-TOTP"
+            skipped.append(unsupportedType(resolvedIssuer, resolvedAccount, typeName))
+            return nil
+        }
+        // An algorithm with no name here is left for validation to reject.
+        let algorithmName = migrationAlgorithms.indices.contains(algo) ? migrationAlgorithms[algo] : "number \(algo)"
+        let digitCount = digits == 2 ? 8 : 6
         let issuerOrUnknown = resolvedIssuer.isBlank ? "Unknown" : resolvedIssuer
         let account = resolvedAccount.isBlank
             ? (resolvedIssuer.isBlank ? "Account" : resolvedIssuer)
@@ -135,63 +152,76 @@ enum ExternalImports {
     // MARK: Aegis
 
     /// Plain (unencrypted) Aegis export: `{ "version":1, "header":{…}, "db":{"entries":[…]} }`.
-    static func tryParseAegis(_ json: JSONObject) -> [VaultEntryPlaintext]? {
+    static func tryParseAegis(_ json: JSONObject, skipped: inout [SkippedEntry]) -> [VaultEntryPlaintext]? {
         guard let db = json.optObject("db"), let entries = db.optArray("entries") else { return nil }
         // Only claim the format if the top-level "header" is present too.
         guard json.has("header") else { return nil }
 
         var out = [VaultEntryPlaintext]()
+        let before = skipped.count
         for case let e as JSONObject in entries {
-            guard e.optString("type") == "totp", let info = e.optObject("info") else { continue }
-            let secret = info.optString("secret")
-            guard !secret.isBlank else { continue }
+            let type = e.optString("type")
+            if type != "totp" {
+                if !type.isEmpty {
+                    skipped.append(unsupportedType(e.optString("issuer"), e.optString("name"), type.uppercased()))
+                }
+                continue
+            }
+            // Without a secret the account is still returned, so that validation reports it.
+            let info = e.optObject("info") ?? [:]
             let issuer = e.optString("issuer")
             let name = e.optString("name")
             out.append(VaultEntryPlaintext(
                 issuer: issuer.isBlank ? "Unknown" : issuer,
                 accountName: name.isBlank ? "Account" : name,
-                secret: secret.uppercased(),
-                algorithm: info.optString("algo", "SHA1").uppercased(),
-                digits: info.optInt("digits", 6),
-                period: info.optInt("period", 30),
+                secret: info.optString("secret").uppercased(),
+                algorithm: (info.optStringField("algo") ?? "SHA1").uppercased(),
+                digits: info.optWholeNumber("digits", 6),
+                period: info.optWholeNumber("period", 30),
                 icon: embeddedIconDataUrl(e.optStringField("icon"), mime: e.optStringField("icon_mime"))
             ))
         }
-        return out.isEmpty ? nil : out
+        return out.isEmpty && skipped.count == before ? nil : out
     }
 
     // MARK: 2FAS
 
-    static func tryParse2Fas(_ json: JSONObject) -> [VaultEntryPlaintext]? {
+    static func tryParse2Fas(_ json: JSONObject, skipped: inout [SkippedEntry]) -> [VaultEntryPlaintext]? {
         guard let services = json.optArray("services") else { return nil }
         // `schemaVersion` is the 2FAS-specific anchor.
         guard json.has("schemaVersion") else { return nil }
 
         var out = [VaultEntryPlaintext]()
+        let before = skipped.count
         for case let svc as JSONObject in services {
-            let secret = svc.optString("secret")
-            guard !secret.isBlank else { continue }
             let otp = svc.optObject("otp") ?? [:]
             let name = svc.optString("name")
             var issuer = otp.optString("issuer")
             if issuer.isBlank { issuer = name }
             if issuer.isBlank { issuer = "Unknown" }
+            // Older exports have no tokenType; those are all TOTP.
+            let tokenType = (otp.optStringField("tokenType") ?? "TOTP").uppercased()
+            if tokenType != "TOTP" {
+                skipped.append(unsupportedType(issuer, otp.optString("account"), tokenType))
+                continue
+            }
             var account = otp.optString("account")
             if account.isBlank { account = name }
             if account.isBlank { account = issuer }
             out.append(VaultEntryPlaintext(
                 issuer: issuer,
                 accountName: account,
-                secret: secret.uppercased(),
-                algorithm: otp.optString("algorithm", "SHA1").uppercased(),
-                digits: otp.optInt("digits", 6),
-                period: otp.optInt("period", 30),
+                // Without a secret the account is still returned, so that validation reports it.
+                secret: svc.optString("secret").uppercased(),
+                algorithm: (otp.optStringField("algorithm") ?? "SHA1").uppercased(),
+                digits: otp.optWholeNumber("digits", 6),
+                period: otp.optWholeNumber("period", 30),
                 // 2FAS icons are usually brand-id objects we can't resolve; only a rare
                 // embedded custom image string yields a data URL.
                 icon: embeddedIconDataUrl(svc.optStringField("icon"), mime: nil)
             ))
         }
-        return out.isEmpty ? nil : out
+        return out.isEmpty && skipped.count == before ? nil : out
     }
 }
 

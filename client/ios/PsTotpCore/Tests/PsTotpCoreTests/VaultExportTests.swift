@@ -29,11 +29,11 @@ struct VaultExportTests {
             VaultEntryPlaintext(issuer: $0.issuer, accountName: $0.accountName, secret: $0.secret,
                                 algorithm: $0.algorithm, digits: $0.digits, period: $0.period, icon: $0.icon)
         }
-        #expect(imported == expected)
+        #expect(imported == .success(expected))
     }
 
     @Test func importsGoogleMigrationUriWithPercentEncodedPadding() throws {
-        guard case .success(let entries) = VaultExport.importAutoDetect(fixtures.googleMigrationUri) else {
+        guard case .success(let entries, _) = VaultExport.importAutoDetect(fixtures.googleMigrationUri) else {
             Issue.record("expected success"); return
         }
         #expect(entries.count == 2)
@@ -49,7 +49,7 @@ struct VaultExportTests {
     @Test func encryptedExportRoundTrips() throws {
         let json = try VaultExport.exportEncrypted(entries: entries, password: "s3cret-pässword")
         #expect(VaultExport.importAutoDetect(json) == .needsPassword)
-        #expect(try VaultExport.importEncrypted(json, password: "s3cret-pässword") == plaintexts)
+        #expect(try VaultExport.importEncrypted(json, password: "s3cret-pässword") == .success(plaintexts))
     }
 
     @Test func encryptedExportHasExpectedEnvelope() throws {
@@ -107,14 +107,10 @@ struct VaultExportTests {
     @Test func autoDetectErrors() {
         #expect(VaultExport.importAutoDetect("hello world") == .error("Unrecognized file format"))
         #expect(VaultExport.importAutoDetect(#"{"foo":1}"#) == .error("Unrecognized file format"))
-        guard case .error(let msg) = VaultExport.importAutoDetect("otpauth://totp/a") else {
-            Issue.record("expected error"); return
-        }
-        #expect(msg.contains("Missing secret"))
-        guard case .error(let google) = VaultExport.importAutoDetect("otpauth-migration://offline") else {
-            Issue.record("expected error"); return
-        }
-        #expect(google == "Could not decode Google Authenticator export")
+        #expect(VaultExport.importAutoDetect("otpauth://totp/a")
+            == .success([], skipped: [SkippedEntry(name: "Link 1", reason: "Missing secret parameter")]))
+        #expect(VaultExport.importAutoDetect("otpauth-migration://offline")
+            == .success([], skipped: [SkippedEntry(name: "Link 1", reason: "Damaged Google Authenticator link")]))
     }
 
     @Test func autoDetectsAegisAnd2Fas() {
@@ -128,33 +124,27 @@ struct VaultExportTests {
 
     // MARK: Validation of imported entries
 
-    @Test func importRejectsEntriesThatCannotProduceCodes() {
+    @Test func importLeavesOutEntriesThatCannotProduceCodes() {
+        func leftOut(_ name: String, _ reason: String) -> VaultExport.ImportResult {
+            .success([], skipped: [SkippedEntry(name: name, reason: reason)])
+        }
         let zeroPeriod = #"{"version":1,"header":{},"db":{"entries":[{"type":"totp","name":"a","issuer":"E","info":{"secret":"JBSWY3DPEHPK3PXP","period":0}}]}}"#
-        #expect(VaultExport.importAutoDetect(zeroPeriod) == .error("Invalid account \"E\": Period must be a positive number"))
-
-        let badSecret = #"{"format":"pstotp-plain","entries":[{"issuer":"E","accountName":"a","secret":"not base32!"}]}"#
-        #expect(VaultExport.importAutoDetect(badSecret) == .error("Invalid account \"E\": Secret key is not valid Base32"))
+        #expect(VaultExport.importAutoDetect(zeroPeriod) == leftOut("E / a", "Period must be between 1 and 86400 seconds"))
 
         let badAlgorithm = #"{"schemaVersion":4,"services":[{"secret":"JBSWY3DPEHPK3PXP","name":"N","otp":{"algorithm":"MD5"}}]}"#
-        #expect(VaultExport.importAutoDetect(badAlgorithm) == .error("Invalid account \"N\": Unsupported algorithm"))
+        #expect(VaultExport.importAutoDetect(badAlgorithm) == leftOut("N / N", "Unsupported algorithm: MD5"))
 
         let badUri = "otpauth://totp/a?secret=!!!!&issuer=E"
-        #expect(VaultExport.importAutoDetect(badUri) == .error("Invalid account \"E\": Secret key is not valid Base32"))
+        #expect(VaultExport.importAutoDetect(badUri) == leftOut("E / a", "Secret key is not valid Base32"))
 
         let noIssuer = "otpauth://totp/alice?secret=!!!!"
-        #expect(VaultExport.importAutoDetect(noIssuer) == .error("Invalid account \"alice\": Secret key is not valid Base32"))
+        #expect(VaultExport.importAutoDetect(noIssuer) == leftOut("alice", "Secret key is not valid Base32"))
     }
 
     @Test func importNormalisesSecrets() {
         let spaced = #"{"format":"pstotp-plain","entries":[{"issuer":"E","accountName":"a","secret":"jbsw y3dp ehpk 3pxp"}]}"#
         #expect(VaultExport.importAutoDetect(spaced) == .success([
             VaultEntryPlaintext(issuer: "E", accountName: "a", secret: "JBSWY3DPEHPK3PXP")]))
-    }
-
-    @Test func encryptedImportRejectsInvalidEntries() throws {
-        let bad = [VaultEntry(id: "1", issuer: "E", accountName: "a", secret: "JBSWY3DPEHPK3PXP", period: 0)]
-        let json = try VaultExport.exportEncrypted(entries: bad, password: "pw")
-        #expect(throws: EntryValidationError.periodInvalid) { try VaultExport.importEncrypted(json, password: "pw") }
     }
 
     /// The vault payload and the export share one JSON shape, so an empty icon means "no icon" in both.
@@ -174,7 +164,7 @@ struct VaultExportTests {
 
 private extension VaultExport.ImportResult {
     func isSuccessCount(_ n: Int) -> Bool {
-        if case .success(let entries) = self { return entries.count == n }
+        if case .success(let entries, _) = self { return entries.count == n }
         return false
     }
 }

@@ -178,6 +178,24 @@ struct ExternalImportsTests {
     }
 }
 
+/// For the tests that don't look at the accounts left out.
+extension ExternalImports {
+    static func tryParseGoogleAuthMigration(_ content: String) throws -> [VaultEntryPlaintext]? {
+        var skipped = [SkippedEntry]()
+        return try tryParseGoogleAuthMigration(content, skipped: &skipped)
+    }
+
+    static func tryParseAegis(_ json: JSONObject) -> [VaultEntryPlaintext]? {
+        var skipped = [SkippedEntry]()
+        return tryParseAegis(json, skipped: &skipped)
+    }
+
+    static func tryParse2Fas(_ json: JSONObject) -> [VaultEntryPlaintext]? {
+        var skipped = [SkippedEntry]()
+        return tryParse2Fas(json, skipped: &skipped)
+    }
+}
+
 /// Tiny protobuf builder used by the tests.
 struct ProtoBuilder {
     private var out = Data()

@@ -43,6 +43,15 @@ struct ConnectedCryptoTests {
         }
     }
 
+    /// The same ceilings as the server and Android (`KdfBounds`). One step over each is cheap enough to hash, so
+    /// a missing check fails here without crashing; the values that crash are in `OversizedValueTests`.
+    @Test(arguments: [(257, 2, 1), (32, 11, 1), (32, 2, 17)])
+    func keyDerivationSettingsAboveTheCeilingAreRefused(memoryMb: Int, iterations: Int, parallelism: Int) {
+        #expect(throws: CryptoError.self) {
+            try Argon2.hash(password: "pw", salt: Data(repeating: 1, count: 16),
+                            memoryMb: memoryMb, iterations: iterations, parallelism: parallelism)
+        }
+    }
     private func recipientKey() throws -> Ecdh.PrivateKey {
         try Ecdh.PrivateKey(rawRepresentation: Data(hex: v.ecdh.recipientPrivateHex))
     }

@@ -113,9 +113,9 @@ extension VaultEntryPlaintext {
         else { return nil }
         self.init(
             issuer: issuer, accountName: accountName, secret: secret,
-            algorithm: obj.optString("algorithm", "SHA1"),
-            digits: obj.optInt("digits", 6),
-            period: obj.optInt("period", 30),
+            algorithm: obj.optStringField("algorithm") ?? "SHA1",
+            digits: obj.optWholeNumber("digits", 6),
+            period: obj.optWholeNumber("period", 30),
             icon: obj.optStringField("icon"))
     }
 }
