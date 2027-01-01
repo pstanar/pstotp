@@ -12,6 +12,8 @@ struct RootView: View {
             switch model.phase {
             case .loading:
                 ProgressView()
+            case .failed:
+                StartupFailureView(message: model.errorMessage ?? "") { Task { await model.start() } }
             case .needsSetup:
                 SetupView(model: model)
             case .locked:

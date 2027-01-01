@@ -20,10 +20,11 @@ struct PsTotpApp: App {
     }
 }
 
-/// Shown if the database can't be opened. Nothing is deleted or reset automatically: the vault file
+/// Shown if the database can't be opened or read. Nothing is deleted or reset automatically: the vault file
 /// is the user's only copy of their (encrypted) secrets.
 struct StartupFailureView: View {
     let message: String
+    var retry: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -36,6 +37,15 @@ struct StartupFailureView: View {
                 .font(.footnote)
                 .foregroundStyle(Palette.onSurfaceVariant)
                 .multilineTextAlignment(.center)
+            if let retry {
+                Text("Your vault has not been changed.")
+                    .font(.footnote)
+                Button(action: retry) {
+                    Text("Try Again").foregroundStyle(Palette.background)
+                }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("startup.retry")
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

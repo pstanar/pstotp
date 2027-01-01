@@ -1,5 +1,6 @@
 import Foundation
 import PsTotpCore
+import SQLite3
 import SwiftUI
 import UIKit
 import Testing
@@ -37,6 +38,57 @@ struct AppModelTests {
 
         let relaunch = await started()          // same database, new process
         #expect(relaunch.phase == .locked)
+    }
+
+    /// Runs SQL on the database file behind the app's back.
+    private func execute(_ sql: String, on url: URL) {
+        var handle: OpaquePointer?
+        #expect(sqlite3_open(url.path, &handle) == SQLITE_OK)
+        #expect(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+    }
+
+    @Test func aDatabaseErrorAtStartupIsNotAnInvitationToSetUp() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("vault.db")
+        let onDisk = try AppDatabase.open(at: file)
+        func launch() -> AppModel {
+            AppModel(repository: VaultRepository(db: onDisk), iconLibrary: IconLibraryRepository(db: onDisk), biometrics: biometrics)
+        }
+        let first = launch()
+        await first.start()
+        #expect(await first.setupPassword(strong, confirm: strong))
+        #expect(await first.addEntry(plain("GitHub")) == nil)
+
+        execute("ALTER TABLE settings RENAME TO hidden", on: file)
+        let model = launch()
+        await model.start()
+        #expect(model.phase == .failed)
+        #expect(model.errorMessage != nil)
+
+        // Trying again while it still fails changes nothing; once it can be read, the vault is there.
+        await model.start()
+        #expect(model.phase == .failed)
+        execute("ALTER TABLE hidden RENAME TO settings", on: file)
+        await model.start()
+        #expect(model.phase == .locked)
+        #expect(model.errorMessage == nil)
+        #expect(await model.unlock(password: strong))
+        #expect(model.entries.map(\.issuer) == ["GitHub"])
+    }
+
+    @Test func settingUpOverAnExistingVaultIsRefused() async {
+        let stale = await started()          // saw no vault
+        let other = await started()
+        #expect(await other.setupPassword(strong, confirm: strong))
+        #expect(await other.addEntry(plain("GitHub")) == nil)
+
+        #expect(await stale.setupPassword("An0ther!Passw0rd", confirm: "An0ther!Passw0rd") == false)
+        #expect(stale.phase == .locked)
+        #expect(stale.errorMessage == "This device already has a vault. Unlock it with its password.")
+        #expect(await stale.unlock(password: strong))
+        #expect(stale.entries.map(\.issuer) == ["GitHub"])
     }
 
     @Test func weakPasswordIsRejectedWithoutCreatingAVault() async {
