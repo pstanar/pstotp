@@ -9,6 +9,14 @@ CONFIG="Release"
 
 RIDS=("win-x64" "linux-x64" "osx-arm64")
 
+# The git and dotnet tool calls work on the current directory.
+cd "$SCRIPT_DIR"
+
+# Windows has no executable bit, so Git Bash's tar would pack a server that Linux
+# and macOS refuse to start. The tar on macOS doesn't know the option or need it.
+TAR_MODE=''
+case "$(uname -s)" in MINGW*|MSYS*) TAR_MODE='--mode=a+rx' ;; esac
+
 # Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA.
 # Only a clean checkout of the tag itself gets the bare version as its label,
 # which names the archives, the APK and the image.
@@ -171,13 +179,14 @@ for RID in "${RIDS[@]}"; do
         # Ship the third-party license manifests inside each archive so
         # redistribution satisfies attribution requirements out of the box.
         cp -R "$LICENSES_DIR" "$OUT_DIR/$NAME/licenses"
+        cp "$SCRIPT_DIR/LICENSE" "$OUT_DIR/$NAME/LICENSE"
 
         # Archive: zip for Windows, tar.gz for Linux/macOS
         echo "    Archiving $NAME..."
         if [[ "$RID" == win-* ]] && command -v zip &>/dev/null; then
             (cd "$OUT_DIR" && zip -qr "$NAME.zip" "$NAME")
         else
-            tar -czf "$OUT_DIR/$NAME.tar.gz" -C "$OUT_DIR" "$NAME"
+            tar $TAR_MODE -czf "$OUT_DIR/$NAME.tar.gz" -C "$OUT_DIR" "$NAME"
         fi
 
         rm -rf "$OUT_DIR/$NAME"

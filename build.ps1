@@ -10,6 +10,32 @@ $Config    = 'Release'
 
 $Rids = @('win-x64', 'linux-x64', 'osx-arm64')
 
+# The git and dotnet tool calls work on the current directory. It is the caller's
+# too, so it is put back at the end or on failure.
+Push-Location $ScriptDir
+
+# Pack a folder as .tar.gz. Windows has no executable bit, so its tar would pack a
+# server that Linux and macOS refuse to start; here the modes are set explicitly.
+function New-TarGz([string]$Folder, [string]$Destination) {
+    $executables = 'PsTotp.Server.Api', 'createdump'
+    $root = Split-Path $Folder -Leaf
+    $gzip = [IO.Compression.GZipStream]::new([IO.File]::Create($Destination), [IO.Compression.CompressionLevel]::Optimal)
+    $tar = [Formats.Tar.TarWriter]::new($gzip)
+    try {
+        foreach ($file in Get-ChildItem $Folder -Recurse -File -Force) {
+            $path = [IO.Path]::GetRelativePath($Folder, $file.FullName).Replace('\', '/')
+            $entry = [Formats.Tar.PaxTarEntry]::new('RegularFile', "$root/$path")
+            $entry.Mode = [IO.UnixFileMode][Convert]::ToInt32(($path -cin $executables ? '755' : '644'), 8)
+            $entry.ModificationTime = $file.LastWriteTimeUtc
+            $entry.DataStream = [IO.File]::OpenRead($file.FullName)
+            try { $tar.WriteEntry($entry) } finally { $entry.DataStream.Dispose() }
+        }
+    } finally {
+        $tar.Dispose()
+        $gzip.Dispose()
+    }
+}
+
 # Version from nearest git tag (fallback 0.0.0) + commits since tag + short SHA.
 # Only a clean checkout of the tag itself gets the bare version as its label,
 # which names the archives, the APK and the image.
@@ -60,6 +86,7 @@ if ($env:ANDROID_DEBUG_APK -eq '1') {
 # environment is the caller's too, so it is put back at the end or on failure.
 Remove-Item Env:PSTOTP_KEYSTORE_PASSWORD -ErrorAction Ignore
 trap {
+    Pop-Location
     if ($KeystorePassword) { $env:PSTOTP_KEYSTORE_PASSWORD = $KeystorePassword }
     break
 }
@@ -87,11 +114,7 @@ try {
     git diff --quiet --exit-code -- "$ScriptDir/docs/openapi.json"
 }
 if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "ERROR: docs/openapi.json is out of date."
-    Write-Host "       Regenerated schema differs from the committed copy."
-    Write-Host "       Review the diff and commit the new openapi.json."
-    exit 1
+    throw 'docs/openapi.json is out of date: the regenerated schema differs from the committed copy. Review the diff and commit the new openapi.json.'
 }
 Write-Host "    docs/openapi.json up to date."
 
@@ -204,13 +227,14 @@ foreach ($Rid in $Rids) {
         # Ship the third-party license manifests inside each archive so
         # redistribution satisfies attribution requirements out of the box.
         Copy-Item -Recurse $LicensesDir "$OutDir/$Name/licenses"
+        Copy-Item "$ScriptDir/LICENSE" "$OutDir/$Name/LICENSE"
 
         # Archive: zip for Windows, tar.gz for Linux/macOS
         Write-Host "    Archiving $Name..."
         if ($Rid.StartsWith('win-')) {
             Compress-Archive -Path "$OutDir/$Name" -DestinationPath "$OutDir/$Name.zip"
         } else {
-            tar -czf "$OutDir/$Name.tar.gz" -C $OutDir $Name
+            New-TarGz "$OutDir/$Name" "$OutDir/$Name.tar.gz"
         }
 
         Remove-Item "$OutDir/$Name" -Recurse -Force
@@ -269,7 +293,8 @@ $checksums = foreach ($file in $archives) {
     $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
     "$hash  $($file.Name)"
 }
-$checksums | Set-Content "$OutDir/SHA256SUMS"
+# LF line ends on Windows too, for the tools that check it.
+($checksums -join "`n") + "`n" | Set-Content "$OutDir/SHA256SUMS" -NoNewline
 $checksums | Write-Host
 
 Write-Host "`n=== Done ==="
@@ -277,5 +302,7 @@ if (-not $env:SKIP_DOCKER_IMAGE) {
     Write-Host "Docker image: pstotp:latest"
 }
 Write-Host "Archives + checksums in $OutDir/"
+
+Pop-Location
 
 if ($KeystorePassword) { $env:PSTOTP_KEYSTORE_PASSWORD = $KeystorePassword }
