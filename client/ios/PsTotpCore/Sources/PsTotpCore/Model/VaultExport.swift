@@ -8,7 +8,8 @@ import Foundation
 /// the main actor, as `VaultRepository` does for setup and unlock.
 public enum VaultExport {
     public enum ImportResult: Equatable, Sendable {
-        case success([VaultEntryPlaintext])
+        /// The usable accounts, and the ones left out.
+        case success([VaultEntryPlaintext], skipped: [SkippedEntry] = [])
         case needsPassword
         case error(String)
     }
@@ -56,54 +57,14 @@ public enum VaultExport {
 
     // MARK: Import
 
-    /// Auto-detects otpauth:// lists, otpauth-migration:// (Google), pstotp-plain / pstotp-export,
-    /// Aegis plain JSON and 2FAS JSON. Every entry is validated (see `EntryValidation`); the first
-    /// one that couldn't produce codes fails the import.
+    /// Auto-detects otpauth:// and otpauth-migration:// (Google) links, one per line, pstotp-plain /
+    /// pstotp-export, Aegis plain JSON and 2FAS JSON. Every account is validated (see `EntryValidation`);
+    /// one that couldn't produce codes is left out and listed, and the rest are imported.
     public static func importAutoDetect(_ content: String) -> ImportResult {
-        switch parseAutoDetect(content) {
-        case .success(let entries): validatedResult(entries)
-        case let other: other
-        }
-    }
-
-    private static func validatedResult(_ entries: [VaultEntryPlaintext]) -> ImportResult {
-        var valid = [VaultEntryPlaintext]()
-        for entry in entries {
-            do { valid.append(try EntryValidation.validated(entry)) }
-            catch {
-                // An issuer-less entry (an otpauth label without a colon) is named by its account.
-                let name = entry.issuer.isEmpty ? entry.accountName : entry.issuer
-                return .error("Invalid account \"\(name)\": \(error)")
-            }
-        }
-        return .success(valid)
-    }
-
-    private static func parseAutoDetect(_ content: String) -> ImportResult {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Check migration first so it doesn't fall into the plain otpauth:// branch.
-        if trimmed.hasPrefix("otpauth-migration://") {
-            do {
-                guard let entries = try ExternalImports.tryParseGoogleAuthMigration(trimmed) else {
-                    return .error("Could not decode Google Authenticator export")
-                }
-                return entries.isEmpty ? .error("No TOTP accounts found in export") : .success(entries)
-            } catch {
-                return .error("Invalid Google Authenticator export: \(error)")
-            }
-        }
-
-        if trimmed.hasPrefix("otpauth://") {
-            do {
-                let entries = try trimmed.components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { $0.hasPrefix("otpauth://") }
-                    .map(OtpauthUri.parse)
-                return .success(entries)
-            } catch {
-                return .error("Invalid otpauth URI: \(error)")
-            }
+        if trimmed.hasPrefix("otpauth://") || trimmed.hasPrefix("otpauth-migration://") {
+            return parseLinks(trimmed)
         }
 
         guard let json = (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) as? JSONObject else {
@@ -114,18 +75,55 @@ public enum VaultExport {
         if format == "pstotp-export" && json.has("ciphertext") { return .needsPassword }
 
         if format == "pstotp-plain", let array = json.optArray("entries") {
-            do { return .success(try jsonArrayToPlaintexts(array)) }
+            do { return checked(try jsonArrayToPlaintexts(array)) }
             catch { return .error("Invalid PsTotp export: \(error)") }
         }
 
-        if let entries = ExternalImports.tryParseAegis(json) { return .success(entries) }
-        if let entries = ExternalImports.tryParse2Fas(json) { return .success(entries) }
-        return .error("Unrecognized file format")
+        var skipped = [SkippedEntry]()
+        let thirdParty = ExternalImports.tryParseAegis(json, skipped: &skipped)
+            ?? ExternalImports.tryParse2Fas(json, skipped: &skipped)
+        guard let thirdParty else { return .error("Unrecognized file format") }
+        return checked(thirdParty, leftOut: skipped)
     }
 
-    /// Import an encrypted export with its password. Throws `EntryValidationError` for an entry
-    /// that couldn't produce codes.
-    public static func importEncrypted(_ content: String, password: String) throws -> [VaultEntryPlaintext] {
+    /// Reads links, one per line. A line that can't be used is reported by its number (blank lines are not
+    /// counted), and the rest are still read.
+    private static func parseLinks(_ content: String) -> ImportResult {
+        var parsed = [VaultEntryPlaintext]()
+        var skipped = [SkippedEntry]()
+        let lines = content.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        for (index, line) in lines.enumerated() {
+            func reject(_ reason: String) {
+                skipped.append(SkippedEntry(name: "Link \(index + 1)", reason: reason))
+            }
+            if line.hasPrefix("otpauth-migration://") {
+                if let found = try? ExternalImports.tryParseGoogleAuthMigration(line, skipped: &skipped) {
+                    parsed += found
+                } else {
+                    reject("Damaged Google Authenticator link")
+                }
+            } else if line.hasPrefix("otpauth://") {
+                do { parsed.append(try OtpauthUri.parse(line)) }
+                catch { reject("\(error)") }
+            } else {
+                reject("Not an otpauth link")
+            }
+        }
+        return checked(parsed, leftOut: skipped)
+    }
+
+    private static func checked(_ entries: [VaultEntryPlaintext], leftOut: [SkippedEntry] = []) -> ImportResult {
+        let (valid, skipped) = EntryValidation.partition(entries, leftOut: leftOut)
+        return valid.isEmpty && skipped.isEmpty
+            ? .error("No accounts found in the file")
+            : .success(valid, skipped: skipped)
+    }
+
+    /// Import an encrypted export with its password. Entries that couldn't produce codes are left out and
+    /// listed.
+    public static func importEncrypted(_ content: String, password: String) throws -> ImportResult {
         guard let json = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? JSONObject,
               let saltB64 = json["salt"] as? String, let salt = Data(base64Encoded: saltB64),
               let ctB64 = json["ciphertext"] as? String, let ciphertext = Data(base64Encoded: ctB64),
@@ -141,7 +139,7 @@ public enum VaultExport {
         guard let array = (try? JSONSerialization.jsonObject(with: plain)) as? [Any] else {
             throw ExportError.malformedEncryptedExport
         }
-        return try jsonArrayToPlaintexts(array).map(EntryValidation.validated)
+        return checked(try jsonArrayToPlaintexts(array))
     }
 
     /// The same derivation as the vault's password envelope (Argon2id → HKDF), as on web/Android.
@@ -164,8 +162,10 @@ public enum VaultExport {
 
     private static func jsonArrayToPlaintexts(_ array: [Any]) throws -> [VaultEntryPlaintext] {
         try array.map { element in
-            guard let obj = element as? JSONObject, let plaintext = VaultEntryPlaintext(json: obj)
-            else { throw ExportError.malformedEncryptedExport }
+            var obj = element as? JSONObject ?? [:]
+            // Missing text becomes empty, and validation says what an account without a secret lacks.
+            for key in ["issuer", "accountName", "secret"] where !(obj[key] is String) { obj[key] = "" }
+            guard let plaintext = VaultEntryPlaintext(json: obj) else { throw ExportError.malformedEncryptedExport }
             return plaintext
         }
     }

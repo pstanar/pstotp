@@ -123,4 +123,18 @@ struct OtpauthUriTests {
     func buildThenParseRoundTrips(entry: VaultEntryPlaintext) throws {
         #expect(try OtpauthUri.parse(OtpauthUri.build(entry)) == entry)
     }
+
+    @Test(arguments: ["86401", "9223372036854775807", "99999999999999999999", "0", "-30", "%2B30", "30s", ""])
+    func aLinkWithABadPeriodIsRejected(period: String) {
+        #expect(throws: OtpauthError.invalidPeriod) {
+            try OtpauthUri.parse("otpauth://totp/a?secret=JBSWY3DPEHPK3PXP&period=\(period)")
+        }
+    }
+
+    @Test(arguments: ["abc", "8x", "%2B6", "6.5", ""])
+    func aLinkWithDigitsThatAreNoNumberIsRejected(digits: String) {
+        #expect(throws: OtpauthError.digitsOutOfRange) {
+            try OtpauthUri.parse("otpauth://totp/a?secret=JBSWY3DPEHPK3PXP&digits=\(digits)")
+        }
+    }
 }

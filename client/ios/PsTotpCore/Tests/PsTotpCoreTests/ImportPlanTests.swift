@@ -64,7 +64,7 @@ struct ImportPlanTests {
         let otpauth = try ExportFormat.otpauth.export(entries: entries, password: "")
         #expect(otpauth.hasPrefix("otpauth://totp/"))
         let plain = try ExportFormat.plain.export(entries: entries, password: "")
-        guard case .success(let back) = VaultExport.importAutoDetect(plain) else { Issue.record(); return }
+        guard case .success(let back, _) = VaultExport.importAutoDetect(plain) else { Issue.record(); return }
         #expect(back == entries.map(\.plaintext))
     }
 
@@ -72,7 +72,7 @@ struct ImportPlanTests {
         let entries = [existing("a", "GitHub", "octocat")]
         let file = try ExportFormat.encrypted.export(entries: entries, password: "pw")
         #expect(VaultExport.importAutoDetect(file) == .needsPassword)
-        #expect(try VaultExport.importEncrypted(file, password: "pw") == entries.map(\.plaintext))
+        #expect(try VaultExport.importEncrypted(file, password: "pw") == .success(entries.map(\.plaintext)))
         #expect(throws: VaultExport.ExportError.wrongPasswordOrCorrupt) {
             try VaultExport.importEncrypted(file, password: "nope")
         }

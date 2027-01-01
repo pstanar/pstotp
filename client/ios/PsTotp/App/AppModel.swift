@@ -731,6 +731,7 @@ final class AppModel {
         switch error {
         case let error as ApiError: return error.message
         case CryptoError.kdfParameterBelowMinimum(let detail): return "The server's key-derivation settings are too weak: \(detail)"
+        case CryptoError.kdfParameterAboveMaximum(let detail): return "The server's key-derivation settings are too high: \(detail)"
         case let mismatch as VaultKeyMismatchError: return "Couldn't re-encrypt your local accounts: \(mismatch)"
         default: return error.localizedDescription
         }
@@ -900,7 +901,7 @@ final class AppModel {
 
     enum ImportPreparation {
         /// Ready for the user to confirm, duplicates flagged.
-        case ready([ImportCandidate])
+        case ready([ImportCandidate], skipped: [SkippedEntry] = [])
         /// An encrypted PsTotp export: ask for its password and call `prepareImport` again.
         case needsPassword
         case failed(String)
@@ -931,10 +932,10 @@ final class AppModel {
     /// Parse an import file (decrypting it when `password` is given), resolve its icons and match
     /// it against the vault, as Android's `prepareImport` does.
     func prepareImport(_ content: String, password: String? = nil) async -> ImportPreparation {
-        let parsed: [VaultEntryPlaintext]
+        let result: VaultExport.ImportResult
         if let password {
             do {
-                parsed = try await Task.detached(priority: .userInitiated) {
+                result = try await Task.detached(priority: .userInitiated) {
                     try VaultExport.importEncrypted(content, password: password)
                 }.value
             } catch VaultExport.ExportError.wrongPasswordOrCorrupt {
@@ -943,11 +944,14 @@ final class AppModel {
                 return .failed("Import failed: \(error)")
             }
         } else {
-            switch VaultExport.importAutoDetect(content) {
-            case .success(let entries): parsed = entries
-            case .needsPassword: return .needsPassword
-            case .error(let message): return .failed(message)
-            }
+            result = VaultExport.importAutoDetect(content)
+        }
+        let parsed: [VaultEntryPlaintext]
+        let skipped: [SkippedEntry]
+        switch result {
+        case .success(let entries, let leftOut): (parsed, skipped) = (entries, leftOut)
+        case .needsPassword: return .needsPassword
+        case .error(let message): return .failed(message)
         }
 
         let iconCount = ImportIcons.pendingCount(parsed)
@@ -957,7 +961,7 @@ final class AppModel {
         }
         importIconProgress = nil
         importIconSources = resolved.sourceBytes
-        return .ready(ImportCandidate.buildCandidates(imported: resolved.entries, existing: entries))
+        return .ready(ImportCandidate.buildCandidates(imported: resolved.entries, existing: entries), skipped: skipped)
     }
 
     /// Write the confirmed import in one transaction and reload the vault.

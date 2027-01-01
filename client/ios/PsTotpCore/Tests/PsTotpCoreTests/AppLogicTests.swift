@@ -111,6 +111,14 @@ struct AppLogicTests {
         #expect(throws: EntryValidationError.periodInvalid) { try make(period: "x") }
     }
 
+    @Test(arguments: ["86401", "9223372036854775807", "+30"])
+    func theManualFormRejectsABadPeriod(period: String) {
+        #expect(throws: EntryValidationError.periodInvalid) {
+            _ = try EntryValidation.manualEntry(issuer: "I", accountName: "A", secret: "JBSWY3DPEHPK3PXP",
+                                                algorithm: "SHA1", digits: "6", period: period)
+        }
+    }
+
     @Test func emptySecretIsReportedBeforeOtherFieldErrors() {
         #expect(throws: EntryValidationError.secretRequired) {
             _ = try EntryValidation.manualEntry(issuer: "I", accountName: "A", secret: "",
@@ -144,7 +152,7 @@ struct AppLogicTests {
 
     @Test func validatedRejectsUnsupportedAlgorithmAndNormalisesItsCase() throws {
         let entry = VaultEntryPlaintext(issuer: "I", accountName: "A", secret: "JBSWY3DPEHPK3PXP", algorithm: "MD5")
-        #expect(throws: EntryValidationError.algorithmUnsupported) { _ = try EntryValidation.validated(entry) }
+        #expect(throws: EntryValidationError.algorithmUnsupported("MD5")) { _ = try EntryValidation.validated(entry) }
         var lower = entry
         lower.algorithm = "sha256"
         #expect(try EntryValidation.validated(lower).algorithm == "SHA256")

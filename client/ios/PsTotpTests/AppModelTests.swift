@@ -421,7 +421,7 @@ struct AppModelTests {
             Issue.record("export failed"); return
         }
 
-        guard case .ready(var candidates) = await model.prepareImport(file) else {
+        guard case .ready(var candidates, _) = await model.prepareImport(file) else {
             Issue.record("import not ready"); return
         }
         #expect(candidates.count == 2 && candidates.allSatisfy(\.isDuplicate))
@@ -449,29 +449,27 @@ struct AppModelTests {
             Issue.record("wrong password accepted"); return
         }
         #expect(wrong == "Wrong password, or the file is damaged")
-        guard case .ready(let candidates) = await model.prepareImport(file, password: "pw") else {
+        guard case .ready(let candidates, _) = await model.prepareImport(file, password: "pw") else {
             Issue.record("right password rejected"); return
         }
         #expect(candidates.map(\.imported.issuer) == ["GitHub"])
     }
 
-    @Test func unreadableFilesAndInvalidAccountsFailWithAMessage() async {
+    @Test func unreadableFilesFailAndBadAccountsAreListed() async {
         let model = await unlocked()
         guard case .failed(let unknown) = await model.prepareImport("hello") else { Issue.record(); return }
         #expect(unknown == "Unrecognized file format")
-        guard case .failed(let badUri) = await model.prepareImport("otpauth://totp/Bad?secret=JBSWY3DPEHPK3PXP&digits=2")
+
+        guard case .ready(let candidates, let skipped) = await model.prepareImport(
+            "otpauth://totp/Bad?secret=1111\notpauth://totp/AWS:root?secret=JBSWY3DPEHPK3PXP")
         else { Issue.record(); return }
-        #expect(badUri == "Invalid otpauth URI: Digits must be between 4 and 10")
-        guard case .failed(let invalid) = await model.prepareImport("otpauth://totp/Bad?secret=1111") else {
-            Issue.record(); return
-        }
-        #expect(invalid == "Invalid account \"Bad\": Secret key is not valid Base32")
-        #expect(model.entries.isEmpty)
+        #expect(candidates.map(\.imported.issuer) == ["AWS"])
+        #expect(skipped == [SkippedEntry(name: "Bad", reason: "Secret key is not valid Base32")])
     }
 
     @Test func importedEntriesAreAppendedAndKeptAcrossRelaunch() async throws {
         let model = await unlocked(with: ["GitHub"])
-        guard case .ready(let candidates) = await model.prepareImport(
+        guard case .ready(let candidates, _) = await model.prepareImport(
             "otpauth://totp/AWS:root?secret=JBSWY3DPEHPK3PXP\notpauth://totp/Okta:me?secret=JBSWY3DPEHPK3PXP")
         else { Issue.record(); return }
         #expect(await model.confirmImport(candidates) == nil)
@@ -483,7 +481,7 @@ struct AppModelTests {
 
     @Test func importIsRefusedWhileLocked() async {
         let model = await unlocked()
-        guard case .ready(let candidates) = await model.prepareImport("otpauth://totp/AWS:root?secret=JBSWY3DPEHPK3PXP")
+        guard case .ready(let candidates, _) = await model.prepareImport("otpauth://totp/AWS:root?secret=JBSWY3DPEHPK3PXP")
         else { Issue.record(); return }
         model.lock()
         #expect(await model.confirmImport(candidates) == "Vault is locked")
@@ -567,7 +565,7 @@ struct AppModelTests {
                              biometrics: FakeBiometrics())
         await model.start()
         _ = await model.setupPassword(strong, confirm: strong)
-        guard case .ready(let candidates) = await model.prepareImport(file) else { Issue.record(); return }
+        guard case .ready(let candidates, _) = await model.prepareImport(file) else { Issue.record(); return }
         #expect(model.addIconsToLibrary)        // on by default, as on Android
         #expect(await model.confirmImport(candidates) == nil)
         #expect(model.libraryIcons.map(\.label) == ["Acme"])
@@ -582,7 +580,7 @@ struct AppModelTests {
                              biometrics: FakeBiometrics())
         await model.start()
         _ = await model.setupPassword(strong, confirm: strong)
-        guard case .ready(let candidates) = await model.prepareImport(file) else { Issue.record(); return }
+        guard case .ready(let candidates, _) = await model.prepareImport(file) else { Issue.record(); return }
         model.addIconsToLibrary = false
         #expect(await model.confirmImport(candidates) == nil)
         #expect(model.libraryIcons.isEmpty)

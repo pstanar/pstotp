@@ -14,7 +14,9 @@ public struct LiveCode: Equatable, Sendable {
 
     public init(entry: VaultEntry, now: Int64) {
         code = entry.code(at: now)
-        nextCode = entry.code(at: now + Int64(entry.period))
+        // An entry stored or synced with a huge period must not overflow here.
+        let (next, overflow) = now.addingReportingOverflow(Int64(entry.period))
+        nextCode = overflow ? nil : entry.code(at: next)
         timeLeft = TotpGenerator.timeRemaining(period: entry.period, now: now)
     }
 

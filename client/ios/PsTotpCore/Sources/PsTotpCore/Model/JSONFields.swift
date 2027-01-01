@@ -26,6 +26,18 @@ extension Dictionary where Key == String, Value == Any {
         }
     }
 
+    /// The number at `key`, also written as text: `fallback` when absent or null, and -1 (which no
+    /// range accepts) when it is no whole number. For digits and period, where `optInt` would round
+    /// a fraction or put the default in place of a bad value.
+    func optWholeNumber(_ key: String, _ fallback: Int) -> Int {
+        switch self[key] {
+        case nil, is NSNull: fallback
+        case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): Int(exactly: n.doubleValue) ?? -1
+        case let s as String: EntryValidation.wholeNumber(s) ?? -1
+        default: -1
+        }
+    }
+
     func optObject(_ key: String) -> JSONObject? { self[key] as? JSONObject }
     func optArray(_ key: String) -> [Any]? { self[key] as? [Any] }
     func has(_ key: String) -> Bool { self[key] != nil }

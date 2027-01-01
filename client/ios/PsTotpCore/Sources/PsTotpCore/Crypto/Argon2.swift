@@ -11,16 +11,20 @@ public enum Argon2 {
     private static let parallelism = 4
     private static let hashLength = 32
 
-    // Minimum KDF parameters to prevent server-side downgrade attacks.
+    // The range of server-provided parameters. The floors prevent a downgrade of the cost; the ceilings
+    // keep a server from exhausting or crashing the device, and match what the server itself accepts.
     private static let minMemoryMb = 32
+    private static let maxMemoryMb = 256
     private static let minIterations = 2
+    private static let maxIterations = 10
     private static let minParallelism = 1
+    private static let maxParallelism = 16
 
     public static func hash(password: String, salt: Data) throws -> Data {
         try run(password: password, salt: salt, memoryKb: memoryKb, iterations: iterations, parallelism: parallelism)
     }
 
-    /// Hash with server-provided KDF parameters, enforcing the minimum floors.
+    /// Hash with server-provided KDF parameters, enforcing the range above.
     public static func hash(password: String, salt: Data, memoryMb: Int, iterations: Int, parallelism: Int) throws -> Data {
         guard memoryMb >= minMemoryMb else {
             throw CryptoError.kdfParameterBelowMinimum("memoryMb \(memoryMb) below minimum \(minMemoryMb)")
@@ -30,6 +34,15 @@ public enum Argon2 {
         }
         guard parallelism >= minParallelism else {
             throw CryptoError.kdfParameterBelowMinimum("parallelism \(parallelism) below minimum \(minParallelism)")
+        }
+        guard memoryMb <= maxMemoryMb else {
+            throw CryptoError.kdfParameterAboveMaximum("memoryMb \(memoryMb) above maximum \(maxMemoryMb)")
+        }
+        guard iterations <= maxIterations else {
+            throw CryptoError.kdfParameterAboveMaximum("iterations \(iterations) above maximum \(maxIterations)")
+        }
+        guard parallelism <= maxParallelism else {
+            throw CryptoError.kdfParameterAboveMaximum("parallelism \(parallelism) above maximum \(maxParallelism)")
         }
         return try run(password: password, salt: salt, memoryKb: memoryMb * 1024, iterations: iterations, parallelism: parallelism)
     }

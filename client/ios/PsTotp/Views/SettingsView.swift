@@ -137,7 +137,7 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showingExport) { ExportView(model: model) }
         .sheet(item: $importCandidates) { box in
-            ImportPreviewView(model: model, candidates: box.candidates)
+            ImportPreviewView(model: model, candidates: box.candidates, skipped: box.skipped)
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .plainText, .text]) { result in
             switch result {
@@ -216,7 +216,8 @@ struct SettingsView: View {
             let outcome = await model.prepareImport(content, password: password)
             working = false
             switch outcome {
-            case .ready(let candidates): importCandidates = ImportCandidatesBox(candidates: candidates)
+            case .ready(let candidates, let skipped):
+                importCandidates = ImportCandidatesBox(candidates: candidates, skipped: skipped)
             case .needsPassword: pendingEncryptedImport = content
             case .failed(let message): importError = message
             }
@@ -231,6 +232,7 @@ struct SettingsView: View {
 private struct ImportCandidatesBox: Identifiable {
     let id = UUID()
     let candidates: [ImportCandidate]
+    let skipped: [SkippedEntry]
 }
 
 private struct ImportProgressView: View {
@@ -365,6 +367,7 @@ private struct ExportDocument: FileDocument {
 private struct ImportPreviewView: View {
     @Bindable var model: AppModel
     @State var candidates: [ImportCandidate]
+    let skipped: [SkippedEntry]
     @Environment(\.dismiss) private var dismiss
 
     @State private var duplicateAction: ImportAction = .overwrite
@@ -386,6 +389,18 @@ private struct ImportPreviewView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !skipped.isEmpty {
+                    Section("\(skipped.count) skipped") {
+                        ForEach(skipped.indices, id: \.self) { index in
+                            Text("\(skipped[index].name): \(skipped[index].reason)")
+                                .font(.footnote)
+                                .foregroundStyle(Palette.error)
+                                .accessibilityIdentifier("import.skipped")
+                        }
+                    }
+                    .listRowBackground(Palette.surface)
+                }
+
                 if duplicateCount > 0 {
                     Section("Duplicates") {
                         Picker("Duplicates", selection: $duplicateAction) {
