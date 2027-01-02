@@ -2,7 +2,8 @@ import Foundation
 import GRDB
 
 public enum SyncResult: Equatable, Sendable {
-    case success(pulled: Int, pushed: Int)
+    /// The server's state was fetched. `failure` says why some local changes could not be sent, if there are any.
+    case success(pulled: Int, pushed: Int, failure: String? = nil)
     case error(String)
     case notConnected
     case sessionExpired
@@ -35,9 +36,9 @@ public actor SyncService {
     public func fullSync() async -> SyncResult {
         guard await client.hasTokens else { return .notConnected }
         do {
-            let pushed = try await pushAllPending()
+            let (pushed, refused) = try await pushAllPending()
             let pulled = try await pullVault()
-            return .success(pulled: pulled, pushed: pushed)
+            return .success(pulled: pulled, pushed: pushed, failure: Self.describe(refused))
         } catch ApiError.sessionExpired {
             return .sessionExpired
         } catch let error as ApiError {
@@ -45,6 +46,12 @@ public actor SyncService {
         } catch {
             return .error(error.localizedDescription)
         }
+    }
+
+    private static func describe(_ refused: [ApiError]) -> String? {
+        guard let first = refused.first else { return nil }
+        let accounts = refused.count == 1 ? "1 account" : "\(refused.count) accounts"
+        return "\(accounts) could not be synced: \(first.message)"
     }
 
     // MARK: Pull
@@ -100,12 +107,17 @@ public actor SyncService {
     // MARK: Push
 
     /// Pushes every locally modified entry, then the order if anything was pushed or a reorder is
-    /// pending. Returns how many entries were pushed.
-    func pushAllPending() async throws -> Int {
+    /// pending. An entry that the server refuses stays pending and doesn't stop the others.
+    private func pushAllPending() async throws -> (pushed: Int, refused: [ApiError]) {
         let pending = try await db.writer.read { try VaultEntryQueries.pendingSync($0) }
         var pushed = 0
+        var refused = [ApiError]()
         for record in pending {
-            if try await push(record) { pushed += 1 }
+            do {
+                if try await push(record) { pushed += 1 }
+            } catch let error as ApiError where error.concernsOnlyOneEntry {
+                refused.append(error)
+            }
         }
 
         let reorderPending = try await repository.isPendingReorder()
@@ -114,10 +126,10 @@ public actor SyncService {
             try await vaultApi.reorderEntries(entryIds: ids)
             try await repository.clearPendingReorder()
         }
-        return pushed
+        return (pushed, refused)
     }
 
-    /// - Returns: false on a version conflict (the server's copy wins at the next pull).
+    /// - Returns: false on a conflict that the server's copy won. Any other failure is thrown, and the entry stays pending.
     private func push(_ record: VaultEntryRecord) async throws -> Bool {
         if record.deletedAt != nil {
             do {
@@ -132,15 +144,28 @@ public actor SyncService {
         }
 
         do {
-            let response = try await vaultApi.upsertEntry(
-                entryId: record.id, entryPayload: record.encryptedPayload.base64EncodedString(),
-                entryVersion: record.entryVersion)
+            let response = try await upsert(record)
             try await markSynced(record, version: response.entryVersion, serverUpdatedAt: response.updatedAt)
             return true
         } catch ApiError.conflict {
-            // The server has a newer version: drop our pending flag so the pull replaces this entry.
-            try await markSynced(record, version: record.entryVersion, serverUpdatedAt: record.serverUpdatedAt)
+            // The server's copy wins, also if this device moved here from an account with other versions. An entry
+            // that changed during the request stays pending: it may have been deleted.
+            try await db.writer.write { db in
+                guard let current = try VaultEntryQueries.byId(db, record.id), current.hasSameContent(as: record) else { return }
+                try VaultEntryQueries.fetchAgain(db, id: record.id)
+            }
             return false
+        }
+    }
+
+    /// A server that is behind the version this device had synced was restored from a backup. Its copy may hold an
+    /// old secret, so this device's copy replaces it.
+    private func upsert(_ record: VaultEntryRecord) async throws -> VaultEntryUpsertResponse {
+        let payload = record.encryptedPayload.base64EncodedString()
+        do {
+            return try await vaultApi.upsertEntry(entryId: record.id, entryPayload: payload, entryVersion: record.entryVersion)
+        } catch ApiError.conflict(_, let serverVersion?) where serverVersion < record.entryVersion {
+            return try await vaultApi.upsertEntry(entryId: record.id, entryPayload: payload, entryVersion: serverVersion)
         }
     }
 
@@ -151,10 +176,15 @@ public actor SyncService {
             guard var current = try VaultEntryQueries.byId(db, pushed.id) else { return }
             current.entryVersion = version
             current.serverUpdatedAt = serverUpdatedAt
-            if current.encryptedPayload == pushed.encryptedPayload && current.deletedAt == pushed.deletedAt {
-                current.pendingSync = false
-            }
+            if current.hasSameContent(as: pushed) { current.pendingSync = false }
             try VaultEntryQueries.upsert(db, current)
         }
+    }
+}
+
+private extension VaultEntryRecord {
+    /// False after a local edit or deletion.
+    func hasSameContent(as other: VaultEntryRecord) -> Bool {
+        encryptedPayload == other.encryptedPayload && deletedAt == other.deletedAt
     }
 }

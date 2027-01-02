@@ -92,6 +92,10 @@ public actor ApiClient {
 
     // MARK: Internals
 
+    private static func currentVersion(_ conflictBody: Data) -> Int? {
+        ((try? JSONSerialization.jsonObject(with: conflictBody)) as? [String: Any])?["currentVersion"] as? Int
+    }
+
     private func executeWithAuth<T: Decodable & Sendable>(
         _ method: String, _ endpoint: String, body: (any Encodable & Sendable)?
     ) async throws -> T {
@@ -174,7 +178,7 @@ public actor ApiClient {
                 body: data)
             if response.statusCode == 403 && message == Self.passwordResetRefusal { requirePasswordReset() }
             throw response.statusCode == 409
-                ? ApiError.conflict(message)
+                ? ApiError.conflict(message, currentVersion: Self.currentVersion(data))
                 : ApiError.http(status: response.statusCode, message: message)
         }
 

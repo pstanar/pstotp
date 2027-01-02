@@ -4,8 +4,8 @@ import Foundation
 public enum ApiError: Error, Equatable, LocalizedError, Sendable {
     /// Non-success HTTP status (other than 409). 401 here means "token rejected".
     case http(status: Int, message: String)
-    /// 409 — version mismatch on a vault entry / icon library write.
-    case conflict(String)
+    /// 409 — version mismatch on a vault entry / icon library write. `currentVersion` is the server's, if it said so.
+    case conflict(String, currentVersion: Int? = nil)
     /// The refresh token was rejected; the user must log in again.
     case sessionExpired
     /// The server was never reached (DNS, timeout, TLS…). The message is already user-friendly.
@@ -22,12 +22,22 @@ public enum ApiError: Error, Equatable, LocalizedError, Sendable {
 
     public var message: String {
         switch self {
-        case .http(_, let message), .conflict(let message), .network(let message): message
+        case .http(_, let message), .conflict(let message, _), .network(let message): message
         case .sessionExpired: "Session expired — please log in again"
         }
     }
 
     public var errorDescription: String? { message }
+
+    /// Whether a refused push says something about that entry only, so that the others can still be pushed.
+    /// A problem with the session, the connection or the server's load would hit them all.
+    var concernsOnlyOneEntry: Bool {
+        switch self {
+        case .http(let status, _): ![401, 403, 429].contains(status) && status <= 500
+        case .conflict: true
+        case .sessionExpired, .network: false
+        }
+    }
 }
 
 enum ApiErrorMessages {
