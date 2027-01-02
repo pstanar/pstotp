@@ -3,7 +3,6 @@ import SwiftUI
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var screenCapture = ScreenCaptureMonitor()
 
     var body: some View {
         ZStack {
@@ -20,12 +19,6 @@ struct RootView: View {
                 UnlockView(model: model)
             case .unlocked:
                 VaultView(model: model)
-            }
-
-            // iOS can't block screenshots (Android's FLAG_SECURE), but it can keep codes out of the
-            // app-switcher snapshot and off a screen recording / mirrored display.
-            if scenePhase != .active || screenCapture.isCaptured {
-                PrivacyCover()
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.phase)
@@ -44,16 +37,6 @@ struct RootView: View {
     }
 }
 
-private struct PrivacyCover: View {
-    var body: some View {
-        ZStack {
-            Palette.background.ignoresSafeArea()
-            ClockLogo(size: 96)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 private struct ToastView: View {
     let text: String
 
@@ -65,32 +48,5 @@ private struct ToastView: View {
             .background(.regularMaterial, in: Capsule())
             .overlay(Capsule().stroke(Palette.outline, lineWidth: 0.5))
             .accessibilityIdentifier("toast")
-    }
-}
-
-/// Tracks whether the screen is being recorded or mirrored.
-@MainActor
-@Observable
-final class ScreenCaptureMonitor {
-    private(set) var isCaptured = false
-    private var observer: NSObjectProtocol?
-
-    init() {
-        isCaptured = Self.currentlyCaptured()
-        observer = NotificationCenter.default.addObserver(
-            forName: UIScreen.capturedDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.isCaptured = Self.currentlyCaptured() }
-        }
-    }
-
-    isolated deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-    }
-
-    private static func currentlyCaptured() -> Bool {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .contains { $0.screen.isCaptured }
     }
 }
