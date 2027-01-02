@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct PsTotpApp: App {
     private let startup: Result<AppModel, Error>
+    private let privacyShield = PrivacyShield()
 
     init() {
         startup = Result { try AppModel.bootstrap() }
