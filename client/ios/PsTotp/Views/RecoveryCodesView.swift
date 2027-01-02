@@ -71,17 +71,10 @@ struct RecoveryCodesView: View {
             Text("Your old codes are no longer valid. Save these new codes in a safe place.")
                 .font(.footnote)
                 .foregroundStyle(Palette.onSurfaceVariant)
-            RecoveryCodesPanel(codes: codes) {
-                model.showToast("Codes copied — clears in \(Int(Clipboard.clearAfter))s")
-            }
-            Text("These codes will not be shown again.")
-                .font(.footnote)
-                .foregroundStyle(Palette.error)
-            AuthSubmitButton(title: "I've Saved My Codes") {
+            RecoveryCodesPanel(model: model, codes: codes, confirmId: "recovery.saved") {
                 codes = []
                 dismiss()
             }
-            .accessibilityIdentifier("recovery.saved")
         }
     }
 

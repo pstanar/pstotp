@@ -408,6 +408,21 @@ struct AppModelTests {
 
     // MARK: Import & export
 
+    @Test func anImportThatWasLockedOutShowsNothing() async throws {
+        let model = await unlocked(with: ["GitHub"])
+        guard case .file(let file) = await model.exportVault(format: .encrypted, password: "pw") else { Issue.record("export failed"); return }
+        let preparation = Task { await model.prepareImport(file, password: "pw") }   // derives a key, which takes a while
+        try await Task.sleep(for: .milliseconds(10))
+        model.lock()
+        guard case .failed("The vault was locked in the meantime. Try again.") = await preparation.value else { Issue.record("got the accounts"); return }
+    }
+
+    @Test func aLockedVaultIsNotExportedAsAnEmptyOne() async {
+        let model = await unlocked(with: ["GitHub"])
+        model.lock()
+        guard case .failed("Vault is locked") = await model.exportVault(format: .plain, password: "") else { Issue.record("exported"); return }
+    }
+
     private func unlocked(with issuers: [String] = []) async -> AppModel {
         let model = await started()
         _ = await model.setupPassword(strong, confirm: strong)
@@ -696,6 +711,8 @@ final class FakeBiometrics: BiometricKeyStore, @unchecked Sendable {
     var reportsStoredKey: Bool?
     /// The outcome of the next prompt; success by default.
     var nextPrompt: Result<Void, BiometricError> = .success(())
+    /// Keeps the next prompt open until it is released.
+    var duringPrompt: ScriptedTransport.Hold?
     private(set) var prompts = 0
 
     func availableBiometry() -> BiometryKind? { biometry }
@@ -703,13 +720,22 @@ final class FakeBiometrics: BiometricKeyStore, @unchecked Sendable {
 
     func enroll(vaultKey: Data, reason: String) async throws {
         try prompt()
+        await pauseIfAsked()
         storedKey = vaultKey
     }
 
     func loadVaultKey(reason: String) async throws -> Data? {
         guard hasStoredKey() else { return nil }
+        let key = storedKey
         try prompt()
-        return storedKey
+        await pauseIfAsked()
+        return key
+    }
+
+    private func pauseIfAsked() async {
+        guard let hold = duringPrompt else { return }
+        duringPrompt = nil
+        await hold.pause()
     }
 
     func removeKey() {

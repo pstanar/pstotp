@@ -42,15 +42,15 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
         private let released = AsyncStream.makeStream(of: Void.self)
         func waitUntilReached() async { for await _ in reached.stream {} }
         func release() { released.continuation.finish() }
-        fileprivate func pause() async {
+        func pause() async {
             reached.continuation.finish()
             for await _ in released.stream {}
         }
     }
 
-    func holdNextGet(_ path: String) -> Hold {
+    func holdNext(_ method: String, _ path: String) -> Hold {
         let hold = Hold()
-        lock.withLock { holds[path] = hold }
+        lock.withLock { holds["\(method) \(path)"] = hold }
         return hold
     }
 
@@ -112,7 +112,7 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
             }
             return replies.isEmpty ? Reply(status: 500) : replies.removeFirst()
         }
-        if request.httpMethod == "GET", let hold = lock.withLock({ holds.removeValue(forKey: path) }) { await hold.pause() }
+        if let hold = lock.withLock({ holds.removeValue(forKey: "\(request.httpMethod ?? "") \(path)") }) { await hold.pause() }
         // Like the server, refuse a request without its required fields, whatever the script says.
         let status = Self.isMissingRequiredFields(request) ? 400 : reply.status
         let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
@@ -127,6 +127,8 @@ final class FlakySecretStore: SecretStore, @unchecked Sendable {
     private let store: InMemorySecretStore
     private let lock = NSLock()
     private var broken: Bool
+    /// Runs once, before the next read.
+    var beforeNextRead: (@Sendable () -> Void)?
 
     init(_ store: InMemorySecretStore, broken: Bool) {
         self.store = store
@@ -136,7 +138,12 @@ final class FlakySecretStore: SecretStore, @unchecked Sendable {
     func repair() { lock.withLock { broken = false } }
 
     private func check() throws { if lock.withLock({ broken }) { throw Unreadable() } }
-    func get(_ key: SecretKey) throws -> String? { try check(); return try store.get(key) }
+    func get(_ key: SecretKey) throws -> String? {
+        let work = lock.withLock { defer { beforeNextRead = nil }; return beforeNextRead }
+        work?()
+        try check()
+        return try store.get(key)
+    }
     func setAll(_ items: [SecretKey: String]) throws { try check(); try store.setAll(items) }
     func remove(_ key: SecretKey) throws { try check(); try store.remove(key) }
 }
@@ -403,18 +410,11 @@ struct AppModelConnectionTests {
         #expect(model.connection == .standalone && model.syncState == .idle && model.lastSyncAt == nil)
     }
 
-    private func connectedModel() async throws -> (AppModel, ScriptedTransport) {
-        let (model, transport) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()) + [.init()])
-        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
-        await model.waitForPendingSync()
-        return (model, transport)
-    }
-
     private let newEntry = VaultEntryPlaintext(issuer: "New", accountName: "x", secret: "JBSWY3DPEHPK3PXP")
 
     @Test func disconnectingWaitsForARunningSync() async throws {
-        let (model, transport) = try await connectedModel()
-        let hold = transport.holdNextGet("/api/vault")
+        let (model, transport) = try await connectedModel(extra: [.init()])
+        let hold = transport.holdNext("GET", "/api/vault")
         let sync = Task { await model.syncNow() }
         await hold.waitUntilReached()
         try await expectDisconnectWaits(model, transport, for: hold)
@@ -422,8 +422,8 @@ struct AppModelConnectionTests {
     }
 
     @Test func disconnectingWaitsForTheIconsOfASyncAlsoAfterAnEdit() async throws {
-        let (model, transport) = try await connectedModel()
-        let hold = transport.holdNextGet(ScriptedTransport.iconPath)
+        let (model, transport) = try await connectedModel(extra: [.init()])
+        let hold = transport.holdNext("GET", ScriptedTransport.iconPath)
         let sync = Task { await model.syncNow() }
         await hold.waitUntilReached()
         #expect(model.syncState == .syncing)
@@ -440,7 +440,7 @@ struct AppModelConnectionTests {
         await model.waitForPendingSync()
         transport.iconStatus = 200
 
-        let hold = transport.holdNextGet(ScriptedTransport.iconPath)
+        let hold = transport.holdNext("GET", ScriptedTransport.iconPath)
         let edit = Task { await model.addLibraryIcon(label: "X", dataUrl: iconData, source: nil) }
         await hold.waitUntilReached()
         try await expectDisconnectWaits(model, transport, for: hold)
@@ -454,7 +454,7 @@ struct AppModelConnectionTests {
         _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
         await model.waitForPendingSync()
 
-        let hold = transport.holdNextGet("/api/vault")
+        let hold = transport.holdNext("GET", "/api/vault")
         let sync = Task { await model.syncNow() }
         await hold.waitUntilReached()
         transport.auditStatus = 401
@@ -900,5 +900,228 @@ struct AppModelConnectionTests {
         else { Issue.record("expected a failure"); return }
         #expect(failure.message == "Enter a valid server address")
         #expect(transport.paths.isEmpty)
+    }
+}
+
+// MARK: - Locking while something is still running
+
+extension AppModelConnectionTests {
+    /// Locks the vault while `work` waits for the server's answer to a request.
+    private func lock<T: Sendable>(
+        _ model: AppModel, during hold: ScriptedTransport.Hold, thenUnlockWith password: String? = nil,
+        _ work: @escaping @MainActor () async -> T
+    ) async -> T {
+        let task = Task { await work() }
+        await hold.waitUntilReached()
+        model.lock()
+        if let password { #expect(await model.unlock(password: password)) }
+        hold.release()
+        return await task.value
+    }
+
+    @Test func aSignInThatEndsAfterALockLeavesTheVaultLocked() async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "server pw", serverKey: KeyDerivation.generateVaultKey()))
+        let hold = transport.holdNext("POST", "/api/auth/login/complete")
+        let outcome = await lock(model, during: hold) { await model.connect(serverUrl: "x.test", email: "a@b.c", password: "server pw") }
+        #expect(outcome == .connected)
+        #expect(model.connection == .connected(serverUrl: "https://x.test/api", email: "a@b.c"))
+        #expect(model.phase == .locked && model.entries.isEmpty)
+        #expect(await model.addEntry(newEntry) == "Vault is locked")
+
+        #expect(await model.unlock(password: "server pw"))
+        #expect(model.entries.count == 2)
+    }
+
+    /// The account's key has to replace the one that was unlocked in the meantime.
+    @Test func aSignInThatEndsAfterALockAndAnUnlockSwitchesTheKey() async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "server pw", serverKey: KeyDerivation.generateVaultKey()))
+        let hold = transport.holdNext("POST", "/api/auth/login/complete")
+        _ = await lock(model, during: hold, thenUnlockWith: strong) {
+            await model.connect(serverUrl: "x.test", email: "a@b.c", password: "server pw")
+        }
+        #expect(model.entries.count == 2)
+        #expect(await model.addEntry(newEntry) == nil)
+
+        let relaunch = await restarted()
+        #expect(await relaunch.unlock(password: "server pw"))
+        #expect(relaunch.entries.count == 3)
+    }
+
+    /// A lock empties the icons in memory. An edit that went on with those replaced the whole library.
+    @Test(arguments: [nil, "pw"], ["add", "rename"])
+    func anIconEditThatWasLockedOutKeepsTheLibrary(unlockWith: String?, edit: String) async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()))
+        #expect(await model.addLibraryIcon(label: "Mine", dataUrl: iconData, source: nil) == nil)
+        let id = try #require(model.libraryIcons.first?.id)
+        transport.iconStatus = 500   // so that the edit has to fetch the server's library first
+        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await model.waitForPendingSync()
+        transport.iconStatus = 200
+
+        let hold = transport.holdNext("GET", ScriptedTransport.iconPath)
+        let message = await lock(model, during: hold, thenUnlockWith: unlockWith) {
+            edit == "add" ? await model.addLibraryIcon(label: "New", dataUrl: "data:image/png;base64,BBBB", source: nil)
+                : await model.renameLibraryIcon(id: id, label: "New")
+        }
+        #expect(message == "The vault was locked in the meantime. Try again.")
+        let relaunch = await restarted()
+        #expect(await relaunch.unlock(password: "pw"))
+        #expect(relaunch.libraryIcons.map(\.label) == ["Mine"])
+    }
+
+    @Test func aSyncThatEndsAfterALockDoesNotBringTheIconsBack() async throws {
+        let (model, transport) = try await connectedModel(extra: [])
+        #expect(await model.addLibraryIcon(label: "Mine", dataUrl: iconData, source: nil) == nil)
+        await model.waitForPendingSync()
+        let hold = transport.holdNext("GET", ScriptedTransport.iconPath)
+        await lock(model, during: hold) { await model.syncNow() }
+        #expect(model.phase == .locked && model.libraryIcons.isEmpty)
+    }
+
+    @Test func aBiometricPromptThatIsAnsweredAfterALockDoesNotUnlock() async throws {
+        let (model, _) = await unlockedModel([])
+        #expect(await model.setBiometricEnabled(true) == nil)
+        model.lock()
+        let hold = ScriptedTransport.Hold()
+        biometrics.duringPrompt = hold
+        let prompt = Task { await model.unlockWithBiometrics() }
+        await hold.waitUntilReached()
+        #expect(await model.unlock(password: strong))
+        model.lock()
+        hold.release()
+        #expect(await prompt.value == false)
+        #expect(model.phase == .locked && model.entries.isEmpty)
+    }
+
+    /// The database already has the account's key while the app still has the old one. Anything saved with that
+    /// one could never be read again.
+    @Test func nothingCanBeSavedWhileASignInSwitchesTheKey() async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "server pw", serverKey: KeyDerivation.generateVaultKey()))
+        let login = transport.holdNext("POST", "/api/auth/login/complete")
+        let envelope = transport.holdNext("PUT", "/api/devices/self/envelope")
+        let signIn = Task { await model.connect(serverUrl: "x.test", email: "a@b.c", password: "server pw") }
+        await login.waitUntilReached()
+        model.lock()
+        #expect(await model.unlock(password: strong))
+        login.release()
+        await envelope.waitUntilReached()
+
+        let busy = "Still signing in. Try again in a moment."
+        #expect(await model.addEntry(newEntry) == busy)
+        #expect(await model.updateEntry(model.entries[0], issuer: "Other", accountName: "x", icon: nil) == busy)
+        #expect(await model.confirmImport([]) == busy)
+        #expect(await model.addLibraryIcon(label: "Mine", dataUrl: iconData, source: nil) == busy)
+        #expect(await model.setBiometricEnabled(true) == busy)
+        #expect(await model.connect(serverUrl: "x.test", email: "a@b.c", password: "server pw") == .failed(busy))
+
+        envelope.release()
+        #expect(await signIn.value == .connected)
+        #expect(await model.addEntry(newEntry) == nil)
+        #expect(model.entries.count == 3)
+    }
+
+    /// What a sync stores after the unlock has read the entries, but before the vault counts as unlocked.
+    @Test func entriesStoredDuringAnUnlockAreShown() async throws {
+        let key = KeyDerivation.generateVaultKey()
+        let (first, _) = await unlockedModel(try loginReplies(password: "pw", serverKey: key))
+        _ = await first.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await first.waitForPendingSync()
+
+        let keychain = FlakySecretStore(secrets, broken: true)
+        let (relaunch, _) = model([], secrets: keychain)
+        await relaunch.start()
+        keychain.repair()
+        let (repository, entry) = (VaultRepository(db: db), newEntry)
+        keychain.beforeNextRead = {
+            let stored = DispatchSemaphore(value: 0)
+            Task.detached {
+                _ = try? await repository.addEntry(vaultKey: key, plaintext: entry)
+                stored.signal()
+            }
+            stored.wait()
+        }
+        #expect(await relaunch.unlock(password: "pw"))
+        #expect(relaunch.entries.count == 3)
+    }
+
+    @Test func aBiometricPromptThatIsAnsweredAfterAnotherUnlockChangesNothing() async throws {
+        let (model, _) = await unlockedModel([])
+        #expect(await model.setBiometricEnabled(true) == nil)
+        model.lock()
+        let hold = ScriptedTransport.Hold()
+        biometrics.duringPrompt = hold
+        let prompt = Task { await model.unlockWithBiometrics() }
+        await hold.waitUntilReached()
+        #expect(await model.unlock(password: strong))
+        hold.release()
+        #expect(await prompt.value == false)
+        #expect(model.phase == .unlocked && model.errorMessage == nil)
+    }
+
+    @Test func turningBiometricsOnWhileTheKeyChangesDoesNotKeepTheOldKey() async throws {
+        let (model, _) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()))
+        let hold = ScriptedTransport.Hold()
+        biometrics.duringPrompt = hold
+        let turnOn = Task { await model.setBiometricEnabled(true) }
+        await hold.waitUntilReached()
+        #expect(await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw") == .connected)
+        hold.release()
+        #expect(await turnOn.value != nil)
+        #expect(!model.biometricEnabled && biometrics.storedKey == nil)
+    }
+
+    // MARK: Recovery codes that were never saved
+
+    private func regenerate(_ model: AppModel) async -> [String] {
+        guard case .success(let codes) = await model.regenerateRecoveryCodes(password: "pw") else { return [] }
+        return codes
+    }
+
+    @Test(arguments: [nil, "pw"])
+    func recoveryCodesThatArriveAfterALockAreShownOnceUnlocked(unlockWith: String?) async throws {
+        let challenge = try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey())[0]
+        let (model, transport) = try await connectedModel(extra: [challenge, .init()])
+        let hold = transport.holdNext("POST", "/api/recovery/codes/regenerate")
+        let codes = await lock(model, during: hold, thenUnlockWith: unlockWith) { await self.regenerate(model) }
+        #expect(codes.count == RecoveryCodes.count)
+        if unlockWith == nil {
+            #expect(model.unsavedRecoveryCodes.isEmpty)
+            #expect(await model.unlock(password: "pw"))
+        }
+        #expect(model.unsavedRecoveryCodes == codes)
+    }
+
+    @Test func confirmingOlderCodesKeepsTheNewerOnes() async throws {
+        let challenge = try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey())[0]
+        let (model, _) = try await connectedModel(extra: [challenge, .init(), challenge, .init()])
+        let older = await regenerate(model)
+        let newer = await regenerate(model)
+        #expect(older != newer && newer.count == RecoveryCodes.count)
+        await model.recoveryCodesSaved(older)
+        model.lock()
+        #expect(await model.unlock(password: "pw"))
+        #expect(model.unsavedRecoveryCodes == newer)
+    }
+
+    @Test func recoveryCodesAreShownAgainUntilTheyAreSaved() async throws {
+        let challenge = try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey())[0]
+        let (model, _) = try await connectedModel(extra: [challenge, .init()])
+        let codes = await regenerate(model)
+        #expect(codes.count == RecoveryCodes.count)
+        #expect(model.unsavedRecoveryCodes.isEmpty)   // the screen that asked for them shows them
+
+        let relaunch = await restarted()
+        #expect(await relaunch.unlock(password: "pw"))
+        #expect(relaunch.unsavedRecoveryCodes == codes)
+        relaunch.lock()
+        #expect(relaunch.unsavedRecoveryCodes.isEmpty)
+        #expect(await relaunch.unlock(password: "pw"))
+        #expect(relaunch.unsavedRecoveryCodes == codes)
+
+        await relaunch.recoveryCodesSaved(codes)
+        #expect(relaunch.unsavedRecoveryCodes.isEmpty)
+        relaunch.lock()
+        #expect(await relaunch.unlock(password: "pw"))
+        #expect(relaunch.unsavedRecoveryCodes.isEmpty)
     }
 }

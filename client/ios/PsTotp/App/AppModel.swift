@@ -81,6 +81,21 @@ final class AppModel {
     private var runningLibrarySync: Task<String?, Never>?
     private var isDisconnecting = false
     private var vaultKey: Data?
+    /// Changes whenever the vault is locked or gets another key. Work that waited for something may only touch the
+    /// decrypted state if this is still what it was: the vault may have been locked, and even unlocked again.
+    private var session = 0
+    /// Only counts locks, which take the screen that was showing recovery codes away.
+    private var lockCount = 0
+    /// Signing in, registering or recovering: the vault is getting the account's key. The database has it before
+    /// this model does, so anything saved with the old key in between could never be read again.
+    private var isSwitchingAccount = false
+    /// The vault key for work that stores something encrypted with it.
+    private var keyForChanges: Data? { isSwitchingAccount ? nil : vaultKey }
+    /// Why `keyForChanges` is nil.
+    private var noChangesReason: String {
+        vaultKey == nil ? "Vault is locked" : "Still signing in. Try again in a moment."
+    }
+    private static let lockedMeanwhile = "The vault was locked in the meantime. Try again."
     private var usage: [String: EntryUsageRecord] = [:]
     /// Usage as of the last (re)sort. Copying a code records usage but must not re-sort the list
     /// mid-session, or the row would jump under the user's finger (same rule as Android).
@@ -207,12 +222,13 @@ final class AppModel {
 
     /// - Returns: true when unlocked. Sets `errorMessage` otherwise.
     func unlock(password: String) async -> Bool {
+        let session = session
         do {
             guard let key = try await repository.unlockVault(password: password) else {
                 errorMessage = "Incorrect password"
                 return false
             }
-            return await finishUnlock(key: key)
+            return await finishUnlock(key: key, in: session)
         } catch {
             errorMessage = "Unlock failed: \(error.localizedDescription)"
             return false
@@ -223,6 +239,7 @@ final class AppModel {
     /// - Returns: true when unlocked.
     func unlockWithBiometrics() async -> Bool {
         guard canUnlockWithBiometrics else { return false }
+        let session = session
         do {
             guard let key = try await biometrics.loadVaultKey(reason: "Unlock PsTotp") else {
                 // The enrolled faces / fingers changed, so the key is gone for good.
@@ -230,7 +247,7 @@ final class AppModel {
                 errorMessage = "Biometric unlock was turned off because the enrolled \(biometry?.name ?? "biometrics") changed. Unlock with your password."
                 return false
             }
-            return await finishUnlock(key: key)
+            return await finishUnlock(key: key, in: session)
         } catch BiometricError.cancelled {
             return false
         } catch {
@@ -239,14 +256,23 @@ final class AppModel {
         }
     }
 
-    private func finishUnlock(key: Data) async -> Bool {
+    /// - Parameter session: The one in which the user asked to unlock. If it's over, the vault was locked since, or
+    ///   `key` may no longer be its key.
+    private func finishUnlock(key: Data, in session: Int) async -> Bool {
         do {
             // Decrypt before touching any state: a wrong-key failure must not leave the UI
             // "unlocked" with no entries.
             let decrypted = try await repository.getAllEntries(vaultKey: key)
             let library = (try? await iconLibrary.load(vaultKey: key)) ?? []
             if connectionUnread { await restoreConnection() }
+            let codes = await auth.unsavedRecoveryCodes(vaultKey: key)
+            guard session == self.session else {
+                if vaultKey == nil { errorMessage = "Unlocking was interrupted. Try again." }
+                return false
+            }
+            self.session += 1   // another unlock that is still under way has nothing left to do
             vaultKey = key
+            unsavedRecoveryCodes = codes
             entries = decrypted
             libraryIcons = library
             libraryHydrated = false
@@ -254,6 +280,7 @@ final class AppModel {
             errorMessage = nil
             phase = .unlocked
             requestSync()
+            await reloadAfterUnlock()
             return true
         } catch let mismatch as VaultKeyMismatchError {
             errorMessage = "Vault key mismatch: \(mismatch.failed) of \(mismatch.total) entries could not be decrypted."
@@ -264,7 +291,19 @@ final class AppModel {
         }
     }
 
+    /// Picks up what was stored between reading the vault above and it counting as unlocked. Whoever stored it
+    /// (a sync, or new recovery codes) saw a locked vault and left showing it to the unlock.
+    private func reloadAfterUnlock() async {
+        try? await reloadEntries()
+        guard let key = vaultKey else { return }
+        let session = session
+        let codes = await auth.unsavedRecoveryCodes(vaultKey: key)
+        if session == self.session { unsavedRecoveryCodes = codes }
+    }
+
     func lock() {
+        session += 1
+        lockCount += 1
         // Zero the stored buffer in place. (Zeroing a `var` copy would only zero a copy-on-write
         // duplicate.) Best effort: a copy held by an in-flight repository call survives.
         if let count = vaultKey?.count { vaultKey?.resetBytes(in: 0..<count) }
@@ -272,6 +311,7 @@ final class AppModel {
         entries = []
         libraryIcons = []
         libraryHydrated = false
+        unsavedRecoveryCodes = []
         importIconSources = [:]
         errorMessage = nil
         if phase == .unlocked { phase = .locked }
@@ -318,8 +358,10 @@ final class AppModel {
     /// entries are re-encrypted with it, so the vault must be unlocked.
     func connect(serverUrl: String, email: String, password: String) async -> ConnectOutcome {
         await waitForRunningSync()
-        guard let key = vaultKey else { return .failed("Vault is locked") }
+        guard let key = keyForChanges else { return .failed(noChangesReason) }
         guard let url = ServerURL.normalize(serverUrl) else { return .failed("Enter a valid server address") }
+        isSwitchingAccount = true
+        defer { isSwitchingAccount = false }
         let email = email.trimmed
         do {
             switch try await auth.login(serverUrl: url, email: email, password: password, localVaultKey: key) {
@@ -364,24 +406,43 @@ final class AppModel {
     /// so edits made while the recovery codes are on screen use the right key.
     /// - Returns: the recovery codes to show the user, or a message.
     func register(serverUrl: String, email: String, password: String, sessionId: String?) async -> Result<[String], ConnectionFailure> {
-        await waitForRunningSync()
-        guard let key = vaultKey else { return .failure(.init("Vault is locked")) }
         guard let url = ServerURL.normalize(serverUrl) else { return .failure(.init("Enter a valid server address")) }
         // Android's register screen only asks for 8 characters (the strong rules are for the local setup).
         if password.count < 8 { return .failure(.init("Password must be at least 8 characters")) }
         let email = email.trimmed
-        do {
+        return await setUpAccount(serverUrl: url, email: email, fallback: "Registration failed") { [auth] key in
             let result = try await auth.register(serverUrl: url, email: email, password: password,
                                                  registrationSessionId: sessionId, localVaultKey: key)
-            if let message = await adoptAndConnect(result.vaultKey, serverUrl: url, email: email, fallback: "Registration failed") {
-                return .failure(.init(message, recoveryCodes: result.recoveryCodes))
-            }
-            return .success(result.recoveryCodes)
+            return (result.vaultKey, result.recoveryCodes, signedIn: true)
+        }
+    }
+
+    /// Registration and recovery: the server hands out new recovery codes, and this device switches to the
+    /// account's vault key.
+    /// - Parameter work: Does it on the server and in the database, given the vault's current key.
+    private func setUpAccount(
+        serverUrl: String, email: String, fallback: String,
+        _ work: (Data) async throws -> (vaultKey: Data, recoveryCodes: [String], signedIn: Bool)
+    ) async -> Result<[String], ConnectionFailure> {
+        await waitForRunningSync()
+        guard let key = keyForChanges else { return .failure(.init(noChangesReason)) }
+        isSwitchingAccount = true
+        defer { isSwitchingAccount = false }
+        let lockCount = lockCount
+        var problem: String?
+        let codes: [String]
+        do {
+            let result = try await work(key)
+            codes = result.recoveryCodes
+            problem = await adoptAndConnect(
+                result.vaultKey, serverUrl: serverUrl, email: email, connected: result.signedIn, fallback: fallback)
         } catch let incomplete as AccountSetupIncomplete {
-            return .failure(.init(incomplete.localizedDescription, recoveryCodes: incomplete.recoveryCodes))
+            (codes, problem) = (incomplete.recoveryCodes, incomplete.localizedDescription)
         } catch {
             return .failure(.init(Self.connectionMessage(error)))
         }
+        showUnsaved(codes, ifLockedSince: lockCount)
+        return problem.map { .failure(.init($0, recoveryCodes: codes)) } ?? .success(codes)
     }
 
     struct ConnectionFailure: Error, Equatable {
@@ -514,22 +575,11 @@ final class AppModel {
     func completeRecovery(
         _ pending: PendingRecovery, password: String, envelope: Envelope, replacementDeviceId: String
     ) async -> Result<[String], ConnectionFailure> {
-        await waitForRunningSync()
-        guard let key = vaultKey else { return .failure(.init("Vault is locked")) }
-        do {
+        await setUpAccount(serverUrl: pending.serverUrl, email: pending.email, fallback: "Recovery failed") { [auth] key in
             let result = try await auth.completeRecovery(
                 pending: pending, password: password, envelope: envelope,
                 replacementDeviceId: replacementDeviceId, localVaultKey: key)
-            if let message = await adoptAndConnect(
-                result.vaultKey, serverUrl: pending.serverUrl, email: pending.email, connected: result.signedIn,
-                fallback: "Recovery failed") {
-                return .failure(.init(message, recoveryCodes: result.recoveryCodes))
-            }
-            return .success(result.recoveryCodes)
-        } catch let incomplete as AccountSetupIncomplete {
-            return .failure(.init(incomplete.localizedDescription, recoveryCodes: incomplete.recoveryCodes))
-        } catch {
-            return .failure(.init(Self.connectionMessage(error)))
+            return (result.vaultKey, result.recoveryCodes, result.signedIn)
         }
     }
 
@@ -563,14 +613,34 @@ final class AppModel {
             return .failure(.init("Not connected"))
         }
         guard let key = vaultKey else { return .failure(.init("Vault is locked")) }
+        let lockCount = lockCount
         do {
             switch try await auth.regenerateRecoveryCodes(email: email, password: password, vaultKey: key) {
-            case .codes(let codes): return .success(codes)
+            case .codes(let codes):
+                showUnsaved(codes, ifLockedSince: lockCount)
+                return .success(codes)
             case .incorrectPassword: return .failure(.init("Incorrect password"))
             }
         } catch {
             return .failure(.init(serverFailureMessage(error)))
         }
+    }
+
+    /// Codes to show before anything else, because the vault was locked (or the app closed) before the user
+    /// confirmed having saved them. Empty while the screen that asked for them is still showing them.
+    private(set) var unsavedRecoveryCodes: [String] = []
+
+    /// The user has saved `codes`, on whichever screen showed them.
+    func recoveryCodesSaved(_ codes: [String]) async {
+        if unsavedRecoveryCodes == codes { unsavedRecoveryCodes = [] }
+        guard let key = vaultKey else { return }
+        try? await auth.forgetUnsavedRecoveryCodes(codes, vaultKey: key)   // failing that, they are shown once more
+    }
+
+    /// For codes that arrive after a lock and another unlock: the screen that asked for them is gone. (While
+    /// still locked, the next unlock shows them.)
+    private func showUnsaved(_ codes: [String], ifLockedSince count: Int) {
+        if lockCount != count, vaultKey != nil { unsavedRecoveryCodes = codes }
     }
 
     // MARK: Audit log
@@ -680,7 +750,12 @@ final class AppModel {
             switch await sync.fullSync() {
             case .success(let pulled, _, let failure):
                 lastSyncAt = try? await repository.getSetting(SettingsKeys.lastSyncAt)
-                let unreadable = pulled > 0 ? await reloadEntries() : nil
+                var unreadable: String?
+                if pulled > 0 {
+                    // A decrypt failure here means the server holds entries encrypted with another key: shown, not hidden.
+                    do { try await reloadEntries() }
+                    catch { unreadable = "Synced entries can't be read: \(error.localizedDescription)" }
+                }
                 let library = await syncLibrary()
                 failures = [failure, unreadable, library].compactMap { $0 }
             case .error(let message):
@@ -711,8 +786,11 @@ final class AppModel {
     /// Needs the unlocked vault: the library is encrypted.
     private func reconcileLibrary() async -> String? {
         guard let key = vaultKey, let iconSync else { return nil }
+        let session = session
         do {
-            libraryIcons = try await iconSync.sync(vaultKey: key)
+            let icons = try await iconSync.sync(vaultKey: key)
+            guard session == self.session else { return nil }
+            libraryIcons = icons
             libraryHydrated = true
             return nil
         } catch {
@@ -732,33 +810,44 @@ final class AppModel {
         }
     }
 
+    /// Call right before an edit, which has to start from the icons in memory: waiting for the server's copy may
+    /// have outlasted the session, and those are then gone.
+    /// - Returns: nil when the library can be edited, otherwise a message for the user.
+    private func libraryProblem(in session: Int) async -> String? {
+        guard await libraryIsAuthoritative() else { return Self.libraryNotSynced }
+        if isSwitchingAccount { return noChangesReason }
+        return session == self.session ? nil : Self.lockedMeanwhile
+    }
+
     private static let libraryNotSynced = "Couldn't sync icon library — check your connection and try again."
 
-    /// Re-read the entries after a pull. A decrypt failure here means the server holds entries
-    /// encrypted with another key — shown, not hidden.
-    /// - Returns: that message, nil otherwise.
-    private func reloadEntries() async -> String? {
-        guard let key = vaultKey else { return nil }   // locked: the next unlock reads them
-        do {
-            entries = try await repository.getAllEntries(vaultKey: key)
-            sortUsage = usage
-            return nil
-        } catch {
-            return "Synced entries can't be read: \(error.localizedDescription)"
-        }
+    /// Show what is stored now. Does nothing when locked: the next unlock reads it.
+    private func reloadEntries() async throws {
+        guard let key = vaultKey else { return }
+        let session = session
+        let stored = try await repository.getAllEntries(vaultKey: key)
+        guard session == self.session else { return }
+        entries = stored
+        sortUsage = usage
     }
 
     /// Switch the in-memory state to the account's vault key. Decrypts first, so a failure leaves the
     /// session as it was; on failure the half-made server session is dropped (as Android does).
+    ///
+    /// A vault that was locked in the meantime stays locked. One that was unlocked again has the old key, so it
+    /// must still switch.
     private func adoptKey(_ key: Data) async -> Bool {
         do {
             let decrypted = try await repository.getAllEntries(vaultKey: key)
             let library = (try? await iconLibrary.load(vaultKey: key)) ?? []
-            vaultKey = key
-            entries = decrypted
-            libraryIcons = library
-            libraryHydrated = false
-            sortUsage = usage
+            session += 1   // also for an unlock that is under way with the old key
+            if vaultKey != nil {
+                vaultKey = key
+                entries = decrypted
+                libraryIcons = library
+                libraryHydrated = false
+                sortUsage = usage
+            }
             biometricEnabled = biometricEnabled && biometrics.hasStoredKey()
             errorMessage = nil
             return true
@@ -784,12 +873,17 @@ final class AppModel {
     /// Validate and store a new entry.
     /// - Returns: nil on success, otherwise a message for the user.
     func addEntry(_ plaintext: VaultEntryPlaintext) async -> String? {
-        guard let key = vaultKey else { return "Vault is locked" }
+        guard let key = keyForChanges else { return noChangesReason }
+        let session = session
         do {
             let valid = try EntryValidation.validated(plaintext)
             let entry = try await repository.addEntry(vaultKey: key, plaintext: valid)
-            entries.append(entry)
-            sortUsage = usage
+            if session == self.session {
+                entries.append(entry)
+                sortUsage = usage
+            } else {
+                try? await reloadEntries()
+            }
             requestSync()
             return nil
         } catch let error as EntryValidationError {
@@ -803,7 +897,7 @@ final class AppModel {
     /// are untouched. An edit that changes nothing is not written, so it doesn't queue a pointless sync.
     /// - Returns: nil on success, otherwise a message for the user.
     func updateEntry(_ entry: VaultEntry, issuer: String, accountName: String, icon: String?) async -> String? {
-        guard let key = vaultKey else { return "Vault is locked" }
+        guard let key = keyForChanges else { return noChangesReason }
         let edited = EntryValidation.edited(entry, issuer: issuer, accountName: accountName, icon: icon)
         guard edited != entry else { return nil }
         do {
@@ -837,9 +931,7 @@ final class AppModel {
                 requestSync()
             } catch {
                 // The database didn't take the new order: show what is actually stored.
-                if let key = vaultKey, let reloaded = try? await repository.getAllEntries(vaultKey: key) {
-                    entries = reloaded
-                }
+                try? await reloadEntries()
             }
         }
     }
@@ -914,9 +1006,15 @@ final class AppModel {
             await turnOffBiometrics()
             return nil
         }
-        guard let key = vaultKey else { return "Vault is locked" }
+        guard let key = keyForChanges else { return noChangesReason }
+        let session = session
         do {
             try await biometrics.enroll(vaultKey: key, reason: "Turn on biometric unlock")
+            // The key may have been replaced while the prompt was open.
+            guard session == self.session, !isSwitchingAccount else {
+                biometrics.removeKey()
+                return Self.lockedMeanwhile
+            }
             try await repository.setSetting(SettingsKeys.biometricEnabled, "true")
             biometricEnabled = true
             return nil
@@ -959,13 +1057,15 @@ final class AppModel {
 
     /// The vault's contents in `format`, or a message for the user.
     func exportVault(format: ExportFormat, password: String) async -> ExportOutcome {
+        guard vaultKey != nil else { return .failed("Vault is locked") }
         if format.needsPassword && password.isEmpty { return .failed("Password required") }
-        let entries = entries
+        let (entries, session) = (entries, session)
         do {
             // Encrypted export runs Argon2: keep it off the main actor.
-            return .file(try await Task.detached(priority: .userInitiated) {
+            let file = try await Task.detached(priority: .userInitiated) {
                 try format.export(entries: entries, password: password)
-            }.value)
+            }.value
+            return session == self.session ? .file(file) : .failed(Self.lockedMeanwhile)
         } catch {
             return .failed("Export failed: \(error.localizedDescription)")
         }
@@ -974,6 +1074,8 @@ final class AppModel {
     /// Parse an import file (decrypting it when `password` is given), resolve its icons and match
     /// it against the vault, as Android's `prepareImport` does.
     func prepareImport(_ content: String, password: String? = nil) async -> ImportPreparation {
+        guard vaultKey != nil else { return .failed("Vault is locked") }
+        let session = session
         let result: VaultExport.ImportResult
         if let password {
             do {
@@ -1002,6 +1104,7 @@ final class AppModel {
             await MainActor.run { self.importIconProgress = (done, total) }
         }
         importIconProgress = nil
+        guard session == self.session else { return .failed(Self.lockedMeanwhile) }
         importIconSources = resolved.sourceBytes
         return .ready(ImportCandidate.buildCandidates(imported: resolved.entries, existing: entries), skipped: skipped)
     }
@@ -1009,14 +1112,14 @@ final class AppModel {
     /// Write the confirmed import in one transaction and reload the vault.
     /// - Returns: nil on success, otherwise a message for the user.
     func confirmImport(_ candidates: [ImportCandidate]) async -> String? {
-        guard let key = vaultKey else { return "Vault is locked" }
+        guard let key = keyForChanges else { return noChangesReason }
+        let session = session
         let plan = ImportCandidate.plan(candidates, existing: entries)
         do {
             try await repository.importEntries(vaultKey: key, plan: plan)
-            entries = try await repository.getAllEntries(vaultKey: key)
-            sortUsage = usage
+            try await reloadEntries()
             requestSync()
-            let icons = await addImportedIconsToLibrary(candidates, key: key)
+            let icons = await addImportedIconsToLibrary(candidates, key: key, in: session)
             showToast(ImportIcons.importMessage(entries: plan.count, icons: icons))   // Android's wording
             return nil
         } catch {
@@ -1025,13 +1128,13 @@ final class AppModel {
     }
 
     /// Opt-in, one batched write. Not fatal: the entries are already imported.
-    private func addImportedIconsToLibrary(_ candidates: [ImportCandidate], key: Data) async -> IconBatchResult? {
+    private func addImportedIconsToLibrary(_ candidates: [ImportCandidate], key: Data, in session: Int) async -> IconBatchResult? {
         guard addIconsToLibrary else { return nil }
         let items = ImportIcons.libraryItems(candidates, sourceBytes: importIconSources)
-        guard !items.isEmpty, await libraryIsAuthoritative(),
+        guard !items.isEmpty, await libraryProblem(in: session) == nil,
               let (icons, result) = try? await iconLibrary.addBatch(vaultKey: key, current: libraryIcons, items: items)
         else { return nil }
-        libraryIcons = icons
+        if session == self.session { libraryIcons = icons }
         requestSync()
         return result
     }
@@ -1048,12 +1151,14 @@ final class AppModel {
     /// Save an icon to My icons, de-duplicated on content. Failures (library full) come back as a
     /// message; a duplicate is not a failure, the existing icon is simply kept.
     func addLibraryIcon(label: String, dataUrl: String, source: Data?) async -> String? {
-        guard let key = vaultKey else { return "Vault is locked" }
-        guard await libraryIsAuthoritative() else { return Self.libraryNotSynced }
+        guard let key = keyForChanges else { return noChangesReason }
+        let session = session
+        if let problem = await libraryProblem(in: session) { return problem }
         do {
-            libraryIcons = try await iconLibrary.add(
+            let icons = try await iconLibrary.add(
                 vaultKey: key, current: libraryIcons,
                 input: IconInput(label: label, dataUrl: dataUrl, sourceBytes: source))
+            if session == self.session { libraryIcons = icons }
             requestSync()
             return nil
         } catch let error as IconLibraryError {
@@ -1080,12 +1185,13 @@ final class AppModel {
     }
 
     private func changeLibrary(_ change: ([LibraryIcon]) -> [LibraryIcon]) async -> String? {
-        guard let key = vaultKey else { return "Vault is locked" }
-        guard await libraryIsAuthoritative() else { return Self.libraryNotSynced }
+        guard let key = keyForChanges else { return noChangesReason }
+        let session = session
+        if let problem = await libraryProblem(in: session) { return problem }
         let next = change(libraryIcons)
         do {
             try await iconLibrary.save(vaultKey: key, icons: next)
-            libraryIcons = next
+            if session == self.session { libraryIcons = next }
             requestSync()
             return nil
         } catch {

@@ -293,6 +293,12 @@ struct AuthServiceTests {
         let (service, _, _) = make([.init(body: #"{"userId":"u1","deviceId":"d1","accessToken":"AT","refreshToken":"RT"}"#)])
         let result = try await service.register(serverUrl: url, email: "a@b.c", password: "pw", registrationSessionId: nil, localVaultKey: localKey0)
         #expect(try await repo.getAllEntries(vaultKey: result.vaultKey).count == 2)
+
+        // The codes are kept until the user has saved them, readable only with the vault key.
+        #expect(await service.unsavedRecoveryCodes(vaultKey: result.vaultKey) == result.recoveryCodes)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: localKey0).isEmpty)
+        try await service.forgetUnsavedRecoveryCodes(result.recoveryCodes, vaultKey: result.vaultKey)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: result.vaultKey).isEmpty)
     }
 
     @Test func sameKeyLeavesEntriesAlone() async throws {
@@ -398,6 +404,7 @@ struct AuthServiceTests {
         let result = try await service.regenerateRecoveryCodes(email: "a@b.c", password: "OldPassw0rd!", vaultKey: vaultKey)
         guard case .codes(let codes) = result else { Issue.record("expected codes, got \(result)"); return }
         #expect(codes.count == RecoveryCodes.count && Set(codes).count == codes.count)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: vaultKey) == codes)
 
         #expect(stub.requests[1].url?.path == "/api/recovery/codes/regenerate")
         let body = try json(stub.requests[1])
@@ -546,6 +553,7 @@ struct AuthServiceTests {
             pending: pendingFixture(), password: password, envelope: envelope, replacementDeviceId: recoveredDeviceId, localVaultKey: localKey)
         #expect(result.vaultKey == accountKey && result.signedIn)
         #expect(result.recoveryCodes.count == RecoveryCodes.count)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: accountKey) == result.recoveryCodes)
 
         // Request: this device's envelope and the rotated recovery material both open to the account key.
         #expect(stub.requests[1].url?.path == "/api/recovery/session/\(sessionId)/complete")
@@ -651,12 +659,14 @@ struct AuthServiceTests {
     @Test func registrationKeepsTheRecoveryCodesWhenTheDeviceCantFinishSettingUp() async throws {
         try await addLocalEntries(2)
         let (service, _, client) = make([.init(body: #"{"userId":"u1","deviceId":"d1","accessToken":"AT","refreshToken":"RT"}"#)])
+        let wrongKey = KeyDerivation.generateVaultKey()
         let thrown = await #expect(throws: AccountSetupIncomplete.self) {
             // A local key that decrypts nothing: re-encrypting the local accounts fails after the server said yes.
             _ = try await service.register(serverUrl: url, email: "a@b.c", password: "longenough",
-                                           registrationSessionId: nil, localVaultKey: KeyDerivation.generateVaultKey())
+                                           registrationSessionId: nil, localVaultKey: wrongKey)
         }
         let incomplete = try #require(thrown)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: wrongKey) == incomplete.recoveryCodes)
         #expect(incomplete.recoveryCodes.count == RecoveryCodes.count)
         #expect(incomplete.errorDescription?.contains("Save your recovery codes") == true)
         // No half-connected state: no tokens, not connected, local vault untouched.
@@ -678,12 +688,15 @@ struct AuthServiceTests {
         let pending = try await starter.startRecovery(serverUrl: url, email: "a@b.c", password: password, recoveryCode: "X")
 
         let (service, _, _) = make([challengeReply, .init(body: #"{"userId":"u1","accessToken":"AT","refreshToken":"RT"}"#)])
+        let wrongKey = KeyDerivation.generateVaultKey()
         let thrown = await #expect(throws: AccountSetupIncomplete.self) {
             // The wrong local key makes the re-encryption fail after the server completed the recovery.
             _ = try await service.completeRecovery(pending: pending, password: password, envelope: envelope,
-                                                   replacementDeviceId: "dev", localVaultKey: KeyDerivation.generateVaultKey())
+                                                   replacementDeviceId: "dev", localVaultKey: wrongKey)
         }
-        #expect(try #require(thrown).recoveryCodes.count == RecoveryCodes.count)
+        let codes = try #require(thrown).recoveryCodes
+        #expect(codes.count == RecoveryCodes.count)
+        #expect(await service.unsavedRecoveryCodes(vaultKey: wrongKey) == codes)
         // The server's recovery is over, so it is not offered for resuming; and no session is kept.
         #expect(try await service.pendingRecovery() == nil)
         #expect(try secrets.get(.accessToken) == nil)

@@ -36,6 +36,7 @@ struct AuthSubmitButton: View {
     var busyTitle = ""
     var loading = false
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
@@ -43,6 +44,8 @@ struct AuthSubmitButton: View {
                 if loading { ProgressView().tint(.white) }
                 Text(loading ? busyTitle : title)
             }
+            // Otherwise it takes the text colour `RootView` sets, which is hard to read on the button.
+            .foregroundStyle(isEnabled ? .white : Palette.onSurfaceVariant)
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
