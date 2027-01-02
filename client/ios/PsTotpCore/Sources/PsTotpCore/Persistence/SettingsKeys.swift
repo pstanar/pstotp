@@ -44,6 +44,9 @@ public enum SettingsKeys {
     // leaving the screen or the app.
     public static let recoverySession = "recovery_session"
 
+    /// New recovery codes the user hasn't confirmed as saved yet (see `UnsavedRecoveryCodes`).
+    public static let unsavedRecoveryCodes = "unsaved_recovery_codes"
+
     // Sync state
     public static let pendingReorder = "pending_reorder"
 

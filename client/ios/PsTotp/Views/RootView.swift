@@ -18,7 +18,11 @@ struct RootView: View {
             case .locked:
                 UnlockView(model: model)
             case .unlocked:
-                VaultView(model: model)
+                if model.unsavedRecoveryCodes.isEmpty {
+                    VaultView(model: model)
+                } else {
+                    UnsavedRecoveryCodesView(model: model)
+                }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.phase)

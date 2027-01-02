@@ -113,13 +113,7 @@ struct RegisterView: View {
             Text("Store these codes in a safe place. They are the only way to recover your account if you lose all your devices.")
                 .font(.footnote)
                 .foregroundStyle(Palette.onSurfaceVariant)
-            RecoveryCodesPanel(codes: recoveryCodes) {
-                model.showToast("Codes copied — clears in \(Int(Clipboard.clearAfter))s")
-            }
-            .accessibilityIdentifier("register.codes")
-
-            AuthSubmitButton(title: "I've Saved My Codes", action: onFinished)
-                .accessibilityIdentifier("register.saved")
+            RecoveryCodesPanel(model: model, codes: recoveryCodes, confirmId: "register.saved", onSaved: onFinished)
         }
     }
 

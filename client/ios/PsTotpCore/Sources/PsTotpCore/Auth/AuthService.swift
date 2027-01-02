@@ -198,7 +198,8 @@ public final class AuthService: Sendable {
     }
 
     /// Creates the account: vault key, password verifier + envelope, device envelope, recovery codes
-    /// + envelope. The caller must show `recoveryCodes` to the user — they are not stored.
+    /// + envelope. The caller must show `recoveryCodes` to the user. They are
+    /// kept (encrypted) until `forgetUnsavedRecoveryCodes`.
     public func register(
         serverUrl: String, email: String, password: String, registrationSessionId: String?, localVaultKey: Data
     ) async throws -> RegistrationResult {
@@ -223,10 +224,9 @@ public final class AuthService: Sendable {
             try persistEcdhKey(ecdhKey)
             try await persistTokens(result.accessToken, result.refreshToken)
             try await adopt(vaultKey: vaultKey, replacing: localVaultKey, salt: password.salt, authKey: password.authKey,
-                            session: (serverUrl, result.userId, result.deviceId, email))
+                            session: (serverUrl, result.userId, result.deviceId, email), recoveryCodes: recoveryCodes)
         } catch {
-            await discardSession()
-            throw AccountSetupIncomplete(recoveryCodes: recoveryCodes, detail: error.localizedDescription)
+            throw await setupIncomplete(error, recoveryCodes: recoveryCodes, localVaultKey: localVaultKey)
         }
         return RegistrationResult(vaultKey: vaultKey, recoveryCodes: recoveryCodes)
     }
@@ -296,6 +296,7 @@ public final class AuthService: Sendable {
         } catch ApiError.http(401, _) {
             return .incorrectPassword
         }
+        await keepUnsaved(codes, vaultKey: vaultKey)
         return .codes(codes)
     }
 
@@ -315,6 +316,32 @@ public final class AuthService: Sendable {
 
     private static func recoveryEnvelope(authKey: Data, vaultKey: Data) throws -> Envelope {
         try EnvelopeHelper.encrypt(key: KeyDerivation.deriveRecoveryUnlockKey(recoverySeed: authKey), plaintext: vaultKey)
+    }
+
+    /// The codes the user hasn't confirmed as saved yet; empty if there are none for this vault key.
+    public func unsavedRecoveryCodes(vaultKey: Data) async -> [String] {
+        guard let stored = try? await repository.getSetting(SettingsKeys.unsavedRecoveryCodes) else { return [] }
+        return UnsavedRecoveryCodes.open(stored, vaultKey: vaultKey)
+    }
+
+    /// Forgets `codes`, now that the user has saved them. Newer ones, which the user hasn't seen, are kept.
+    public func forgetUnsavedRecoveryCodes(_ codes: [String], vaultKey: Data) async throws {
+        guard await unsavedRecoveryCodes(vaultKey: vaultKey) == codes else { return }
+        try await repository.deleteSetting(SettingsKeys.unsavedRecoveryCodes)
+    }
+
+    /// Best effort: the codes are already valid on the server, and the caller still shows them.
+    private func keepUnsaved(_ codes: [String], vaultKey: Data) async {
+        guard let sealed = try? UnsavedRecoveryCodes.seal(codes, vaultKey: vaultKey) else { return }
+        try? await repository.setSetting(SettingsKeys.unsavedRecoveryCodes, sealed)
+    }
+
+    /// The server is done but this device isn't: drops the session and keeps the codes under the key the vault
+    /// still has.
+    private func setupIncomplete(_ error: Error, recoveryCodes: [String], localVaultKey: Data) async -> AccountSetupIncomplete {
+        await discardSession()
+        await keepUnsaved(recoveryCodes, vaultKey: localVaultKey)
+        return AccountSetupIncomplete(recoveryCodes: recoveryCodes, detail: error.localizedDescription)
     }
 
     // MARK: Account recovery
@@ -410,10 +437,9 @@ public final class AuthService: Sendable {
             let localKey = try await Self.localAuthKey(kdf: kdf, serverAuthKey: authKey, password: password, salt: salt)
             try await adopt(vaultKey: vaultKey, replacing: localVaultKey, salt: salt, authKey: localKey,
                             session: (pending.serverUrl, response.userId ?? replacementDeviceId, replacementDeviceId, pending.email),
-                            connected: signedIn)
+                            connected: signedIn, recoveryCodes: newCodes)
         } catch {
-            await discardSession()
-            throw AccountSetupIncomplete(recoveryCodes: newCodes, detail: error.localizedDescription)
+            throw await setupIncomplete(error, recoveryCodes: newCodes, localVaultKey: localVaultKey)
         }
         return RecoveryResult(vaultKey: vaultKey, recoveryCodes: newCodes, signedIn: signedIn)
     }
@@ -480,10 +506,11 @@ public final class AuthService: Sendable {
     /// password envelope (so later offline password unlocks return exactly this key), the session
     /// and the re-encryption of everything stored under `localVaultKey`. A biometric copy of the
     /// old key is removed.
+    /// - Parameter recoveryCodes: New codes to keep until the user has saved them.
     private func adopt(
         vaultKey: Data, replacing localVaultKey: Data, salt: Data, authKey: Data,
         session: (serverUrl: String, userId: String, deviceId: String, email: String),
-        connected: Bool = true
+        connected: Bool = true, recoveryCodes: [String]? = nil
     ) async throws {
         let wrapped = try AesGcm.encrypt(key: KeyDerivation.deriveEnvelopeKey(authKey: authKey), plaintext: vaultKey)
         var settings = Self.passwordSettings(salt: salt, verifier: KeyDerivation.deriveVerifier(authKey: authKey), wrapped: wrapped)
@@ -492,6 +519,9 @@ public final class AuthService: Sendable {
         settings[SettingsKeys.deviceId] = session.deviceId
         settings[SettingsKeys.email] = session.email
         settings[SettingsKeys.mode] = connected ? SettingsKeys.modeConnected : SettingsKeys.modeStandalone
+        if let recoveryCodes {
+            settings[SettingsKeys.unsavedRecoveryCodes] = try UnsavedRecoveryCodes.seal(recoveryCodes, vaultKey: vaultKey)
+        }
         try await repository.replaceVaultKey(from: localVaultKey, to: vaultKey, settings: settings)
         // A stale biometric copy would decrypt to the old key and break entry decryption.
         if vaultKey != localVaultKey { await invalidateBiometric() }
