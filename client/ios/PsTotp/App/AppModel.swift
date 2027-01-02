@@ -376,7 +376,7 @@ final class AppModel {
                 return .failed(message)
             }
         } catch {
-            return .failed(Self.connectionMessage(error))
+            return .failed(Self.signInMessage(error))
         }
     }
 
@@ -551,7 +551,7 @@ final class AppModel {
                 serverUrl: url, email: email.trimmed,
                 password: password, recoveryCode: code.trimmed))
         } catch {
-            return .failure(.init(Self.connectionMessage(error)))
+            return .failure(.init(Self.signInMessage(error)))
         }
     }
 
@@ -856,6 +856,13 @@ final class AppModel {
             try? await auth.logout()
             return false
         }
+    }
+
+    /// For a request that proves the password without a session: the server answers 401, with no text, for
+    /// a wrong password and for an unknown email alike.
+    private static func signInMessage(_ error: Error) -> String {
+        if case ApiError.http(401, _) = error { return "Incorrect email or password" }
+        return connectionMessage(error)
     }
 
     private static func connectionMessage(_ error: Error) -> String {

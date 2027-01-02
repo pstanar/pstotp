@@ -255,10 +255,28 @@ struct AppModelConnectionTests {
     }
 
     @Test func serverErrorsAreShownAndNothingChanges() async {
-        let (model, _) = await unlockedModel([.init(status: 401, body: #"{"detail":"Invalid credentials"}"#)])
-        #expect(await model.connect(serverUrl: "x.test", email: "a@b.c", password: "bad") == .failed("Invalid credentials"))
+        let (model, _) = await unlockedModel([.init(status: 403, body: #"{"error":"This account has been disabled"}"#)])
+        #expect(await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+                == .failed("This account has been disabled"))
         #expect(model.connection == .standalone)
         #expect(model.entries.count == 2)
+    }
+
+    /// The server answers a wrong password, or an unknown email, with a bare 401.
+    @Test func aRefusedSignInSaysWhatToCheck() async throws {
+        let (model, _) = await unlockedModel([try challengeReply(), .init(status: 401, body: "")])
+        #expect(await model.connect(serverUrl: "x.test", email: "a@b.c", password: "bad")
+                == .failed("Incorrect email or password"))
+        #expect(model.connection == .standalone)
+    }
+
+    @Test func aRefusedRecoveryStartSaysWhatToCheck() async throws {
+        let (model, _) = await unlockedModel([try challengeReply(), .init(status: 401, body: "")])
+        guard case .failure(let failure) = await model.startRecovery(
+            serverUrl: "x.test", email: "a@b.c", password: "bad", code: "ABCDEFGHJK")
+        else { Issue.record("expected a failure"); return }
+        #expect(failure.message == "Incorrect email or password")
+        #expect(await model.pendingRecovery() == nil)
     }
 
     @Test func keyDerivationSettingsThatAreTooHighAreExplained() async {

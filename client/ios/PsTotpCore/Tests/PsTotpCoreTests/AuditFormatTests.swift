@@ -22,6 +22,17 @@ struct AuditFormatTests {
         #expect(ServerTime.date("yesterday") == nil)
     }
 
+    /// Servers up to 0.9.2 leave the zone out on SQLite; the times are UTC all the same.
+    @Test func aTimeWithoutAZoneIsUtc() throws {
+        for iso in ["2026-11-19T10:30:00", "2026-11-19T10:30:00.1234567", "2026-11-19T10:30:00.5"] {
+            let date = try #require(ServerTime.date(iso), "\(iso)")
+            #expect(Int(date.timeIntervalSince1970) == 1_795_084_200)
+        }
+        #expect(ServerTime.date("2026-11-19") == nil)
+        // A stated offset still counts.
+        #expect(Int(try #require(ServerTime.date("2026-11-19T19:30:00+09:00")).timeIntervalSince1970) == 1_795_084_200)
+    }
+
     @Test func showsTheTimeInTheGivenZone() {
         let us = Locale(identifier: "en_US")
         let utc = AuditFormat.timestamp("2026-11-19T10:30:00Z", timeZone: TimeZone(identifier: "UTC")!, locale: us)
