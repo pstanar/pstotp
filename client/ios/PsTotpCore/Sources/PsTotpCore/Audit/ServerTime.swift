@@ -7,8 +7,12 @@ public enum ServerTime {
     private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let withoutFraction = Date.ISO8601FormatStyle()
 
-    /// nil when the text isn't a timestamp.
+    /// nil when the text isn't a timestamp. One without a zone is UTC: servers up to 0.9.2 send those.
     public static func date(_ iso: String) -> Date? {
+        parse(iso) ?? parse(iso + "Z")
+    }
+
+    private static func parse(_ iso: String) -> Date? {
         (try? Date(iso, strategy: withFraction)) ?? (try? Date(iso, strategy: withoutFraction))
     }
 
