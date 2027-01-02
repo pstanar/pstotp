@@ -32,6 +32,28 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     private(set) var deviceRequests: [String] = []
     private(set) var lastDeviceBody: Data?
 
+    /// Status for the PUT of a vault entry.
+    var vaultPutStatus = 200
+    private var holds: [String: Hold] = [:]
+
+    /// A request that stays unanswered until it is released.
+    struct Hold: Sendable {
+        private let reached = AsyncStream.makeStream(of: Void.self)
+        private let released = AsyncStream.makeStream(of: Void.self)
+        func waitUntilReached() async { for await _ in reached.stream {} }
+        func release() { released.continuation.finish() }
+        fileprivate func pause() async {
+            reached.continuation.finish()
+            for await _ in released.stream {}
+        }
+    }
+
+    func holdNextGet(_ path: String) -> Hold {
+        let hold = Hold()
+        lock.withLock { holds[path] = hold }
+        return hold
+    }
+
     init(_ replies: [Reply]) { self.replies = replies }
 
     private static let requiredFields = [
@@ -83,12 +105,14 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
                 if vaultStatus != 200 { return Reply(status: vaultStatus, body: vaultErrorBody) }
                 switch request.httpMethod {
                 case "GET": return Reply(body: #"{"entries":[],"serverTime":"2026-11-19T12:00:00Z"}"#)
+                case "PUT" where vaultPutStatus != 200: return Reply(status: vaultPutStatus)
                 case "PUT": return Reply(body: #"{"id":"x","entryVersion":1,"updatedAt":"2026-11-19T10:00:00Z"}"#)
                 default: return Reply()
                 }
             }
             return replies.isEmpty ? Reply(status: 500) : replies.removeFirst()
         }
+        if request.httpMethod == "GET", let hold = lock.withLock({ holds.removeValue(forKey: path) }) { await hold.pause() }
         // Like the server, refuse a request without its required fields, whatever the script says.
         let status = Self.isMissingRequiredFields(request) ? 400 : reply.status
         let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
@@ -366,6 +390,97 @@ struct AppModelConnectionTests {
         await model.waitForPendingSync()
         await model.disconnect()
         #expect(model.lastSyncAt == nil && model.syncState == .idle)
+    }
+
+    /// The next sign-in may be to another account, whose vault a late answer must not end up in.
+    private func expectDisconnectWaits(_ model: AppModel, _ transport: ScriptedTransport, for hold: ScriptedTransport.Hold) async throws {
+        let disconnect = Task { await model.disconnect() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!transport.paths.contains("/api/auth/logout"))
+        hold.release()
+        await disconnect.value
+        #expect(transport.paths.last == "/api/auth/logout")
+        #expect(model.connection == .standalone && model.syncState == .idle && model.lastSyncAt == nil)
+    }
+
+    private func connectedModel() async throws -> (AppModel, ScriptedTransport) {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()) + [.init()])
+        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await model.waitForPendingSync()
+        return (model, transport)
+    }
+
+    private let newEntry = VaultEntryPlaintext(issuer: "New", accountName: "x", secret: "JBSWY3DPEHPK3PXP")
+
+    @Test func disconnectingWaitsForARunningSync() async throws {
+        let (model, transport) = try await connectedModel()
+        let hold = transport.holdNextGet("/api/vault")
+        let sync = Task { await model.syncNow() }
+        await hold.waitUntilReached()
+        try await expectDisconnectWaits(model, transport, for: hold)
+        await sync.value
+    }
+
+    @Test func disconnectingWaitsForTheIconsOfASyncAlsoAfterAnEdit() async throws {
+        let (model, transport) = try await connectedModel()
+        let hold = transport.holdNextGet(ScriptedTransport.iconPath)
+        let sync = Task { await model.syncNow() }
+        await hold.waitUntilReached()
+        #expect(model.syncState == .syncing)
+        #expect(await model.addEntry(newEntry) == nil)
+        try await Task.sleep(for: .milliseconds(200))   // time for a second sync, if the edit started one
+        try await expectDisconnectWaits(model, transport, for: hold)
+        await sync.value
+    }
+
+    @Test func disconnectingWaitsForAnIconEdit() async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()) + [.init()])
+        transport.iconStatus = 500   // the edit has to fetch the server's library first
+        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await model.waitForPendingSync()
+        transport.iconStatus = 200
+
+        let hold = transport.holdNextGet(ScriptedTransport.iconPath)
+        let edit = Task { await model.addLibraryIcon(label: "X", dataUrl: iconData, source: nil) }
+        await hold.waitUntilReached()
+        try await expectDisconnectWaits(model, transport, for: hold)
+        #expect(await edit.value == nil)
+    }
+
+    /// The session can end while a sync is still running: here another request finds out first.
+    @Test func signingInAgainWaitsForARunningSync() async throws {
+        let login = try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey())
+        let (model, transport) = await unlockedModel(login + [.init(status: 401)] + login)
+        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await model.waitForPendingSync()
+
+        let hold = transport.holdNextGet("/api/vault")
+        let sync = Task { await model.syncNow() }
+        await hold.waitUntilReached()
+        transport.auditStatus = 401
+        _ = await model.loadAuditEvents()
+        #expect(model.connection == .expired(serverUrl: "https://x.test/api", email: "a@b.c"))
+
+        let before = transport.authPaths.count
+        let signIn = Task { await model.connect(serverUrl: "x.test", email: "other@b.c", password: "pw") }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(transport.authPaths.count == before)
+
+        hold.release()
+        await sync.value
+        #expect(await signIn.value == .connected)
+        await model.waitForPendingSync()
+        #expect(model.connection == .connected(serverUrl: "https://x.test/api", email: "other@b.c"))
+    }
+
+    @Test func aSyncThatFailsTwiceShowsBothReasons() async throws {
+        let (model, transport) = await unlockedModel(try loginReplies(password: "pw", serverKey: KeyDerivation.generateVaultKey()))
+        transport.vaultPutStatus = 500
+        transport.iconStatus = 500
+        _ = await model.connect(serverUrl: "x.test", email: "a@b.c", password: "pw")
+        await model.waitForPendingSync()
+        #expect(model.syncState == .failed("2 accounts could not be synced: Server error (HTTP 500)\n"
+                                           + "Couldn't sync My icons: Server error (HTTP 500)"))
     }
 
     // MARK: Icon library

@@ -13,7 +13,8 @@ final class FakeVaultServer: HTTPTransport, @unchecked Sendable {
     private var _entries: [String: Entry] = [:]
     private(set) var log: [String] = []
     var offline = false
-    var failDeletesWith: Int?
+    /// Entries the server answers with this status, whatever is asked of them.
+    var refused: [String: Int] = [:]
     /// Runs while a PUT is "in flight" — to simulate an edit made during the request.
     var duringPut: (@Sendable (String) async -> Void)?
 
@@ -48,11 +49,14 @@ final class FakeVaultServer: HTTPTransport, @unchecked Sendable {
         case ("PUT", _) where path.hasPrefix("/vault/"):
             let id = String(path.dropFirst("/vault/".count))
             await duringPut?(id)
+            if let status = refused[id] { return try reply(status) }
             let payload = body["entryPayload"] as? String ?? ""
             let version = body["entryVersion"] as? Int ?? 0
             return try lock.withLock {
                 if var existing = _entries[id] {
-                    guard existing.version == version else { return try reply(409, ["detail": "Version conflict"]) }
+                    guard !existing.deleted, existing.version == version else {
+                        return try reply(409, ["error": "Version conflict", "currentVersion": existing.version])
+                    }
                     existing.payload = payload; existing.version += 1; existing.updatedAt = "2026-11-19T11:00:00Z"
                     _entries[id] = existing
                     return try reply(200, ["id": id, "entryVersion": existing.version, "updatedAt": existing.updatedAt])
@@ -62,8 +66,8 @@ final class FakeVaultServer: HTTPTransport, @unchecked Sendable {
                 return try reply(200, ["id": id, "entryVersion": 1, "updatedAt": "2026-11-19T10:00:00Z"])
             }
         case ("DELETE", _) where path.hasPrefix("/vault/"):
-            if let failDeletesWith { return try reply(failDeletesWith, ["detail": "boom"]) }
             let id = String(path.dropFirst("/vault/".count))
+            if let status = refused[id] { return try reply(status) }
             return try lock.withLock {
                 guard _entries[id] != nil else { return try reply(404) }
                 _entries[id]!.deleted = true; _entries[id]!.version += 1
@@ -188,7 +192,7 @@ struct SyncServiceTests {
 
         // Reconnect to the same account: nothing re-encrypts, but the changes were remembered.
         try await repo.setSetting(SettingsKeys.mode, SettingsKeys.modeConnected)
-        guard case .success(_, let pushed) = await sync.fullSync() else { Issue.record("sync failed"); return }
+        guard case .success(_, let pushed, _) = await sync.fullSync() else { Issue.record("sync failed"); return }
         #expect(pushed == 3)                                            // the edit, the addition, the deletion
         #expect(server.entries[added.id] != nil)
         #expect(server.entries[gone.id]?.deleted == true)
@@ -220,12 +224,13 @@ struct SyncServiceTests {
         _ = await sync.fullSync()
         try await repo.deleteEntry(id: entry.id)
 
-        server.failDeletesWith = 500
-        guard case .error = await sync.fullSync() else { Issue.record("expected an error"); return }
+        server.refused[entry.id] = 500
+        #expect(await sync.fullSync()
+                == .success(pulled: 0, pushed: 0, failure: "1 account could not be synced: Server error (HTTP 500)"))
         #expect(try await records().count == 1)                     // tombstone still there
         #expect(try await issuers().isEmpty)
 
-        server.failDeletesWith = nil
+        server.refused = [:]
         #expect(await sync.fullSync() == .success(pulled: 0, pushed: 1))
         #expect(server.entries[entry.id]?.deleted == true)
         #expect(try await records().isEmpty)

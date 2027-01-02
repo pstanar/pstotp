@@ -77,7 +77,9 @@ final class AppModel {
     /// can't overwrite the account's real library with a stale local copy.
     private var libraryHydrated = false
     private var syncAgain = false
-    private var syncTask: Task<Void, Never>?
+    private var runningSync: Task<Void, Never>?
+    private var runningLibrarySync: Task<String?, Never>?
+    private var isDisconnecting = false
     private var vaultKey: Data?
     private var usage: [String: EntryUsageRecord] = [:]
     /// Usage as of the last (re)sort. Copying a code records usage but must not re-sort the list
@@ -315,6 +317,7 @@ final class AppModel {
     /// Sign in to an existing account. The account's vault key replaces the local one and local
     /// entries are re-encrypted with it, so the vault must be unlocked.
     func connect(serverUrl: String, email: String, password: String) async -> ConnectOutcome {
+        await waitForRunningSync()
         guard let key = vaultKey else { return .failed("Vault is locked") }
         guard let url = ServerURL.normalize(serverUrl) else { return .failed("Enter a valid server address") }
         let email = email.trimmed
@@ -361,6 +364,7 @@ final class AppModel {
     /// so edits made while the recovery codes are on screen use the right key.
     /// - Returns: the recovery codes to show the user, or a message.
     func register(serverUrl: String, email: String, password: String, sessionId: String?) async -> Result<[String], ConnectionFailure> {
+        await waitForRunningSync()
         guard let key = vaultKey else { return .failure(.init("Vault is locked")) }
         guard let url = ServerURL.normalize(serverUrl) else { return .failure(.init("Enter a valid server address")) }
         // Android's register screen only asks for 8 characters (the strong rules are for the local setup).
@@ -510,6 +514,7 @@ final class AppModel {
     func completeRecovery(
         _ pending: PendingRecovery, password: String, envelope: Envelope, replacementDeviceId: String
     ) async -> Result<[String], ConnectionFailure> {
+        await waitForRunningSync()
         guard let key = vaultKey else { return .failure(.init("Vault is locked")) }
         do {
             let result = try await auth.completeRecovery(
@@ -621,6 +626,10 @@ final class AppModel {
     }
 
     func disconnect() async {
+        guard !isDisconnecting else { return }
+        isDisconnecting = true
+        defer { isDisconnecting = false }
+        await waitForRunningSync()
         try? await auth.logout()
         connection = .standalone
         syncState = .idle
@@ -632,45 +641,75 @@ final class AppModel {
 
     /// Sync in the background, e.g. after a change. Does nothing when not connected.
     func requestSync() {
-        guard case .connected = connection, sync != nil else { return }
         if syncState == .syncing {
             syncAgain = true   // pick up what changed while a sync was already running
-            return
+        } else {
+            startSync()
         }
-        syncTask = Task { await syncNow() }
     }
 
-    /// Waits for a sync started by `requestSync()` (tests).
-    func waitForPendingSync() async { await syncTask?.value }
-
     /// Push local changes, pull the server's, and refresh the list.
-    func syncNow() async {
-        guard case .connected = connection, let sync, syncState != .syncing else { return }
+    func syncNow() async { await startSync()?.value }
+
+    /// Waits for a sync started by `requestSync()` (tests).
+    func waitForPendingSync() async { await runningSync?.value }
+
+    /// An answer that arrives after a change of account would end up in the other account's vault, so a sign-in
+    /// and a disconnect first let everything end that stores what the server says.
+    private func waitForRunningSync() async {
+        syncAgain = false
+        await runningSync?.value
+        _ = await runningLibrarySync?.value
+    }
+
+    @discardableResult
+    private func startSync() -> Task<Void, Never>? {
+        guard case .connected = connection, let sync, !isDisconnecting, syncState != .syncing else { return nil }
         syncState = .syncing
+        let task = Task { await run(sync) }
+        runningSync = task
+        return task
+    }
+
+    /// The state stays `.syncing` until all of it is done, icons included: that is what keeps a second one from starting.
+    private func run(_ sync: SyncService) async {
+        var failures = [String]()
         repeat {
             syncAgain = false
+            failures = []
             switch await sync.fullSync() {
-            case .success(let pulled, _):
-                syncState = .idle
+            case .success(let pulled, _, let failure):
                 lastSyncAt = try? await repository.getSetting(SettingsKeys.lastSyncAt)
-                if pulled > 0 { await reloadEntries() }
-                if let message = await syncLibrary() { syncState = .failed(message) }
+                let unreadable = pulled > 0 ? await reloadEntries() : nil
+                let library = await syncLibrary()
+                failures = [failure, unreadable, library].compactMap { $0 }
             case .error(let message):
-                syncState = .failed(message)
+                failures = [message]
             case .sessionExpired:
-                syncState = .idle
                 markExpired()
                 syncAgain = false
             case .notConnected:
-                syncState = .idle
+                break
             }
             passwordResetRequired = await auth.passwordResetRequired
-        } while syncAgain
+        } while syncAgain && !isDisconnecting
+        syncState = failures.isEmpty ? .idle : .failed(failures.joined(separator: "\n"))
     }
 
-    /// Reconcile My icons with the server (needs the unlocked vault: the library is encrypted).
+    /// Reconcile My icons with the server, after any reconciliation that is already running.
     /// - Returns: a message when it failed, nil otherwise (including when locked).
     private func syncLibrary() async -> String? {
+        let previous = runningLibrarySync
+        let task = Task {
+            _ = await previous?.value
+            return await reconcileLibrary()
+        }
+        runningLibrarySync = task
+        return await task.value
+    }
+
+    /// Needs the unlocked vault: the library is encrypted.
+    private func reconcileLibrary() async -> String? {
         guard let key = vaultKey, let iconSync else { return nil }
         do {
             libraryIcons = try await iconSync.sync(vaultKey: key)
@@ -688,6 +727,7 @@ final class AppModel {
         case .standalone: return true
         case .connected, .expired:
             if libraryHydrated { return true }
+            if isDisconnecting { return false }
             return await syncLibrary() == nil
         }
     }
@@ -696,13 +736,15 @@ final class AppModel {
 
     /// Re-read the entries after a pull. A decrypt failure here means the server holds entries
     /// encrypted with another key — shown, not hidden.
-    private func reloadEntries() async {
-        guard let key = vaultKey else { return }   // locked: the next unlock reads them
+    /// - Returns: that message, nil otherwise.
+    private func reloadEntries() async -> String? {
+        guard let key = vaultKey else { return nil }   // locked: the next unlock reads them
         do {
             entries = try await repository.getAllEntries(vaultKey: key)
             sortUsage = usage
+            return nil
         } catch {
-            syncState = .failed("Synced entries can't be read: \(error.localizedDescription)")
+            return "Synced entries can't be read: \(error.localizedDescription)"
         }
     }
 

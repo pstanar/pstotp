@@ -244,28 +244,37 @@ public final class VaultRepository: Sendable {
     /// Connecting to a server replaces the local vault key with the account's. Entries made in
     /// standalone mode are encrypted with the old key; left alone they would be unreadable.
     ///
+    /// The new account may have entries with the same ids, if this device was connected to it before. So nothing
+    /// that the earlier account's server said is taken along: with its version, a push could overwrite the new
+    /// account's copy, and a deletion would delete it there too. The ids stay: with new ones, going back to an
+    /// account would leave every entry in it twice.
+    ///
     /// - Throws: ``VaultKeyMismatchError`` when `oldKey` doesn't decrypt the stored entries.
     public func replaceVaultKey(from oldKey: Data, to newKey: Data, settings: [String: String]) async throws {
         try await db.writer.write { db in
             if oldKey != newKey {
-                var failures = 0, successes = 0
-                var rewritten = [VaultEntryRecord]()
+                try VaultEntryQueries.forgetDeleted(db)
                 let live = try VaultEntryQueries.live(db)
+                var unreadable = 0
                 for var record in live {
-                    do {
-                        let entry = try Self.decryptEntry(vaultKey: oldKey, record: record)
-                        record.encryptedPayload = try Self.encryptPayload(vaultKey: newKey, id: record.id, plaintext: entry.plaintext)
-                        record.pendingSync = true
-                        rewritten.append(record)
-                        successes += 1
-                    } catch {
-                        failures += 1   // left untouched, as `decrypt` tolerates one such entry
+                    guard let entry = (try? Self.decryptEntry(vaultKey: oldKey, record: record))
+                            ?? (try? Self.decryptEntry(vaultKey: newKey, record: record)) else {
+                        // Pushing it would only hand garbage to the other devices, and the account may have a good copy.
+                        unreadable += 1
+                        try VaultEntryQueries.fetchAgain(db, id: record.id)
+                        continue
                     }
+                    record.encryptedPayload = try Self.encryptPayload(vaultKey: newKey, id: record.id, plaintext: entry.plaintext)
+                    record.pendingSync = true
+                    record.entryVersion = 0
+                    record.serverUpdatedAt = nil
+                    try VaultEntryQueries.upsert(db, record)
                 }
-                if isVaultKeyMismatch(failures: failures, successes: successes) {
-                    throw VaultKeyMismatchError(failed: failures, total: live.count)
+                // Undoes all of the above.
+                if isVaultKeyMismatch(failures: unreadable, successes: live.count - unreadable) {
+                    throw VaultKeyMismatchError(failed: unreadable, total: live.count)
                 }
-                for record in rewritten { try VaultEntryQueries.upsert(db, record) }
+                try SettingsQueries.set(db, SettingsKeys.pendingReorder, "true")
 
                 if let stored = try SettingsQueries.get(db, SettingsKeys.iconLibraryCiphertext), !stored.isEmpty,
                    let payload = Data(base64Encoded: stored),
@@ -274,6 +283,8 @@ public final class VaultRepository: Sendable {
                     try SettingsQueries.set(db, SettingsKeys.iconLibraryCiphertext, reencrypted.base64EncodedString())
                     try SettingsQueries.set(db, SettingsKeys.iconLibraryDirty, "true")
                 }
+                // Without it, the first sync merges with the icons the new account has, instead of replacing them.
+                try SettingsQueries.delete(db, SettingsKeys.iconLibraryServerVersion)
             }
             for (key, value) in settings { try SettingsQueries.set(db, key, value) }
         }

@@ -63,6 +63,16 @@ enum VaultEntryQueries {
         try db.execute(sql: "DELETE FROM vault_entries WHERE id = ?", arguments: [id])
     }
 
+    /// Forgets the deleted entries, whether or not the server knows about the deletion.
+    static func forgetDeleted(_ db: Database) throws {
+        try db.execute(sql: "DELETE FROM vault_entries WHERE deletedAt IS NOT NULL")
+    }
+
+    /// Takes an entry off the push queue and lets the next pull replace it with the server's copy, if there is one.
+    static func fetchAgain(_ db: Database, id: String) throws {
+        try db.execute(sql: "UPDATE vault_entries SET pendingSync = 0, entryVersion = 0 WHERE id = ?", arguments: [id])
+    }
+
     /// Ids of live entries in display order.
     static func liveIdsInOrder(_ db: Database) throws -> [String] {
         try String.fetchAll(db, sql: "SELECT id FROM vault_entries WHERE deletedAt IS NULL ORDER BY sortOrder ASC")
